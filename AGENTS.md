@@ -156,6 +156,12 @@
   HD Enhanced resumed with a message or menu up builds its colours from the tile pictures load_map's
   run of LoadCurrentMapScreen left (`cache.vram`, `tile_vram` in hd2d_scene.c): the font is over
   the map's tiles in live video memory then. HD-2D still waits for it to close (`build_heights`).
+  A floor's party strip (the game's loose text on the bottom rows: icons, HP / MP or LV; v0.1.0 drew
+  it as a loose-text panel hugging its letters, the frame over them) is taken out of the layer
+  (`is_party_strip`: a loose panel, y0 = row * 8 - 1, from row 13 down, 120+ px wide) and drawn as its
+  own padded window at the message window's scale, bottom middle, above the message window when
+  both are up (`party_strip_rect`, `party_strip`); other windows move up out of its way. Hidden
+  when party cards are on (`hide_status`).
 - Start screen (settings.start_screen, default on; `--start-screen` forces it with `--no-resume`): at
   launch CONTINUE (resume.state, else the newest slot), NEW GAME (Visual Options: Original Gameboy, HD
   Enhanced, HD-2D, each beside a live picture; then power on with the cartridge save) and SETTINGS.

@@ -1921,6 +1921,31 @@ static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *ms
 // menu's party panel left out (settings.menu_party), the whole bag instead of the item list's page
 // (settings.item_list), the message window wide at the bottom (message_box), and where to find the
 // SETTINGS page
+// A dungeon floor's party strip: the game's two rows of loose text across the screen's bottom (each
+// monster's icon, HP and MP). style_ui makes loose text a panel hugging its letters (y0 = row * 8 - 1),
+// whose frame would cover them: it is drawn as its own window, padded, at the bottom middle.
+static bool is_party_strip(const UiPanel *q) {
+  return !q->rule && (q->y0 + 1) % 8 == 0 && q->y0 >= 104 && q->y1 >= FB_H - 8 && q->x1 - q->x0 >= 120;
+}
+
+static SDL_FRect party_strip_rect(const UiPanel *q, int w, int h, float *us_out, float above) {
+  float s = h / (float)FB_H, us = s >= 2 ? roundf(s * 0.8f) : s, m = h * 0.035f;
+  int c0 = (q->x0 + 2) / 8, c1 = (q->x1 - 9) / 8, r0 = (q->y0 + 1) / 8, r1 = (q->y1 - 8) / 8;
+  float bw = (c1 - c0 + 1) * 8 * us + 2 * 8 * us, bh = (r1 - r0 + 1) * 8 * us + 2 * 6 * us;
+  float bottom = above > 0 ? above - 3 * us : h - m;
+  *us_out = us;
+  return (SDL_FRect){roundf((w - bw) / 2), roundf(bottom - bh), roundf(bw), roundf(bh)};
+}
+
+static void party_strip(SDL_Renderer *ren, SDL_Texture *tex, const UiPanel *q, SDL_FRect box, float us) {
+  int c0 = (q->x0 + 2) / 8, c1 = (q->x1 - 9) / 8, r0 = (q->y0 + 1) / 8, r1 = (q->y1 - 8) / 8;
+  float ux = us >= 2 ? roundf(us / 3) : us / 3;
+  dq_window(ren, box, us, settings.night_menus ? 5 * ux : 3 * us);
+  SDL_FRect src = {c0 * 8.0f, r0 * 8.0f, (c1 - c0 + 1) * 8.0f, (r1 - r0 + 1) * 8.0f};
+  SDL_FRect dst = {box.x + 8 * us, box.y + 6 * us, src.w * us, src.h * us};
+  SDL_RenderTexture(ren, tex, &src, &dst);
+}
+
 static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *game, int w, int h) {
   static uint32_t px[FB_W * FB_H];
   UiPanel pan[48];
@@ -1960,15 +1985,45 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
       for (int y = y0; y < y1 && y < FB_H; y++) memset(px + y * FB_W + x0, 0, (size_t)(x1 - x0) * 4);
     }
   }
+  // the floor's party strip comes out too: party_strip draws it (over the message window when both
+  // are up)
+  UiPanel strip = {0};
+  bool has_strip = false;
+  for (int k = 0; styled && k < np && !has_strip; k++)
+    if (is_party_strip(&pan[k])) {
+      strip = pan[k], has_strip = true;
+      memmove(&pan[k], &pan[k + 1], (size_t)(np - k - 1) * sizeof *pan), np--;
+    }
   SDL_UpdateTexture(hd2d_ui_tex, NULL, px, FB_W * 4);
   SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+  float strip_us = 0, msg_us = 0;
+  SDL_FRect strip_box = {0};
+  if (has_strip) strip_box = party_strip_rect(&strip, w, h, &strip_us, has_msg ? message_box_rect(&msg, w, h, &msg_us).y : 0);
+  // the strip's picture is drawn from its own copy of the layer; the layer's own drawing leaves it out
+  if (has_strip) {
+    static uint32_t spx[FB_W * FB_H];
+    static SDL_Texture *strip_tex;
+    if (!strip_tex) {
+      strip_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
+      if (strip_tex) SDL_SetTextureBlendMode(strip_tex, SDL_BLENDMODE_BLEND);
+    }
+    memcpy(spx, px, sizeof spx);
+    if (strip_tex) {
+      SDL_UpdateTexture(strip_tex, NULL, spx, FB_W * 4);
+      SDL_SetTextureScaleMode(strip_tex, SDL_SCALEMODE_NEAREST);
+      party_strip(ren, strip_tex, &strip, strip_box, strip_us);
+    }
+    int y0 = (strip.y0 + 1) / 8 * 8;
+    for (int y = y0; y < FB_H; y++) memset(px + y * FB_W, 0, FB_W * 4);
+    SDL_UpdateTexture(hd2d_ui_tex, NULL, px, FB_W * 4);
+  }
   SDL_FRect r = ui_place(game, h, menu);
-  if (has_msg) {
-    // the other windows (a shop's list) up out of the message window's way
+  if (has_msg || has_strip) {
+    // the other windows (a shop's list) up out of the message window's and the strip's way
     int low = -1, high = FB_H;
     for (int k = 0; k < np; k++)
       if (!pan[k].rule) low = pan[k].y1 > low ? pan[k].y1 : low, high = pan[k].y0 < high ? pan[k].y0 : high;
-    float sc = r.h / FB_H, us = 0, top = message_box_rect(&msg, w, h, &us).y - 3 * us;
+    float sc = r.h / FB_H, us = 0, top = has_strip ? strip_box.y - 3 * strip_us : message_box_rect(&msg, w, h, &us).y - 3 * us;
     float over = r.y + (low + 1) * sc - top, room = r.y + high * sc - h * 0.02f;
     if (low >= 0 && over > 0) r.y -= roundf(fminf(over, fmaxf(room, 0)));
   }
