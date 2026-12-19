@@ -1,0 +1,25 @@
+# The great tree's trunk (map 01): every tile's role, which decides its shape in HD-2D.
+# Format: tools/tiles/catalog/README.md. KEYS[@PAL] ROLE WHAT [PARAMS]; stamp NAME WxH KEYS / KEYS ROLE WHAT [PARAMS]
+family tree-trunk tilesets 2a:08 view tree
+
+050-058             ground  plank
+000-007,010-017     face    plank-front rim  # the platforms' front edge, under the planks
+008-00f,018-01f     face    bark
+040-04f@0           face    mist                        # mist painted on the bark (palette 0)
+040-04f@3           void    cloud       backdrop=cloud  # clouds in the open sky (palette 3)
+020-021,023         void    sky
+027,03c,03f         edge    bark-skyline cut=sky        # bark against the sky: its sky pixels removed
+022,024-026,029-02f,03d-03e canopy leaves
+059-05a             decal   ladder      on=face shape=ladder
+05b-05c             ground  plank-tab                   # a plank landing hanging off a platform's front
+05d-05e             ground  plank-tab-end       # the landing's far half: walkable in the game, so floor (review 4)
+
+stamp door2   2x2  067 068 / 069 06a          decal door    on=face recess=3
+stamp door4   4x2  060 061 062 063 / 064 065 065 066   decal door on=face recess=3
+stamp plaque  2x2  06f 070 / 071 072          decal sign    on=face proud=1
+stamp sign2   2x2  030 031 / 032 033          decal sign    on=face proud=1   # signs above doors
+stamp sign3   2x2  034 035 / 036 037          decal sign    on=face proud=1
+stamp emblem  2x2  038 039 / 03a 03b          decal sign    on=face proud=1   # in the canopy, over the top door
+stamp banner  2x2  077 078 / 079 07a          decal banner  on=face proud=2
+stamp hatch   2x2  06b 06c / 06d 06e          decal hatch   on=ground
+stamp hole    2x2  073 074 / 075 076          decal hole    on=ground

@@ -1,0 +1,456 @@
+# The HD-2D material table: which tiles of each tileset are water, tree leaves, a bush, a dirt
+# mound, furniture that stands up (stand: a column of them is one picture, drawn upright on its
+# front) or a low ledge (low: a solid block with one is a few pixels high, not a wall). A model line
+# (model TILESET ANCHOR H,H,../H,H,..) shapes one piece of furniture in 3D wherever its top-left tile
+# ANCHOR is: a height per tile, rows split by /; its picture lies over it, and the background round
+# its top and sides is cut away to the floor (a throne: back, armrests, legs). The game
+# itself only knows solid or walkable (a tile number below byte 6 of the map's record is solid);
+# everything else here is read off the pictures and checked by eye.
+#
+#   python tools/tiles/tiles.py guess    first guess from the dumps (what the colour rules made of
+#                                        each tile) -> tools/tiles/materials_guess.txt
+#   python tools/tiles/tiles.py sheets   a picture per tileset with each tile outlined in its
+#                                        material's colour -> local/tiles/sheet_BB_EE.png
+#   python tools/tiles/tiles.py header   tools/tiles/materials.txt and models/*.dwm.json (props from
+#                                        Big Baba Asset Studio) -> src/hd2d/materials.h
+#   python tools/tiles/tiles.py sheetdump  every map and every other asset (assets.py) as sheets, a
+#                                        folder each -> tools/tiles/sheets/ (game graphics: ignored)
+#   python tools/tiles/tiles.py art TS ANCHOR W H NAME
+#                                        a piece of furniture's picture to model in the studio
+#                                        -> local/models/NAME.png, NAME.json
+#
+# The dumps: local/tiles/map_XX.bin and floor_XX*.bin (tools/tiles/harvest.sh, harvest_floors.py;
+# local only, they hold the game's graphics).
+#
+# materials.txt: one line per tileset (bank:entry of the compressed tiles the map's record names),
+# then MATERIAL=TILES groups; a tile is BTT in hex, B the video memory bank, TT the tile number,
+# and A-B is a range. A tileset listed with nothing after it has none of them (solid tiles are
+# walls, walkable ones floor). Tilesets not listed fall back to the colour rules.
+import collections, glob, os, sys
+sys.path.insert(0, os.path.dirname(__file__))
+from tiledump import Dump, rgb, TW, TH
+
+K_VOID, K_FLOOR, K_WALL, K_WATER, K_LEAVES, K_BANK, K_BUSH = range(7)
+MATERIALS = ["water", "leaves", "bush", "mound", "stand", "low", "inset", "flat", "sky", "post", "face", "ladder", "cloud", "card"]
+CODE = {"water": 1, "leaves": 2, "bush": 3, "mound": 4, "stand": 5, "low": 6, "inset": 7, "flat": 8, "sky": 9, "post": 10, "face": 11, "ladder": 12, "cloud": 13, "card": 14}
+OUTLINE = {"water": (0, 255, 255), "leaves": (255, 255, 0), "bush": (120, 255, 0), "mound": (255, 0, 255), "stand": (255, 128, 0), "low": (0, 128, 255), "inset": (255, 0, 96), "flat": (160, 96, 255), "sky": (120, 180, 255), "post": (255, 160, 64), "face": (200, 120, 60), "ladder": (230, 200, 80), "cloud": (255, 255, 255), "card": (0, 255, 128)}
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+
+
+def dumps():
+    out = collections.defaultdict(list)
+    for p in sorted(glob.glob(os.path.join(ROOT, "local/tiles/map_*.bin")) + glob.glob(os.path.join(ROOT, "local/tiles/floor_*.bin"))):
+        d = Dump(p)
+        d.path = p
+        out[d.tileset].append(d)
+    return out
+
+
+def tiles_of(d):
+    """(tx, ty, key, kind, in_mound) for every map tile with a screen; key = bank << 8 | tile."""
+    for ty in range(d.h // 8):
+        for tx in range(d.w // 8):
+            a = d.at(tx, ty)
+            if not a: continue
+            t, at = a
+            yield tx, ty, ((at >> 3) & 1) << 8 | t, d.kind[ty][tx], ((tx // 2) * 16, (ty // 2) * 16) in d.mounds
+
+
+def guess():
+    lines = []
+    for ts, ds in sorted(dumps().items()):
+        votes = collections.defaultdict(collections.Counter)
+        for d in ds:
+            for tx, ty, key, k, mound in tiles_of(d):
+                m = "mound" if mound else {K_WATER: "water", K_LEAVES: "leaves", K_BUSH: "bush"}.get(k, "-")
+                votes[key][m] += 1
+        groups = collections.defaultdict(list)
+        for key, c in votes.items():
+            m, n = c.most_common(1)[0]
+            if m != "-" and n * 2 > sum(c.values()): groups[m].append(key)
+        lines.append(fmt_line(ts, groups, sorted({"%02x%s" % (d.map, "f" if d.floor else "") for d in ds})))
+    open(os.path.join(HERE, "materials_guess.txt"), "w").write("\n".join(lines) + "\n")
+    print("%d tilesets" % len(lines))
+
+
+def fmt_line(ts, groups, maps=None):
+    parts = [ts]
+    for m in MATERIALS:
+        keys = sorted(groups.get(m, []))
+        if not keys: continue
+        runs, i = [], 0
+        while i < len(keys):
+            j = i
+            while j + 1 < len(keys) and keys[j + 1] == keys[j] + 1: j += 1
+            runs.append("%03x" % keys[i] if i == j else "%03x-%03x" % (keys[i], keys[j]))
+            i = j + 1
+        parts.append("%s=%s" % (m, ",".join(runs)))
+    line = " ".join(parts)
+    if maps: line += "    # maps " + " ".join(maps)
+    return line
+
+
+LEVELS = os.path.join(HERE, "levels")
+
+
+LEVEL_VIEWS = {}   # map: its levels file's view (tree: one trunk with platforms on it), set by load_levels
+
+
+def load_levels():
+    """[(map, {letter: height}, [grid rows], [roles rows] or None)] from tools/tiles/levels/*.txt;
+    each map's view in LEVEL_VIEWS."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(LEVELS, "*.txt"))):
+        m, heights, grid, roles, part = None, {}, [], [], None
+        for line in open(path):
+            line = line.rstrip("\n")
+            if part is not None and line.strip() and not line.startswith(("grid", "roles")):
+                part.append(line.strip())
+                continue
+            if line.startswith("grid"): part = grid; continue
+            if line.startswith("roles"): part = roles; continue
+            line = line.split("#")[0].split()
+            if not line: continue
+            if line[0] == "map": m = int(line[1], 16)
+            elif line[0] == "level": heights[line[1]] = int(line[2])
+            elif line[0] == "view": LEVEL_VIEWS[m] = line[1]
+        assert m is not None and grid and all(len(r) == len(grid[0]) for r in grid), path
+        assert not roles or (len(roles) == len(grid) and all(len(r) == len(grid[0]) for r in roles)), path
+        for r in grid:
+            for ch in r: assert ch in ".?" or ch in heights, (path, ch)
+        # a map whose family has no catalog yet (every tile '?', no levels) stays on the rules: embedded,
+        # it would send the map down the levels path flat (12-18: every room drawn flat)
+        if not heights and all(set(r) <= set("?.") for r in grid): continue
+        out.append((m, heights, grid, roles or None))
+    return out
+
+
+def load_models(path=os.path.join(HERE, "materials.txt")):
+    """the model lines: (tileset, anchor tile, rows of heights, a height per tile)"""
+    models = []
+    for line in open(path):
+        f = line.split("#")[0].split()
+        if len(f) < 4 or f[0] != "model": continue
+        rows = [[int(h) for h in r.split(",")] for r in f[3].split("/")]
+        assert all(len(r) == len(rows[0]) for r in rows) and len(rows) * len(rows[0]) <= 64, line
+        models.append((f[1], int(f[2], 16), rows))
+    return models
+
+
+def load_table(path=os.path.join(HERE, "materials.txt")):
+    table = {}
+    for line in open(path):
+        line = line.split("#")[0].strip()
+        if not line or line.startswith("model "): continue
+        f = line.split()
+        mats = {}
+        for g in f[1:]:
+            if g == "oblique": mats[-1] = "oblique"; continue
+            m, tiles = g.split("=")
+            assert m in CODE, line
+            for r in tiles.split(","):
+                a, _, b = r.partition("-")
+                for k in range(int(a, 16), int(b or a, 16) + 1): mats[k] = m
+        table[f[0]] = mats
+    return table
+
+
+def sheets():
+    from PIL import Image, ImageDraw
+    path = os.path.join(HERE, "materials.txt")
+    table = load_table(path if os.path.exists(path) else os.path.join(HERE, "materials_guess.txt"))
+    for ts, ds in sorted(dumps().items()):
+        mats = table.get(ts, {})
+        pics = []
+        for d in ds[:2]:
+            im = Image.new("RGB", (d.w, d.h))
+            px = im.load()
+            for tx, ty, key, k, mound in tiles_of(d):
+                pal = d.pal_of(tx, ty)
+                p = d.tile_pixels(key & 255, key >> 8)
+                for i in range(64): px[tx * 8 + i % 8, ty * 8 + i // 8] = rgb(pal[p[i]])
+            # each tile of a material checkered with its colour
+            for tx, ty, key, k, mound in tiles_of(d):
+                m = mats.get(key)
+                if not m: continue
+                c = OUTLINE[m]
+                for i in range(64):
+                    x, y = tx * 8 + i % 8, ty * 8 + i // 8
+                    o = px[x, y]
+                    if (i % 8 + i // 8) % 2 == 0: px[x, y] = c
+            im = im.resize((d.w * 2, d.h * 2), Image.NEAREST)
+            pics.append(im)
+        W = sum(p.width for p in pics) + 8 * (len(pics) - 1)
+        out = Image.new("RGB", (W, max(p.height for p in pics)), (40, 0, 40))
+        x = 0
+        for p in pics: out.paste(p, (x, 0)); x += p.width + 8
+        out.save(os.path.join(ROOT, "local/tiles/sheet_%s.png" % ts.replace(":", "_")))
+    print("sheets in local/tiles")
+
+
+def header():
+    table = load_table()
+    rows, data = [], []
+    for ts in sorted(table):
+        bank, entry = (int(x, 16) for x in ts.split(":"))
+        start = len(data)
+        for k, m in sorted(table[ts].items()):
+            if k >= 0: data.append(CODE[m] << 9 | k)
+        rows.append("  {0x%02x, 0x%02x, %d, %d}," % (bank, entry, start, len(data) - start))
+    out = ["// Generated by tools/tiles/tiles.py header from tools/tiles/materials.txt: do not edit.",
+           "// Each tileset's tiles that are water, tree leaves, a bush, a dirt mound, standing furniture or",
+           "// a low ledge or a picture set into a wall, a window or a door, or a floor sprites lie on, a warp's swirl, open sky, or a post (standing furniture whose top is its picture's top third), or a card (a small thing stood up facing the camera: a brazier, a jar, a statue) (material << 9 | video memory bank << 8 | tile number); every other tile of a",
+           "// listed tileset is a wall when solid and floor when walkable. A tileset not listed falls back",
+           "// to the colour rules. Models: furniture shaped in 3D (a throne), wherever its top-left tile",
+           "// (anchor: video memory bank << 8 | tile number) is, a height per tile (w x h tiles).",
+           "#ifndef DWM_HD2D_MATERIALS_H", "#define DWM_HD2D_MATERIALS_H", "#include <stddef.h>", "#include <stdint.h>", "",
+           "enum { HD2D_TM_NONE, HD2D_TM_WATER, HD2D_TM_LEAVES, HD2D_TM_BUSH, HD2D_TM_MOUND, HD2D_TM_STAND, HD2D_TM_LOW, HD2D_TM_INSET, HD2D_TM_FLAT, HD2D_TM_SKY, HD2D_TM_POST, HD2D_TM_FACE, HD2D_TM_LADDER, HD2D_TM_CLOUD, HD2D_TM_CARD };",
+           "typedef struct { uint8_t bank, entry; uint16_t start, count; } Hd2dTileset;",
+           "typedef struct { uint8_t bank, entry; uint16_t anchor; uint8_t w, h; int8_t height[64]; } Hd2dModel;", "",
+           "static const uint16_t hd2d_tile_materials[] = {"]
+    for i in range(0, len(data), 12): out.append("  " + ", ".join("0x%04x" % v for v in data[i:i + 12]) + ",")
+    if not data: out.append("  0,")
+    obl = [ts for ts in sorted(table) if table[ts].get(-1) == "oblique"]
+    out += ["};", "", "static const Hd2dTileset hd2d_tilesets[] = {"] + rows + ["};", ""]
+    out += ["// Oblique tilesets whose every solid tile not listed is a face (a cliff: the great tree's trunk).",
+            "static const uint8_t hd2d_oblique_tilesets[][2] = {"] + ["  {0x%s, 0x%s}," % tuple(ts.split(":")) for ts in obl] + (["  {0, 0},"] if not obl else []) + ["};", ""]
+    lv = load_levels()
+    out += ["// Levels files (tools/tiles/levels/MM.txt, written by tools/tiles/scene.py build): per tile of a fixed",
+            "// map, the level (A-Z) it belongs to or '.' (sky) or '?' (the rules); level[]: each letter's height in",
+            "// pixels; roles (or NULL): each tile's role from the catalog (scene.py ROLE_CHARS); tree: the",
+            "// catalog's view is tree (one trunk, platforms built onto it: apply_levels).",
+            "typedef struct { uint8_t map, w, h, tree; int16_t level[26]; const char *grid, *roles; } Hd2dLevels;",
+            "static const Hd2dLevels hd2d_levels[] = {"]
+    for m, heights, grid, roles in lv:
+        out.append("  {0x%02x, %d, %d, %d, {%s}," % (m, len(grid[0]), len(grid), LEVEL_VIEWS.get(m) == "tree",
+                                                ", ".join(str(heights.get(chr(65 + k), 0)) for k in range(26))))
+        out += ['   "%s"' % row for row in grid]
+        out[-1] += ","
+        if roles: out += ['   "%s"' % row for row in roles]
+        else: out.append("   NULL")
+        out[-1] += "},"
+    if not lv: out.append("  {0, 0, 0, 0, {0}, NULL, NULL},")
+    out += ["};", ""]
+    models = load_models()
+    out.append("static const Hd2dModel hd2d_models[] = {")
+    for ts, anchor, mrows in models:
+        bank, entry = (int(x, 16) for x in ts.split(":"))
+        out.append("  {0x%02x, 0x%02x, 0x%03x, %d, %d, {%s}}," % (bank, entry, anchor, len(mrows[0]), len(mrows),
+                                                            ", ".join(str(h) for r in mrows for h in r)))
+    if not models: out.append("  {0, 0, 0, 0, 0, {0}},")
+    out.append("};")
+    props = load_props()
+    out += ["", "// Props: furniture modelled in Big Baba Asset Studio over its picture (tools/tiles/models/*.dwm.json),",
+            "// wherever its top-left tile (anchor) is, w x h tiles; pave: the floor in front laid over its",
+            "// picture's place; cut: its picture's background (tiles.py cut_background) is holes in the mesh.",
+            "// Its triangles: hd2d_prop_verts[first .. first + count) (Hd2dPropVert, hd2d.h).",
+            "// mask: the background as trimmed in the studio, a bit per pixel (1 cut), (w * 8 + 7) / 8 bytes a row,",
+            "// the leftmost pixel in the top bit; NULL: the port's own rule (cut_background).",
+            "// keys: all its tiles, w x h, top row first (0xffff: any), picked from a sheet in the studio; it",
+            "// stands only where every one matches. NULL: wherever its anchor is.",
+            "typedef struct { uint8_t bank, entry; uint16_t anchor; uint8_t w, h, pave, cut; uint32_t first, count; const uint8_t *mask; const uint16_t *keys; } Hd2dProp;",
+            "static const Hd2dPropVert hd2d_prop_verts[] = {"]
+    def f(x):
+        s = ("%.3f" % x).rstrip("0").rstrip(".")
+        return "0" if s in ("-0", "") else s + ("f" if "." in s else "")
+    first, prows, masks = 0, [], []
+    for i, (name, p) in enumerate(props):
+        if p.get("cut", True) and p.get("mask"):
+            W, H = p["w"] * 8, p["h"] * 8
+            mask = p["mask"]
+            assert len(mask) == H and all(len(r) == W for r in mask), name
+            bits = []
+            for r in mask:
+                for b in range(0, W, 8):
+                    bits.append(sum(0x80 >> k for k in range(8) if b + k < W and r[b + k] == "#"))
+            masks.append("static const uint8_t hd2d_prop_mask_%d[] = {   // %s" % (i, name))
+            for j in range(0, len(bits), 16): masks.append("  " + ", ".join("0x%02x" % v for v in bits[j:j + 16]) + ",")
+            masks.append("};")
+            p["_mask"] = "hd2d_prop_mask_%d" % i
+        if p.get("keys"):
+            ks = [k for r in p["keys"] for k in r.split()]
+            assert len(p["keys"]) == p["h"] and len(ks) == p["w"] * p["h"], name
+            assert int(ks[0], 16) == int(p["anchor"], 16), name
+            masks.append("static const uint16_t hd2d_prop_keys_%d[] = {   // %s" % (i, name))
+            vals = [0xffff if k == "---" else int(k, 16) for k in ks]
+            for j in range(0, len(vals), 12): masks.append("  " + ", ".join("0x%04x" % v for v in vals[j:j + 12]) + ",")
+            masks.append("};")
+            p["_keys"] = "hd2d_prop_keys_%d" % i
+        out.append("  // %s" % name)
+        for v in p["verts"]:
+            out.append("  {%s, 0x%06x}," % (", ".join(f(x) for x in v[:8]), v[8]))
+        bank, entry = (int(x, 16) for x in p["tileset"].split(":"))
+        prows.append("  {0x%02x, 0x%02x, 0x%03x, %d, %d, %d, %d, %d, %d, %s, %s},   // %s" % (
+            bank, entry, int(p["anchor"], 16), p["w"], p["h"], p.get("ground", "pave") == "pave", bool(p.get("cut", True)),
+            first, len(p["verts"]), p.get("_mask", "NULL"), p.get("_keys", "NULL"), name))
+        first += len(p["verts"])
+    if not props: out.append("  {0, 0, 0, 0, 0, 0, 0, 0, 0},")
+    out += ["};"] + masks + ["static const Hd2dProp hd2d_props[] = {"] + (prows or ["  {0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL},"])
+    out += ["};", "", "#endif", ""]
+    open(os.path.join(ROOT, "src/hd2d/materials.h"), "w").write("\n".join(out))
+    print("%d tilesets, %d tiles, %d models, %d props (%d triangles)" % (len(rows), len(data), len(models), len(props), first // 3))
+
+
+def load_props():
+    """tools/tiles/models/*.dwm.json (Big Baba Asset Studio's export for the port): (name, prop)"""
+    import json
+    props = []
+    for path in sorted(glob.glob(os.path.join(HERE, "models", "*.dwm.json"))):
+        p = json.load(open(path))
+        assert p.get("format") == "dwm-prop" and len(p["verts"]) % 3 == 0, path
+        assert p["w"] * 8 <= 128 and p["h"] * 8 <= 128, path   # (hd2d_scene.c CUT_MAX)
+        props.append((os.path.basename(path)[:-len(".dwm.json")], p))
+    return props
+
+
+
+
+def labels(ts, which=0, x0=0, y0=0, w=160, h=128):
+    """local/tiles/label.png: map pixels (x0, y0, w, h) of the tileset's dump, 4x, untinted, each tile's key printed."""
+    from PIL import Image, ImageDraw
+    d = dumps()[ts][which]
+    im = Image.new("RGB", (w * 4, h * 4))
+    px = im.load()
+    dr = ImageDraw.Draw(im)
+    for tx, ty, key, k, mound in tiles_of(d):
+        if not (x0 <= tx * 8 < x0 + w and y0 <= ty * 8 < y0 + h): continue
+        pal = d.pal_of(tx, ty)
+        p = d.tile_pixels(key & 255, key >> 8)
+        for i in range(64):
+            c = rgb(pal[p[i]])
+            for yy in range(4):
+                for xx in range(4): px[(tx * 8 - x0 + i % 8) * 4 + xx, (ty * 8 - y0 + i // 8) * 4 + yy] = c
+    for tx, ty, key, k, mound in tiles_of(d):
+        if not (x0 <= tx * 8 < x0 + w and y0 <= ty * 8 < y0 + h): continue
+        X, Y = (tx * 8 - x0) * 4, (ty * 8 - y0) * 4
+        dr.rectangle([X, Y, X + 19, Y + 10], fill=(0, 0, 0))
+        dr.text((X + 1, Y), "%03x" % key, fill=(255, 255, 255) if key < 256 else (255, 128, 128))
+    im.save(os.path.join(ROOT, "local/tiles/label.png"))
+
+
+def cut_background(c, w, h):
+    """The cut a model's picture gets (hd2d_scene.c cut_background, the same rule): the commonest
+    colour of the top row and the sides, cut away where it reaches in from them. c: w * h colours."""
+    edge = [c[x] for x in range(w)] + [c[y * w + (w - 1 if k else 0)] for y in range(h) for k in (0, 1)]
+    best, bg = 0, None
+    for e in edge:  # (in the C's order: the first commonest wins)
+        n = sum(1 for x in range(w) if c[x] == e) + sum((c[y * w] == e) + (c[y * w + w - 1] == e) for y in range(h))
+        if n > best: best, bg = n, e
+    cut = [False] * (w * h)
+    stack = []
+    def seed(x, y):
+        p = y * w + x
+        if not cut[p] and c[p] == bg: cut[p] = True; stack.append(p)
+    for x in range(w): seed(x, 0)
+    for y in range(h): seed(0, y); seed(w - 1, y)
+    while stack:
+        p = stack.pop()
+        x, y = p % w, p // w
+        if x > 0: seed(x - 1, y)
+        if x + 1 < w: seed(x + 1, y)
+        if y > 0: seed(x, y - 1)
+        if y + 1 < h: seed(x, y + 1)
+    return cut
+
+
+def art(ts, anchor, w, h, name=None):
+    """One piece of furniture's picture for modelling it in Big Baba Asset Studio (Game Boy art
+    mode): the w x h tiles from the first place tile ANCHOR (BTT) is in tileset TS's dumps, as
+    local/models/NAME.png (all of it, solid) and NAME.json (where it comes from, and "cut": the
+    background the port's own rule cuts away, a row of # cut / . kept per picture row: the
+    studio's Auto trim). local/: it is the game's graphics."""
+    from PIL import Image
+    import json
+    anchor = int(anchor, 16) if isinstance(anchor, str) else anchor
+    for d in dumps()[ts]:
+        at = next(((tx, ty) for tx, ty, key, k, mound in tiles_of(d) if key == anchor), None)
+        if at: break
+    else:
+        sys.exit("tile %03x isn't in tileset %s's dumps" % (anchor, ts))
+    tx0, ty0 = at
+    W, H = w * 8, h * 8
+    c = []
+    for y in range(H):
+        for x in range(W):
+            tx, ty = tx0 + x // 8, ty0 + y // 8
+            a = d.at(tx, ty)
+            if not a: c.append(0x8000); continue
+            t, at_ = a
+            c.append(d.pal_of(tx, ty)[d.tile_pixels(t, (at_ >> 3) & 1)[(y % 8) * 8 + x % 8]])
+    cut = cut_background(c, W, H)
+    # (solid: a clear pixel's colour would be lost in the studio, and the trim can give it back)
+    im = Image.new("RGB", (W, H))
+    im.putdata([rgb(v) for v in c])
+    name = name or "%s_%03x" % (ts.replace(":", ""), anchor)
+    out = os.path.join(ROOT, "local/models")
+    os.makedirs(out, exist_ok=True)
+    im.save(os.path.join(out, name + ".png"))
+    meta = {"format": "dwm-art", "name": name, "tileset": ts, "anchor": "%03x" % anchor, "w": w, "h": h,
+            "map": "%02x%s" % (d.map, "f" if d.floor else ""), "at": [tx0, ty0],
+            "cut": ["".join("#" if cut[y * W + x] else "." for x in range(W)) for y in range(H)]}
+    open(os.path.join(out, name + ".json"), "w").write(json.dumps(meta, indent=2) + "\n")
+    print("local/models/%s.png: %dx%d tiles from map %s at tile %d,%d" % (name, w, h, meta["map"], tx0, ty0))
+
+
+def sheetdump():
+    """Every map the dumps hold as a sheet to pick furniture from in Big Baba Asset Studio (File >
+    Open Sprite Sheet): tools/tiles/sheets/maps/MAP.png (the whole map, as the game draws it) and
+    MAP.json (its tileset and every tile's key, BTT, '---' where the map has no screen); then every
+    other asset, a folder each (assets.py). The game's graphics: tools/tiles/sheets/ is in
+    .gitignore, never commit or upload it."""
+    from PIL import Image
+    import json, subprocess
+    out = os.path.join(HERE, "sheets", "maps")
+    os.makedirs(out, exist_ok=True)
+    done = set()
+    for ts, ds in sorted(dumps().items()):
+        for d in ds:
+            name = "map%02x%s" % (d.map, "_floor" if d.floor else "")
+            tw, th = d.w // 8, d.h // 8
+            im = Image.new("RGB", (d.w, d.h))
+            px = im.load()
+            keys = [["---"] * tw for _ in range(th)]
+            for tx, ty, key, k, mound in tiles_of(d):
+                keys[ty][tx] = "%03x" % key
+                pal = d.pal_of(tx, ty)
+                p = d.tile_pixels(key & 255, key >> 8)
+                for i in range(64): px[tx * 8 + i % 8, ty * 8 + i // 8] = rgb(pal[p[i]])
+            sig = (name, im.tobytes())
+            if sig in done: continue   # (a floor dumped twice)
+            n, base = 1, name
+            while name in {s[0] for s in done}: n += 1; name = "%s_%d" % (base, n)
+            done.add((name, im.tobytes()))
+            im.save(os.path.join(out, name + ".png"))
+            meta = {"format": "dwm-sheet", "kind": "map", "name": name, "tileset": ts, "map": "%02x" % d.map,
+                    "floor": bool(d.floor), "w": tw, "h": th, "keys": [" ".join(r) for r in keys]}
+            open(os.path.join(out, name + ".json"), "w").write(json.dumps(meta, indent=1) + "\n")
+    print("%d map sheets in tools/tiles/sheets/maps" % len(done))
+    # every other asset, from the ROM: tilesets, monsters, people, font, menus, battle, borders
+    import assets
+    assets.main()
+
+
+def set_mat(ts, m, tiles):
+    """materials.txt: tileset ts's material m becomes tiles (BTT[-BTT],...), or none with '-'."""
+    path = os.path.join(HERE, "materials.txt")
+    lines = open(path).read().splitlines()
+    for i, line in enumerate(lines):
+        body, _, comment = line.partition("#")
+        f = body.split()
+        if not f or f[0] != ts: continue
+        groups = [g for g in f[1:] if not g.startswith(m + "=")]
+        if tiles != "-": groups.append("%s=%s" % (m, tiles))
+        groups.sort(key=lambda g: MATERIALS.index(g.split("=")[0]))
+        lines[i] = " ".join([ts] + groups) + ("    #" + comment if comment else "")
+        break
+    else:
+        lines.append("%s %s=%s" % (ts, m, tiles))
+    open(path, "w", newline="\n").write("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "labels": labels(sys.argv[2], *(int(a, 0) for a in sys.argv[3:]))
+    elif sys.argv[1] == "set": set_mat(*sys.argv[2:5])
+    elif sys.argv[1] == "art": art(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), *sys.argv[6:7])
+    else: {"guess": guess, "sheets": sheets, "header": header, "sheetdump": sheetdump}[sys.argv[1]]()

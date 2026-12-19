@@ -1,0 +1,15 @@
+# What the user has said about HD-2D scenes, one rule a line, and what enforces it
+# (tools/tiles/scene.py check codes; "proof" = only a reviewer looking at the proof sheets catches it).
+# A new complaint adds a line and, where none fits, a check.
+2026-12-18  Walkable platform is never a cliff; no walkable space lost                 S1 S2
+2026-12-18  A sign or door is never cut in half or sunk into the wall by a step          R3 (decals solved as their host)
+2026-12-18  Ladders go straight up and have depth (rails and rungs)                      R3, port lbox
+2026-12-18  Clouds never obstruct the player's view                                     port: behind ledges, clear round the player; proof
+2026-12-18  The sides of the tree are bark, not black lines                              port side texture; proof
+2026-12-18  The mountain/tree is a cascade: flat platforms, cliffs to the next one down   levels from ladders (scene.py build); proof
+2026-12-18  Fence posts round and upright, not boxed cards                               make_posts.py props; proof
+2026-12-18  The cream speckle on the tree is cloud/mist, not ground                      catalog palette roles
+2026-12-18  No Thor builds until the rendering is solved and the user has reviewed proofs (process)
+2026-12-18  The trunk's edge (bark with no platform over or under it) is one tall upright pillar, as the
+            Game Boy shows it: no steps, no lean ("tree, not a mountain")                    roles p/n, apply_tree; R2 exempt; proof
+2026-12-18  Mist, signs and plaques: mist never washes over a sign, plaque, banner or plank         proof

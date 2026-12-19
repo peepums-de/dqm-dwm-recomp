@@ -1,0 +1,14 @@
+# Map 01 (the great tree's trunk): fixes to what the catalog and the solver make (scene.py build).
+# fix cA-B rC-D ROLE WHAT [k=v...] [level=X]
+
+# The treetops in the bottom right corner are a forest far below the tree, seen past the trunk: a
+# backdrop (role b), placed at the picture's ground (level 0) and drawn far off along the eye's ray,
+# behind everything and in the haze, with no sides.
+fix c34-39 r60-63 backdrop treetops-below level=0
+
+# The 2x2 plank nubs under the three big decks' fronts (cols 12-13): they sit over the back strip of
+# the deck below, which stays walkable; a height field can't hold both, so a nub is part of its
+# deck's lip (rim), drawn upright like the lip beside it (round 10: planks smeared on the wall).
+fix c12-13 r12-13 face nub-under-deck-A rim=1
+fix c12-13 r28-29 face nub-under-deck-B rim=1
+fix c12-13 r46-47 face nub-under-deck-C rim=1

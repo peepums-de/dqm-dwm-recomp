@@ -1,0 +1,32 @@
+# Tile catalogs
+
+What every tile of a tileset family is, as a role that decides its shape in HD-2D. Read by
+`tools/tiles/scene.py` (design: Fable's tool design, 12-18). One file per family, `FAMILY.txt`:
+
+    family NAME tilesets BANK:ENTRY[,BANK:ENTRY...] view oblique|room|open
+    KEYS[@PAL]   ROLE   WHAT   [PARAMS]
+    stamp NAME WxH K K ... / K K ... ROLE WHAT [PARAMS]
+
+- KEYS: tile numbers in hex (`050-058,0a0`; bank 1 tiles are `1xx`). `@PAL` limits a line to tiles drawn
+  in that palette (the same tile number is a cloud in one palette and mist on bark in another). A
+  line with `@PAL` wins over one without.
+- A stamp is a group of tiles that is one thing (a door, a sign): rows split by `/`, `*` any tile.
+  Stamps are found first; their tiles take the stamp's role.
+- Roles (closed set):
+
+| role | shape |
+|---|---|
+| ground | flat at its platform's height, walkable or not |
+| top | the flat lid of something solid, at the height of the face under it |
+| face | upright, 8 px a row, drawn once |
+| void | nothing (`backdrop=`: cloud, dark) |
+| liquid | water, sunk |
+| edge | half structure, half void: its `cut=` pixels are removed |
+| decal | painted on a host (`on=face` / `on=ground`): a door, a sign, a ladder, a hatch. Never changes the host's shape; the host's structure is solved as if the decal were not there |
+| stairs | joins two levels |
+| object | a stamp with its own shape (box, lathe, card) |
+| canopy, bush | foliage |
+
+- WHAT is a free name (bark, plank, door). PARAMS: `shape=`, `recess=`/`proud=` px, `cut=`, `backdrop=`, `h=`.
+
+Map-specific fixes go in `tools/tiles/scenes/MM.txt` (`fix` lines); see scene.py.

@@ -1,0 +1,8 @@
+# Converted routines kept off in `on` mode even when a play finds them right, one per line with why.
+# tools/verify_hooks.py never writes these into verified.txt. Remove a line once the cause is fixed.
+LCDStatHandler     # 2026-12-17, battle1.state: reads rLY at once, the original only after its pushes and jump table, so near a line's end it takes the next line's scroll byte (SCY c9 vs ca)
+LCDStatInterrupt   # same as LCDStatHandler (it is a jump to it)
+WaitVRAM           # always A c0 vs c4: STAT read timing
+# 12-18: the button-wait family (PrintTextUntilDone and the routines reaching it) left this list:
+# a C call now runs on its own stack and waits across frames (src/hooks/co.c), so the press arrives.
+LCDStatScrollXPerLine   # 12-17: writes rSCX from rLY at once, the original after its pushes (as LCDStatHandler)

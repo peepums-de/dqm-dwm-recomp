@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A monster egg: the adaptive icon's 108dp canvas, art inside the 72dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#F4E9C8"
+        android:pathData="M54,26 C70,26 80,48 80,62 C80,76 68,84 54,84 C40,84 28,76 28,62 C28,48 38,26 54,26 Z" />
+    <path android:fillColor="#3D8FD1"
+        android:pathData="M30,58 L40,52 L48,60 L56,50 L64,60 L72,52 L79,58 C80,60 80,61 80,62 C80,64 80,66 79,68 L30,68 C29,66 28,64 28,62 C28,61 29,59 30,58 Z" />
+    <path android:fillColor="#E8C34A"
+        android:pathData="M44,38 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+    <path android:fillColor="#E8C34A"
+        android:pathData="M62,76 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+</vector>

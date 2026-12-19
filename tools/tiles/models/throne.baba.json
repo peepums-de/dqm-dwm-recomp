@@ -1,0 +1,223 @@
+{
+  "format": "big-baba-model",
+  "version": 1,
+  "name": "throne",
+  "notes": "The throne of map 0 (tileset 2a:00, tile 000), modelled over its picture. Boxes placed so their tops and fronts land on the picture as the game draws it (a pixel up shows a pixel further up the picture).",
+  "materials": [
+    {
+      "id": "mqcqi9j",
+      "name": "#a80000",
+      "color": "#a80000",
+      "roughness": 0.7,
+      "metallic": 0,
+      "emission": "#000000",
+      "glow": 0
+    },
+    {
+      "id": "mtqg9x6",
+      "name": "#f8e8b0",
+      "color": "#f8e8b0",
+      "roughness": 0.7,
+      "metallic": 0,
+      "emission": "#000000",
+      "glow": 0
+    },
+    {
+      "id": "muzp8t9",
+      "name": "#f8a000",
+      "color": "#f8a000",
+      "roughness": 0.7,
+      "metallic": 0,
+      "emission": "#000000",
+      "glow": 0
+    }
+  ],
+  "nodes": [
+    {
+      "id": "poirl29y",
+      "name": "seat",
+      "type": "part",
+      "parent": null,
+      "pos": [
+        0,
+        0.6875,
+        0.5
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "visible": true,
+      "shape": "box",
+      "params": {
+        "x": 4,
+        "y": 1.375,
+        "z": 1
+      },
+      "material": "mqcqi9j"
+    },
+    {
+      "id": "poisd3od",
+      "name": "back",
+      "type": "part",
+      "parent": null,
+      "pos": [
+        0,
+        1.25,
+        1.25
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "visible": true,
+      "shape": "box",
+      "params": {
+        "x": 3,
+        "y": 2.5,
+        "z": 0.5
+      },
+      "material": "mtqg9x6"
+    },
+    {
+      "id": "poiso44z",
+      "name": "arm_left",
+      "type": "part",
+      "parent": null,
+      "pos": [
+        2.5625,
+        1.0625,
+        1.25
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "visible": true,
+      "shape": "box",
+      "params": {
+        "x": 2.125,
+        "y": 2.125,
+        "z": 1
+      },
+      "material": "mtqg9x6"
+    },
+    {
+      "id": "poit05h0",
+      "name": "arm_right",
+      "type": "part",
+      "parent": null,
+      "pos": [
+        -2.5625,
+        1.0625,
+        1.25
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "visible": true,
+      "shape": "box",
+      "params": {
+        "x": 2.125,
+        "y": 2.125,
+        "z": 1
+      },
+      "material": "mtqg9x6"
+    },
+    {
+      "id": "poita6ka",
+      "name": "post_left",
+      "type": "part",
+      "parent": null,
+      "pos": [
+        2.8125,
+        0.75,
+        0.375
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "visible": true,
+      "shape": "box",
+      "params": {
+        "x": 1.625,
+        "y": 1.5,
+        "z": 0.75
+      },
+      "material": "muzp8t9"
+    },
+    {
+      "id": "poitl76i",
+      "name": "post_right",
+      "type": "part",
+      "parent": null,
+      "pos": [
+        -2.8125,
+        0.75,
+        0.375
+      ],
+      "rot": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "visible": true,
+      "shape": "box",
+      "params": {
+        "x": 1.625,
+        "y": 1.5,
+        "z": 0.75
+      },
+      "material": "muzp8t9"
+    }
+  ],
+  "animations": [],
+  "dwm": {
+    "art": "C:/dwm-thor/local/models/throne.png",
+    "name": "throne",
+    "tileset": "2a:00",
+    "anchor": "000",
+    "w": 8,
+    "h": 4,
+    "ground": "pave",
+    "cut": true,
+    "floor": true
+  }
+}

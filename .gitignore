@@ -1,0 +1,31 @@
+# user data: ROMs, saves, states, test output
+local/
+# the game's graphics as sheets for the studio (tools/tiles/tiles.py sheetdump)
+tools/tiles/sheets/
+# flag reports marked for manual modeling (tools/tiles/flags.py scan): game graphics
+tools/tiles/manual/
+*.gbc
+*.gb
+*.sav
+*.state
+
+# builds
+build*/
+android/app/.cxx/
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+
+# the decomp clone and what is generated from it
+ref/
+src/gen/
+__pycache__/
+
+# app settings of this machine's Claude sessions
+.claude/
+# release builds go to GitHub releases, not the tree
+*.apk
+# copied from the decomp's private scratch work (it stays private)
+tools/reach_data.py
+tools/unreachable.txt

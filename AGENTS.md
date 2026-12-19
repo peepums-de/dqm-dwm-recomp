@@ -1,0 +1,414 @@
+# Notes for agents
+
+- Never commit or upload the ROM, saves or states. Those live in `local/` (ignored).
+  `ref/dwm-decomp` is a clone of a private repository: read it, don't edit it here.
+- After changing the decomp's C, or pulling a newer decomp: `cmake --build build-win` regenerates
+  `src/gen`. Then run `python tools/verify_all.py local/dwm.gbc --sav local/sameboy.sav` before
+  trusting a routine in `on` mode: every play at once (seeds 7, 11, 2; `local/hd2d/battle1.state` and
+  `enc_6740.state`, since random input from the start never reaches battles; the debug plays), each a
+  `tools/verify_hooks.py` run (logs and results in `local/verify/`), then verified.txt written once:
+  safe in some play, wrong in none. One play alone: `verify_hooks.py ... --write --merge` as before.
+  `src/hooks/excluded.txt` lists routines a play once showed wrong; no verify puts them back.
+  `dwm-headless --hooks on` without `--only` turns on every converted routine, not the verified list
+  (the app does): pass `--only` with verified.txt's names to test what ships. After a verify, also
+  render `enc_6740.state` at frame 600 with `--shot` (12-17: a white picture was C that left IME off:
+  `ei` is a comment in the decomp's C; such routines and their C callers are in excluded.txt).
+  A C call that yields ~300 frames in shadow/adopt is abandoned and counted wrong (SHADOW_YIELD_MAX).
+  `--only` limits `on` mode only: shadow and adopt run every converted routine's C. C calls C
+  directly, so turning off a hook doesn't stop a C caller reaching it: exclude the top-level ones.
+  In `on` mode a top-level C call runs on its own stack (`src/hooks/co.c`: fibers on Windows, an asm
+  switch on arm64): when gb_hw_yield, gb_hw_delay, a polling gb_hw_read or gb_hw_missing_routine reaches
+  the frame's end it parks (`c_park`), the host frame runs (input, picture), and the next step() resumes
+  it, so a wait on a button ends (12-18). While one is parked the app saves the last frame without one
+  (`keep_good_state`), skips rewind and defers code-mode changes; loading a state abandons it.
+  `DWM_NO_C_STACK=1` turns it off. Shadow/adopt can't park (they abandon long waits as before). The
+  app runs VERIFIED C (settings.ini hooks: 0 ORIGINAL, 1 VERIFIED C, 4 ALL C, `--hooks all`: every converted
+  routine; the user had the Code toggle taken out of the settings page and the panel 12-18). Research aids:
+  `DWM_HOOK_TRACE=1` (each C call and every millionth hardware write, stderr), `HEADLESS_BREAK=BB:AAAA`
+  (registers each time the original reaches an address), a note after 2M polls of one register.
+- The game's developer DEBUG MODE (game mode 7: GOTO PROGRAM, MONSTER, GAME EDIT, SOUND TEST,
+  BATTLE EDIT) is in the ROM behind `jr $044d` at 00:03f6. `dwm-headless --debug-shortcut` makes it
+  `jr nz` in memory: hold A+B and press Select (twice from the field) to open it. Test runs only.
+  Example: `--debug-shortcut --press 10:a+b:120 --press 40:select:6 --press 80:select:6` from
+  `local/hd2d/throne.state`; then down x4 + A is BATTLE EDIT, down x2 + A GAME EDIT.
+  `python tools/debug_plays.py local/dwm.gbc --make --verify` builds test states through it
+  (`local/debug/`: battles by enemy template, a floor with the debug party, a release list after a
+  forced recruit) with `dwm-headless --poke FRAME:ADDR=VAL`, then verifies from each; recordings
+  it writes (NAME.inputs) run as `verify_hooks --replay`. These took the list from 996 to 1348 (12-17).
+  The decomp's reach recipes (12-17, from its own scratch folder; the data the plays need is copied
+  into `tools/reach_data.py`) took it to 2601: `svc_*` (each service, reopened by
+  `dwm-headless --reopen ADDR=VAL,...` whenever the field is quiet 60 frames, buttons held off then;
+  sets split by `;` are used in turn, `--reopen-wait N`, `--reopen-unstick` opens a waiting message's
+  window and clears a script stuck 1500 frames), `bf_*` (`--force-actions HEX,...`: the game's debug
+  forced action at each command menu, HP/MP 999), `md_*` (game modes by `$c88a/$c88b/$c88e`),
+  `sc_scripts*` (all 102 script commands, each after a warp to its own map: on another map they move
+  objects that aren't there, from garbage), `mp_warps*`, `it_bag*`. `DWM_REOPEN_TRACE=1` prints when
+  each set opens. Per-play verify arguments are `debug_plays.VERIFY_ARGS` (verify_all passes them).
+  Rounds 2 and 3 (12-18) added: `--when "COND:POKES"` (on the frame COND becomes true) and `--while`
+  (every frame it holds); COND `ADDR=V`, `!`, `<`, `>` joined by `,`; POKES `ADDR=V`, `^ | &`, `joy&V`,
+  `joy|V` (`joy|0` does nothing), sets split by `;` used in turn each time the rule fires
+  (`DWM_RULE_TRACE=1`). `--reopen` takes the same operators; `--reopen-keys` keeps the random keys while
+  quiet. `--battle-s` refills both sides at each command menu (HP/MP 999, rank, no conditions).
+  `--link-partner` is a fake second Game Boy in the core (`link_partner` in io.c: replies by rule,
+  `--link-reply MODE:STATE=BYTE` to quit or refuse); a play started "COLD" boots with the save. Test
+  pokes (rules, reopen sets, `--battle-s`) wait while the LCD is off (a routine running across
+  frames would see them as its own writes). They must land on the same frames in every mode: a
+  checked call open across one is left uncompared (`hook_shadow_poked`). Gating them on open calls
+  (12-18) made an adopt run with nothing adopted part from off, and the search blamed every routine
+  for 7 hours; verify_hooks now stops a play whose empty adopt run differs. `python tools/unreached.py
+  --note TAG [--targets FILES]` writes local/unreached_by_file.txt from every play's "called" list,
+  verified.txt and local/reached_ever.txt (a union it keeps: `--make` re-makes states and a random
+  play then goes another way); tools/unreachable.txt (the decomp's proofs) is counted apart.
+  `--only verified` turns on what the app does; `--only @FILE` reads the names from a file (a list
+  of thousands passes a command line's length). The C reads ROM through a copy mirrored to 256 banks
+  (`hook_rom`): a garbage bank read past the 2 MB image and crashed. `local/unreached_by_file.txt`
+  lists routines no play entered by a call (jump-table steps never show there even when run).
+- A routine is verified only if `adopt` mode matches `off` frame for frame. A shadow mismatch is a
+  wrong result. An adopt-only difference means the binding comment is missing an output.
+- HD Enhanced (settings hd2d=2; the panel's DISPLAY: ORIGINAL 0 / HD ENHANCED 2 / HD-2D 1, `--enhanced`
+  on the Windows app): the map flat and whole, widescreen, the camera on the player (`present_flat`
+  in app.c, `build_flat_colours`/`build_flat_sprites` in hd2d_scene.c, `v->flat`). Both HD displays
+  arm glide and `world_step` (`src/hd2d/world.c`, REC_WORLD in recordings, `dwm-headless --world`):
+  on map entry it builds every screen's people from LoadMapObjects (0b:02 then 0b:07, IE cleared
+  during the call: those routines `ei` and VBlank ran a field frame inside), keeps each other
+  screen's machine and runs its people every frame (UpdateAllMapObjects 06:4028, DrawMapObjects
+  06:01); on entering a screen whose records the game built fresh, the ghost's records replace them
+  once the scroll ends. `DWM_WORLD_TRACE=1` prints it. Floors are left out (their records are kept).
+  Between game frames the camera and the party are interpolated (`flat_alpha`); DwmActivity asks for
+  the top screen's 120 Hz mode, but the Thor's system peak refresh rate (60 on 12-18) caps it.
+  ORIGINAL code still pauses ~8 frames at a screen edge (the scroll's own waits); C doesn't.
+  12-18 fixes (the user's new game): HD Enhanced's colours are the palette registers' (`shown_colour`,
+  `flat_recolour`, `flat_index` in hd2d_scene.c; a fade or the tree's pulse is in the map's colours,
+  also with a message up) and round the map is black as the registers show it (`flat_margin`): the
+  white veil over the whole picture made fades and flashes grey; `fade` is now only a held frame's rest.
+  (Battles: see the 12-18 battles note below.) The field's own figures are redrawn with a message or menu up
+  too (followers past the 160x128 screen vanished). World (both HD displays): a ghost's person is
+  not drawn while the live screen has the same event number on a record the game switched on or
+  changed, or while a script runs (`live_has`; the opening's Milayou walked into the kitchen and
+  still lay in bed next door); ghosts are made during scripts and messages (`buildable`, they were
+  missing for a whole cutscene); a story change on the same map keeps drawing the old ghosts until
+  they're remade, and screens whose list didn't change keep theirs (people don't jump); no record
+  swap on entering a screen while the ghosts are stale. These change REC_WORLD replays that cross
+  such moments. `DWM_SHOT_GB=1` with `--shot-every` also writes each frame's Game Boy picture
+  (PREFIX_N_gb.png) for frame-by-frame comparison. 12-18 battles in HD Enhanced: HD-2D's battle
+  staged flat (`v->flat_battle`, `flat_battle_draw` in app.c): the field's map stays (its people
+  gone; `meadow()` when there is no field), framed by HD-2D's battle camera (`hd2d_battle_camera` in
+  hd2d_gl.c, no GL: the cards where and as big as HD-2D's picture shows them, the map at that scale
+  anchored on the party's line, the zoom eased in from the field's framing by `v->battle`), the HD-2D
+  battle's cards from `v->sprite`/`v->atlas` (lunge, flash, shake, fade), `fx_rgba` as HD-2D, the
+  windows by `battle_windows_of` (scene + a projection; HD-2D's own is `battle_windows`) except the
+  message window: `flat_battle_message`, message_box's look wide at the bottom under the party's boxes
+  (paper cleared; its scale drops until it fits). It
+  starts with HD-2D's crumble drawn flat (`flat_map`: 16 px pieces shaking loose and falling, the same
+  timing as hd2d_gl.c) in place of the game's swirl, and ends by staying on the battle through its fade
+  (a frame all white or black after it is held, `hd2d_scene_build`).
+- HD menus (both HD displays, `style_ui` in hd2d_scene.c): the game's windows (corner tiles $fa-$fd,
+  dividers $ec $eb $ed) and runs of loose text become `ui_panel`s the app draws as the party cards'
+  rounded panels (`ui_panels` in app.c); ui_rgba keeps only light letters, pictures and sprites, and
+  the blank tile's colour ($e0, the "paper") is clear, so the field shows through. `ui_mask` is
+  where the game's picture is UI (ui_at reads it). `DWM_UI_DUMP=1` prints the screen's tile grid.
+  The Windows app takes `--press FRAME:BUTTONS[:HOLD]` for test runs (they go through `game_buttons`
+  like the pad's). 12-18 (`menu_layer`, `ui_place` in app.c): settings.menus GAME / PANELS / COMPACT
+  (the field menu at 0.6 in the display's top left, messages at 0.8 bottom middle); the field menu's
+  party panel hidden (`menu_party`); ITEM's list replaced by the whole bag, a column per game page
+  (`item_list`, `bag_list_draw`); Start or the pad's X opens the field menu (`start_menu`,
+  assist.h `field_menu_open`, REC_MENU); Select in the item list sorts by number / name / most held
+  (`bag_sort`, REC_SORT_*); Select on the field menu's commands opens the app's SETTINGS page
+  (`page_opts`: every change of the port, also on the panel's Menu tab), and so does OPTN's fifth row
+  SETTINGS after JOURNAL (assist.h `optn_step`: the box drawn two rows longer into the tile buffer and
+  background map, a cursor value 4 the game's own routine draws nowhere, REC_OPTN on each frame it
+  ran; `HEADLESS_OPTN=1` runs it in headless); `run` and `seamless` switch
+  off hold-B running and glide/world. A window cut by one drawn over it still becomes a panel.
+  Colours (`Theme`, `dq_window` in app.c): GAME (default) draws every panel as the game's own window,
+  cream #ffffd6 inside a black line, a cream line and a heavier black line, dark letters (the game's own
+  colours: hd2d_scene.c `hd2d_ui_light` 0), gold #bd9431 to light a choice, brown #7b4a10 for headings;
+  `night_menus` (Menu colours: Night) is the earlier dark glass with light letters.
+  12-18 message window (`message_box` in app.c, menus PANELS / COMPACT, both HD displays, not
+  battles): the game's whole-width message window (`is_message_panel`) is drawn wide at the
+  display's bottom (72% of the width, the game's lines at a whole-number scale ~0.8 of the field's),
+  its YES/NO window (`is_answer_panel`) over its right end; the other windows (a shop's list) move up
+  out of its way (`message_box_rect`). The speaker's name sits on a plate over
+  its top-left edge only where the game names them: the message's own "Name:" at a line start
+  (`text_speaker`: wTextBank $c824, wTextReadPointer $c82d / wTextResumePointer $c831 while an
+  inserted name prints, read back to the $f0 before; "*:" (glyph $9f) clears it, bank $41 never
+  counts), else a service's keeper by wServiceMenuType $c8ef while wFieldModeFlags bit 4 is set
+  (Shopkeeper, Vault Keeper, Pulio, Receptionist, Egg Appraiser, Librarian, Monster Namer, Medal
+  Man). The "Name:" and "*:" cells are taken out of the lines (`name_cells`, glyph ink from the
+  font); a line left empty goes with the blank row under it. Generic people (the game's "*:") get
+  no plate. Test messages: `dwm-thor --poke FRAME:ADDR=VAL` (hex, work RAM) runs a script of
+  message numbers from $c700 (debug_plays' Poke C, plus the window opened four frames later as
+  `--reopen-unstick` does) from `local/debug/svc_base.state`.
+  Reflow (`flow_text`, `flow_layout`, `flow_draw`): the paragraph the printer is in is read from the
+  ROM (start: the address wTextMessageGroup $c822 / wTextMessageIndex $c823 give in the bank's group
+  list, `message_start`, else the $f0 before), its lines joined and wrapped at the window's width
+  (~25 letters), the last three lines shown, only the letters already printed, each where it stays.
+  A paragraph starts at a speaker's line or a clear / home; a wait ($f7, $fb) breaks the line only
+  after a sentence's end (. ! ? ... " )): inside a sentence it only marks where the game's two lines
+  were full. Player name and buffer inserts ($f6, $f9) come from RAM. The last printed letter is
+  checked against the window's last drawn cell (one letter either way); a mismatch, bank $41,
+  cursor moves ($e8) or menu lines ($f1) draw the game's own rows. When the message is done and the
+  printer moves on (a shop's list), the last paragraph stays while the window's cells don't change.
+  HD Enhanced resumed with a message or menu up builds its colours from the tile pictures load_map's
+  run of LoadCurrentMapScreen left (`cache.vram`, `tile_vram` in hd2d_scene.c): the font is over
+  the map's tiles in live video memory then. HD-2D still waits for it to close (`build_heights`).
+- Start screen (settings.start_screen, default on; `--start-screen` forces it with `--no-resume`): at
+  launch CONTINUE (resume.state, else the newest slot), NEW GAME (Visual Options: Original Gameboy, HD
+  Enhanced, HD-2D, each beside a live picture; then power on with the cartridge save) and SETTINGS.
+  The pictures are scripted, nothing packaged (`start_run` in app.c): the game boots, at a frame from
+  290-440 (`DWM_START_BOOT=N` fixes it) gets field mode 1 at map 4 (248,200) with wDebugTestParty
+  (a random party; a frame that doesn't take the jump retries), then two machines walk to the next
+  screen's middle (408) and back by position (`Walk`): one original code with the slide (the Original
+  box), one verified C seamless with world (the HD boxes), swapped into `gb` in turn (C stack
+  suppressed so nothing parks). While it's up the main loop runs no frames and nothing saves
+  (resume.state, dwm.sav, rewind). `draw_game` draws a display into a box (viewport; HD-2D through
+  `gl_box_*`); HD Enhanced has its own scene (`flat_scene`). On Windows the GL renderer is chosen
+  whenever the start screen will show.
+  12-18 phases (`START_PREP, START_TITLE, START_MAIN, START_VISUAL, START_RA`): a first run (no
+  title_logo.rgba yet) opens on PREP, "Getting your cartridge ready" (`start_draw_page`: cartridge,
+  SGB borders, the verified routine count, the scene behind the title, the logo with a bar; on to the
+  title 1.5 s after all are done). A on Visual Options sets the display and opens START_RA (sign in /
+  play without; signed in: start / sign out; B back): `ra_open_login` calls DwmActivity.openLogin
+  over JNI on Android; on Windows it says to use `--ra-login`. `start_power_on` powers on from there.
+  Android build type `fresh` (`gradlew assembleFresh`: org.dwmthor.fresh, "DWM fresh test", beside
+  the real app) is for first-run tests: LauncherActivity starts the game by itself once a USA ROM
+  is picked on a first run. The panel's DISPLAY row (Menu tab) shows the current look and CHANGE:
+  a tap opens VISUAL OPTIONS on the lower screen (`looksOpen`, `showLooks` in PanelPresentation),
+  the start screen's three choices and blurbs.
+- C called from C never reaches the CPU's traps (hold-B run, glide): `tools/port_patches.py` writes
+  patched copies of a few decomp files into `src/gen/patched` at build time (exact find/replace,
+  fails if one doesn't match once) calling `src/hooks/assist_c.c`. `dwm-headless --run` holds B.
+- `gb_hw_cycles(t)` / `gb_hw_cycles_into(t)` (hooks.c): the decomp's clock for the four timing
+  routines (T-cycles; `into` stops mid-instruction, no interrupt). The core ticks before its bus
+  access, so `into(t)` runs t+4 and the next span 4 less. The six timed routines (`timed_routines`
+  in hooks.c) get no closing `ret` time; a gb_hw_cycles since the last access stops polling ticks.
+  12-18: all six match off frame for frame (ALL C runs them). A parked C call (`c_park`) hands the
+  core its own register bytes while the host frame runs (io_hw_enter/leave): before that a state or
+  hash taken then held the C's copies (WaitVRAM "parted" in battles). `--hashlog` marks a frame
+  "parked": the CPU waits at the call's entry while the original may be deeper (a VBlank handler),
+  so the dead stack the hash zeroes is another window; skip those frames when comparing.
+  `DWM_STAT_LOG=FROM:TO` prints each STAT read the program makes and each interrupt (frames).
+- Party layout for the panel: `wPartyCount $ca8d`, `wPartyOrder $ca8e` (3 record numbers, `$ff` empty),
+  records at `$cac1 + n*$95`. Gold is 3 bytes at `$ca4b`, low byte first.
+- Thor: the top screen is display 0 and the lower screen is display 4 (a Presentation).
+  `screencap -d` takes the physical ids from `dumpsys SurfaceFlinger --display-id`.
+  `adb shell input keyevent` presses are too short for the game; use `--longpress`. Gamepad keycodes
+  (`KEYCODE_BUTTON_A`) reach SDL as unknown keys: use the keyboard ones (`KEYCODE_X` = A, `KEYCODE_Z`
+  = B, `KEYCODE_ENTER` = Start, `KEYCODE_DPAD_*`). Start the app with
+  `monkey -p org.dwmthor -c android.intent.category.LAUNCHER 1` (DwmActivity isn't exported).
+- Before `adb install -r` on the Thor, press `KEYCODE_HOME` and check `files/resume.state` was just
+  written: DwmActivity's onPause saves it (CMD_SUSPEND); the install kills the process. Back up
+  `files/settings.ini` before tapping panel settings and put it back afterwards.
+- The hardware layer (registers, VRAM, palettes, OAM, banks as calls) is the decomp's
+  `c/include/gb_hw.h` (with `gb_far.h`), adopted from the draft in `hw/` (the build includes the
+  decomp's copy first). The port's version is at the end of `src/hooks/hooks.c` (writes through the
+  bus; in shadow mode it saves and restores the machine and compares the C's writes one for one with
+  the original's, from `bus_write_watch`). C runs in no time, so a repeated read of a register that
+  changes on its own (a wait on STAT or LY) runs the hardware 8 M-cycles a read (`gb_hw_read`);
+  `io_hw_enter`/`io_hw_leave` give the core its own register bytes meanwhile, and registers the
+  hardware moved (`io_moved`) are not counted as the C's writes. A wait on memory that only an
+  interrupt handler sets calls `gb_hw_yield` (agreed with the decomp 12-11): 8 M-cycles pass, and a
+  due interrupt (IME on) runs its original handler, hooks off, back to the routine's own PC and SP.
+  `dwm-headless --state-in S --yield-test` checks that path (PC, SP and registers come back).
+  Jumps through a pointer (`gb_jump_hl`, the decomp's `c/gb_jump.c`) use `src/gen/gb_jump_routines.c`,
+  which gen_hooks writes with the decomp's own `ccheck.jump_table_source`; a target with no C yet
+  runs as the original (`gb_hw_missing_routine`: registers from and back to gb_regs, hooks off,
+  until it returns; `--missing-test ADDR` compares that with the CPU running it straight).
+  `gb_restart` longjmps out of the C and the CPU goes on at $015a. gen_hooks' `NOT_HOOKED` keeps
+  the lone `jp hl` routines unhooked: JumpTable (rst $00) runs on into $0008 without a call, and
+  the LCD status cases it reaches leave through InterruptExit, so hooked they never return.
+  `c/gb_hw_ref.c` (the decomp's test hardware layer) is left out of the build.
+- Panel tabs on display 4: x = 124 + 288·n, y=50 for Party, Farm, Library, Breed and y=115 for Map,
+  States, Awards, Menu.
+- Write files with the editor tools. Bash heredocs on this machine eat backslashes.
+- The per-frame hash (`--hashlog`) leaves out the 512 bytes below SP. Without that, a `push af`
+  leaves flag bits in dead stack and makes a routine look unsafe.
+- The panel (`PanelPresentation`) draws everything through `GameUi`: pages of windows, text and
+  sprites in Game Boy pixels. Its tabs window is two rows of four at the top.
+- On a cold start Android can drop SDL's fullscreen flags and leave the status and navigation bars
+  over the game; `DwmActivity.hideSystemBars` hides them again.
+- `--sgb-dump PREFIX`, `--avatar-dump PNG` and `--ui-dump PNG` on dwm-headless write the SGB borders and every
+  species' sprite frames, so you can check them by eye.
+- Converted C sees the hardware registers through `io_sync_in`/`io_sync_out` in `src/hooks/hooks.c`
+  (the APU keeps its own registers, so `gb_mem[$ff10..$ff3f]` is stale otherwise). Shadow mode also
+  compares register writes, through `io_write_watch` in `core/bus.c`.
+- HD-2D (`src/hd2d/`): the scene builder runs the game's `LoadCurrentMapScreen` on the machine and
+  restores it. After touching it, check a replay's `--hash` is the same with and without
+  `--hd2d-every`. Test renders on Windows: `dwm-thor ROM --data local/hd2d/data --state S --hd2d
+  --size 1280x720 --shot 90:OUT.png` (use a test data folder: the app writes resume.state there).
+  `local/hd2d/warp.py` makes a state that warps to another map, for scenes you haven't reached.
+  `--shot`/`--shot-every` open the window hidden (the user works on this machine: never put a
+  test window in front of them). Battles in HD-2D: `local/hd2d/enc_6740.state` is 8 frames before a random encounter on a beach
+  floor, `battle1.state` a battle with no field scene (the meadow). Without vsync the Windows app
+  draws far faster than the game runs; `--shot`/`--shot-every` make it one game frame a picture.
+  Flag reports from the Thor: whenever the Thor is connected, first run `python tools/tiles/flags.py scan`
+  (DWM_ADB = the adb path): it pulls new reports into `local/hd2d-reports/` and lists the ones to fix
+  (fix them, then `flags.py done BASE`); "Flag for manual modeling" reports go to `tools/tiles/manual/`,
+  a folder each (pictures, block.png, where.txt) for the user to model in the studio: don't fix those.
+  Testers' reports (12-18): the panel's Menu tab EXPORT FLAGS (`FlagExport.java`) puts every report's
+  text on the clipboard as a `DWM-FLAGS 1` block (version, device, `=== BASE` + the .txt each, newest
+  that fit 500 KB); CLEAR FLAGS (tap twice) deletes them. When the user pastes one, save it to a file and
+  run `python tools/tiles/flags.py import FILE` (`-` for stdin): it undoes chat mangling (quotes, `>`,
+  CRLF, blank lines), writes new reports with a `BASE.from` (version, device), lists them as scan
+  does and makes the pictures again here (warp to the report's map and position from throne.state,
+  headless frame and a hidden HD-2D render, no lit block); dungeon floors are skipped.
+- HD-2D scene tool (12-18, Fable's design: scratchpad tool_design.md, summary here): `tools/tiles/scene.py`.
+  A tileset family's catalog (`tools/tiles/catalog/FAMILY.txt`, README there) gives each tile key
+  (`@PAL` when the palette changes its meaning) a role from a closed set (ground, top, face, void,
+  liquid, edge, decal, stairs, object, canopy) and stamps (2x2 doors, signs: one object). A decal (door,
+  sign, ladder, hatch) never changes its host's shape: structure is solved as if it were not there.
+  `scene.py build MM` writes `tools/tiles/levels/MM.txt` (levels, a letter grid, a roles grid: the port
+  builds from roles, not collision) and `local/scenes/MM.json`; heights from the drops between platforms
+  (face rows x 8, ladders weighted), disagreements printed. Map fixes: `tools/tiles/scenes/MM.txt`
+  (`fix cA-B rC-D ROLE WHAT [level=X]`). `scene.py at MM C R` (why a tile is what it is), `overlay`,
+  `check` (runs the port hidden with `DWM_HD2D_SCENE_DUMP` and checks S1 walkable flat, S2 ground never
+  a face, R3 objects not torn, R2 no towers, S9 all labelled), `proof MM [--user]` (local/proofs:
+  original, overlay, game camera, side, top + checks; states in local/scenes/states/map_MM_X_Y.state).
+  `tools/tiles/user_rules.txt`: each thing the user has said and the check that holds it. Process: checks
+  pass, a second agent reviews the agent sheets blind, then the user gets the --user sheets.
+  `scene.py states MM` makes the screen states (the party warped onto the walkable block nearest each
+  screen's middle). On roles maps (12-18): mist (role m) stays on the bark as HD2D_MAT_MIST (232 + how
+  light the game drew it) and terrain_fs drifts soft cream there (never on sides, never over anything);
+  cloud puffs only for sky clouds; cloud_base gives mist plain bark (never a sign or banner). Ladders
+  (role l) are read as a carpenter would: rails = columns wood (palette's two lightest) 80% of the way
+  down, rungs = rows mostly wood between two rails 4-16 px apart, one wood colour (the second lightest)
+  for every ladder. The mesh's floor on oblique maps is `low` (the lowest bark) - 160, and terrain_fs
+  repeats the picture's last two tile rows below it (the trunk goes on down). Oblique shade is warm.
+  Tree view (catalog `view tree`, levels file `view tree`, Hd2dLevels.tree; user 12-18 "a tree, not a
+  mountain"): bark with no platform over or under it in its column (scene.py's leftover runs) is roles
+  p / n (mist on it; role_at reads them as f / m) and `apply_tree` stands each connected piece upright
+  on one plane (no step, no lean; R2 skips it and the leaves on its top); a deck's front lip (role k,
+  catalog `rim`) bevels where the picture has more rows than the drop, so the bark under it stands
+  straight (no bands). Below the picture: `trunk[x]` (the column's bottom row is bark) sends walls over
+  sky down to deep_h; elsewhere a wall over sky stops at the lowest thing in its cell (`under[]`,
+  `sky_floor` in hd2d_gl.c: no beams); terrain_fs goes on there only in bark (planks, rims, signs,
+  ladders are HD2D_MAT_DECK 250, stepped past 16 rows at a time; a column with no bark there takes
+  the widest run of plain bark on the bottom rows, `u_bark`). Sky cloud puffs drift to and fro
+  inside their rows' open sky only. The oblique sun is upper right (the left pillar's shadow falls off
+  the map). Map fixes live in tools/tiles/scenes/MM.txt (`level=` takes a letter or a height). A
+  deck's rim takes the level of the deck over it. `Hd2dScene.step`: 1 where a cell's height is a
+  face's (a leaning face's tiny tops, lit as the face: N_UPF), 2 a backdrop (role b, catalog/fix role
+  `backdrop`: 01's forest far below): its own level, no sides, drawn 1.6x out along the eye's ray
+  (N_FAR: the same on the screen, behind it all, hazed and blurred, no shadow). Depth of field on
+  oblique maps keeps 0.3 of the depth sharp (the tall trunk).
+  12-18 round 8: step 1 (lit as a face) only where the picture the lid shows is a face; cells whose
+  picture is sky are void (no fins); a pillar piece's plane is capped at the front of the deck above
+  it, and the air that frees in front of a piece reaching the picture's bottom gets under DEEP (its
+  sides go down, no sky slit); oblique sides take the bark swatch where the pixel isn't plain; FOV 16
+  on oblique maps outside battle (24 elsewhere); oblique shadow 0.7-1.0; ladder rails 0.5x the wood,
+  rungs slim. `DWM_OBL_TRACE=1` prints pillar pieces and ladder boxes. `tiles.py header` embeds only
+  levels files that have levels (a file of '?' made every room flat). `scene.py states` puts the
+  party on a plain floor block (not conveyors or warps). A guess at room objects from the floor
+  showing through them was tried and dropped: objects get labels per tileset (stand works: 2a:00's
+  bookcases). Maps 00/0b/0e/11/14/15/20/21/22 share a screen list (one place); 17 shows castle
+  graphics over garbage (likely unused); 5e is a white room.
+  Panel Menu tab (12-18): labels wrap, choices flow onto further lines, a scroll bar always shows.
+  12-18 rounds 8-9 (map 01): a pillar piece is also capped at the back wall of a deck below it; no
+  face pixel (pillars aside) stands in front of the ground at its foot (apply_levels, "a wall never
+  leans out"); a lid showing the picture above its top edge is void except over the trunk at the map's
+  side (`edge_trunk`: a piece touching a side AND the bottom); the column fill stops at a sky gap
+  (cells of the same height past it showed the crown as loose blocks). The backdrop's lid takes the
+  height the trunk beside it gives its top row (they meet there), goes on to the grid's end and, in the
+  mesh, 512 past the map's side and 48 in under the trunk (terrain_fs repeats its leaves; no
+  below-ground darkening, lit flat). Crown steps show leaves down their sides. Oblique shade keeps
+  0.68 of the colour. The scene dump appends step, under and the material after height. The process
+  is the user-level skill `pixel-to-3d` (%USERPROFILE%\.claude\skills; its source and tools are the repo C:\pixel-to-3d, `python C:/pixel-to-3d/p3dcli.py help`). Room objects: the
+  labels from the 12-18 pass (55 tilesets, stand/low/inset/flat) are in materials.txt; round things
+  (3c's eggs) wait for a model in tools/tiles/manual (a cut-out of the floor round a stand box was
+  tried: it showed the box's inside).
+  12-18 round 12 (map 01, Fable review yes): oblique maps skip the below-ground darkening and the
+  foot band (terrain_fs: the trunk under level 0 went near black with a hard edge). The crown (role c)
+  is one mass (`crown_h` in build_oblique): in each crown column every cell from its front back to z 0
+  rises to the highest crown front anywhere (the edge pillar's), so its leaves stand upright on the
+  plane of what is under them and nothing rises past them; terrain_fs repeats the picture's top 16
+  rows above row 0 (fronts and sides). Oblique leaves and bark sides take one light (leaves the lid's,
+  sides the fronts'). Mist fades within 12 px of a corner (`mist_fade`: a face beside it in its row on
+  another plane) and is softened 9 x 9 on the CPU in build_colours (the shader reads one sample; its
+  edge goes warm tan, not grey). A lip tile (role k) the game walks on is HD2D_MAT_DECK_LIT (251):
+  lit as the deck, every pixel.
+  **No Thor builds or installs until the user has reviewed proofs and says the rendering is solved.**
+- HD-2D cliff maps (12-18, "oblique": the great tree, map 01, tileset 2a:08): a point at height y on
+  ground row z shows picture row z - y, so bark stands upright under the ledge it belongs to and the
+  ledges are flat (`build_oblique` in hd2d_scene.c: `height[]` int16, `lift[]` per picture pixel;
+  hd2d_gl.c `u_oblique`, sprites `rise`). Its layout comes from a levels file
+  (`tools/tiles/levels/MM.txt`, README there): a letter per tile (its level's height), seeded by
+  `python tools/tiles/levels.py seed MM` from the game's own data (walkable areas = platforms, a ladder's
+  length = the drop), `levels.py overlay MM` (local/tiles/levels_MM.png, the map tinted by level: read
+  this, not a 3D shot, to judge a layout), `levels.py check` (a sign or door split across levels).
+  `tiles.py header` embeds them. Test views without blur or clouds: `DWM_HD2D_VIEW=PITCH,YAW[,ZOOM]`
+  (`15,70,2.2` from the side). On these maps the sun is in front and the shadow box follows the view's
+  height. materials.txt `oblique` (every unlisted solid tile a face), `face=`, `ladder=`, `cloud=`
+  (drawn as the tile beside it, plus drifting cloud puffs in their rows: Hd2dScene.cloud, kept behind
+  ledges and clear round the player), `sky=` (HD2D_MAT_SKY: the clear colour, not a plane). Farm posts
+  are cylinder props from `tools/tiles/make_posts.py`. A Fable review of every map's render (12-18,
+  scratchpad audit) agreed: faces upright, never painted on lids; round things lathes; stairs ramps.
+- HD-2D materials (water, leaves, bush, mound, the shapes stand, low and inset (a window or door in a wall, drawn upright on its front), flat (a floor that sprites over it lie on: a warp's swirl), and `model` lines: a height per tile for a piece of furniture) come from `tools/tiles/materials.txt` per tileset and
+  tile, not from colours. To fix one: `python tools/tiles/tiles.py labels TS` (tile numbers on the
+  map), `tiles.py set TS MATERIAL TILES` (or `-`), `tiles.py header`, rebuild. The dumps it reads
+  (`local/tiles`) come from `tools/tiles/harvest.sh local/hd2d/throne.state` and
+  `harvest_floors.py local/hd2d/enc_6700.state`; a garbled dump (map 17) means the warp hadn't loaded.
+- HD-2D props (a throne) are modelled in Big Baba Asset Studio (`C:\big-baba-asset-studio`, the
+  user's private repo, branch `dwm-art`; commit only when asked): `tiles.py art TS ANCHOR W H NAME`
+  makes the picture (`local/models`, game graphics: never commit), the studio exports
+  `tools/tiles/models/NAME.dwm.json`, then `tiles.py header` and rebuild. Test the studio hidden:
+  `STUDIO_TEST=script.js STUDIO_SHOT=out.png ./node_modules/.bin/electron .` (test runs draw
+  offscreen, no window). The user's installed studio (Program Files, now 1.5.12) is 1.5.2, whose source
+  isn't in that repo, plus the DWM changes: that source is the worktree `C:\big-baba-asset-studio-1.5.3`
+  (uncommitted, node_modules a junction to the repo's). Rebuild and reinstall from there
+  (`electron-builder --win nsis --x64`, then the installer with `/S /allusers`: the user approves
+  the admin prompt). That is their only install (the AppData copy was removed on request): never
+  install with `/currentuser`, it makes a second copy. `dwm-art` alone (1.4.x) would drop 1.5.2's work.
+- Sprite sheets: `tiles.py sheetdump` writes every map dump and the monsters to `tools/tiles/sheets/`
+  (game graphics, in .gitignore: never commit or upload). The studio's File > Open Sprite Sheet
+  (src/sheet.js) boxes a section: the model keeps the sheet path and `rect`, and a map section's
+  export carries `keys` (all its tiles), so the port places the prop only where every tile
+  matches (`keys_at` in hd2d_scene.c). Monster sections model but don't export (no port support).
+  `tools/tiles/assets.py` (run by sheetdump) adds every other asset from the ROM, a folder each:
+  tilesets, monsters (field sprites, portraits, named), people, font, menus, battle, sgb.
+- Studio tile cards: "Split into tile cards" makes a `card` part (geometry.js: w, h, bend, curl,
+  depth, an `artUv` attribute) per untrimmed 8x8 tile with `dwmRect`; its picture mapping is
+  `card` (gbart.js mapOf, shader mode 3), exported as pixel UVs the port's prop shader reads as is.
+  A card is voxels: only the pixels the trim keeps (`_cardParams` in viewport.js passes them as
+  `solid`), each a column `depth` deep (Z scale stretches it) with sides in its own colour.
+  Snap to Floor (End, `snapToFloor` in app.js) rests the lowest visible vertex on y = 0; the
+  toolbar's Floor toggle (`app.floorLock`) does it after each change. With several parts of one
+  shape picked, the turn/size gizmos and the inspector's rotation, scale and shape settings change
+  each in place (viewport `_inPlace`, inspector `sameIds`).
+- Studio sculpt blocks (`src/sculpt.js`, shape `sculpt`, Sculpt on the left rail: tools in the left
+  panel `#sculptPanel`, `renderSculptPanel` in inspector.js): voxels a game pixel each in `node.vox`
+  ({x, y, z, wrap, bits base64, pw, ph, ox, oz, px, py, sd}: pw/ph the piece of the picture, px/py
+  its corner in the whole picture (a converted card's tile), ox/oz the grid cell of the piece's
+  corner, so the grid grows past its edge without moving, `voxApply`; sd the cube sides' depth).
+  wrap `front`: the picture running through the block; `cube`: on all four sides (back read from
+  behind, sides across the depth); `game`: as the game draws it; `top`: straight down. Each face is
+  one picture pixel (flat), exported like a card (map `card`, dwmRect the whole picture): the port
+  needs nothing new. New blocks (`voxShape`): Stone (front), Cube (both outlines), Puff (inflated
+  from the outline), Round (a disc per row), Game outline. Any part sculpts: in Sculpt mode the first
+  press turns the picked part into voxels in place (`sculptConvert`: a card from its kept pixels and
+  depth, `voxFromCard`; other shapes `voxelizeTris` in model space), one undo step of its own.
+  Tools: Grab (`grabVox`: pull / push the surface from the stroke's start, soft falloff), Erase, Add,
+  Smooth (`smoothOps`, majority of 26 neighbours); keys G E A S [ ] M. Viewport `_sculptPointer` takes
+  left drags on the picked part (`hooks.sculptTarget`, Sculpt mode only), one undo a stroke. Tile
+  cards: param `wrap` 1 (Tile card panel, Sides) puts the picture on the back and the left / right
+  sides, each piece one pixel's colour; "Make it a cube" sets depth = width with the wrap.
+- Studio picking (viewport `_pointer`): the Select tool (V, `app.gizmo` 'select') hides the handles;
+  a left drag draws a box (`pickBox`, `hooks.onSelectBox`, Shift adds), middle-drag orbits. A click
+  where you just clicked picks the next part behind (`pickAll`); a click on a handle that doesn't
+  drag picks the part under it. Handle size: `setHandleScale` (- / =, the view bar's Handles menu,
+  localStorage `bbas.handleScale`). Cards: "Split into cards" takes a size (8, 4, 2, 1 px,
+  `splitIntoCards(size)`); `splitCards(size)` splits the picked cards in place (Tile card panel).
+- Studio speed with many parts: the viewport merges all card parts into one mesh per material
+  (`_rebuildBatch`, `batchGroup`: the originals hidden but still picked and exported; the parts
+  being dragged stay out), the parts tree draws only its visible rows past 300 (`drawTreeWindow`),
+  and a pick holding more than 48 parts draws their boxes as one line set (`_refreshOutlines`).
+  `t25`-style check: 1818 pixel cards render in ~4 ms, 34 draw calls.
+- Studio Auto 3D (Sculpt panel tile, Game Boy art card button; `voxAuto` in sculpt.js,
+  `newSculpt('auto')`): a creature or person (`artKind`: kind monsters/portraits, or the path) is a
+  Puff; a tall picture the same left and right a Round; a map prop a staircase in game wrap, each
+  column read bottom up, a stretch between black outline pixels that is lighter than the one under it
+  a top (going back), the rest walls (going up), smoothed over five columns.
+- Studio joints: the joint card moves a joint's point and leaves its parts where they are
+  (`moveJointPoint(id, 'middle' | 'bottom' | 'origin' | [x, y, z])`, the Point row; Pivot only does it
+  by dragging). Floor (`app.floorLock`, its own top-bar group) works in every mode: in Animate
+  `snapToFloor` keys pos at the playhead, in Scene `liftActors` (scene-ui.js) lifts the actor.
+  Colours: Copy colour / Paste colour / Paste look (`copyColour`, `pasteColour` in inspector.js,
+  Ctrl+Shift+C / V; a #RRGGBB on the clipboard pastes too).

@@ -1,0 +1,4 @@
+<resources>
+    <!-- the fresh-install test copy (build type "fresh"), told apart from the real app on the launcher -->
+    <string name="app_name">DWM fresh test</string>
+</resources>
