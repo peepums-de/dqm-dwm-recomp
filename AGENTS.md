@@ -91,20 +91,19 @@
   swap on entering a screen while the ghosts are stale. These change REC_WORLD replays that cross
   such moments. `DWM_SHOT_GB=1` with `--shot-every` also writes each frame's Game Boy picture
   (PREFIX_N_gb.png) for frame-by-frame comparison. 12-18 battles in HD Enhanced: HD-2D's battle
-  staged flat (`v->flat_battle`, `flat_battle_draw` in app.c): the field's map stays (its people
-  gone; `meadow()` when there is no field), framed by HD-2D's battle camera (`hd2d_battle_camera` in
-  hd2d_gl.c, no GL: the cards where and as big as HD-2D's picture shows them, the map at that scale
-  anchored on the party's line, the zoom eased in from the field's framing by `v->battle`; then the
-  camera goes on into the map, user 12-18 "a zoomed in section of the map": the map 2x more, the cards
-  1.25x from their feet, the map softened (drawn at 1/3 and stretched smooth) and darker towards the
-  top; `DWM_FLAT_BATTLE=ZOOM,CARD,BLUR,DARK` tries others; the settle backs the camera out as it fades), the HD-2D
-  battle's cards from `v->sprite`/`v->atlas` (lunge, flash, shake, fade), `fx_rgba` as HD-2D, the
-  windows by `battle_windows_of` (scene + a projection; HD-2D's own is `battle_windows`) except the
-  message window: `flat_battle_message`, message_box's look wide at the bottom under the party's boxes
-  (paper cleared; its scale drops until it fits). It
-  starts with HD-2D's crumble drawn flat (`flat_map`: 16 px pieces shaking loose and falling, the same
-  timing as hd2d_gl.c) in place of the game's swirl, and ends by staying on the battle through its fade
-  (a frame all white or black after it is held, `hd2d_scene_build`).
+  staged flat (`v->flat_battle`, `flat_battle_draw` in app.c) on the game's own plain background (the
+  user: no map, the battle white as the original; tried and rejected: the field's map behind, then a
+  zoomed-in piece of it): the whole picture the colour the Game Boy shows (`battle_paper`: the
+  commonest colour of the frame's edge columns, rows 48-95; taken back by the fade veil's amount so
+  fades and flashes come out as the GB's). On it, framed by HD-2D's battle camera (`hd2d_battle_camera`
+  in hd2d_gl.c, no GL: the cards where and as big as HD-2D's picture shows them), HD-2D's battle cards
+  from `v->sprite`/`v->atlas` (lunge, flash, shake, fade) with a faint soft oval shadow at each one's
+  feet, `fx_rgba` as HD-2D, the windows by `battle_windows_of` (scene + a projection; HD-2D's own is
+  `battle_windows`) except the message window: `flat_battle_message`, message_box's look wide at the
+  bottom under the party's boxes (paper cleared; its scale drops until it fits). It starts with
+  HD-2D's crumble drawn flat (`flat_map`: 16 px pieces shaking loose and falling, the same timing as
+  hd2d_gl.c) into black, then the game's own fade up to white; it ends by staying on the battle through
+  its fade (a frame all white or black after it is held, `hd2d_scene_build`).
 - HD menus (both HD displays, `style_ui` in hd2d_scene.c): the game's windows (corner tiles $fa-$fd,
   dividers $ec $eb $ed) and runs of loose text become `ui_panel`s the app draws as the party cards'
   rounded panels (`ui_panels` in app.c); ui_rgba keeps only light letters, pictures and sprites, and

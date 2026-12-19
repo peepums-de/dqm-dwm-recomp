@@ -3894,7 +3894,6 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
     if (fabsf(fade_amount(gb->bg_pal, want)) > 0.97f || (uint32_t)gb->frame_count - battle_end >= BATTLE_SETTLE) settling = false;
     else if (v->flat_battle) {
       build_battle_ui(v, gb, lcdc, colour);
-      v->battle = fmaxf(0, v->battle - 0.07f);    // the camera backs out of the map as it fades
       set_fade(v, gb);
       return HD2D_HELD;
     }

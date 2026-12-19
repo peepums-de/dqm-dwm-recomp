@@ -2189,18 +2189,15 @@ static void flat_map(SDL_Renderer *ren, SDL_Texture *tex, const Hd2dScene *v, fl
 // The zoom eases in from the field's framing as HD-2D's camera does (v->battle). The battle's windows
 // are laid out as HD-2D's (each monster's box under it), the message window wide at the bottom as
 // the field's (message_box's look), and the game's effect sprites over the middle.
-static float flat_field_cx, flat_field_cy, flat_field_s;   // the field's last framing: map point at the middle, scale
-static struct { float vp[16], up[3], e, s, w, h; } fb;      // this frame's battle framing (flat_battle_point)
-// where map point (x, y up, z) is on the display: the field's framing and HD-2D's battle camera,
-// e of the way
+static struct { float vp[16], up[3], w, h; } fb;      // this frame's battle framing (flat_battle_point)
+// where map point (x, y up, z) is on the display: HD-2D's battle camera
 static void flat_battle_point(float x, float y, float z, float *sx, float *sy) {
-  float fx = fb.w / 2 + (x - flat_field_cx) * fb.s, fy = fb.h / 2 + (z - y - flat_field_cy) * fb.s;
   const float *m = fb.vp;
   float cx = m[0] * x + m[4] * y + m[8] * z + m[12], cy = m[1] * x + m[5] * y + m[9] * z + m[13];
   float cw = m[3] * x + m[7] * y + m[11] * z + m[15];
   if (cw < 1e-3f) cw = 1e-3f;
   float bx = (0.5f + 0.5f * cx / cw) * fb.w, by = (0.5f - 0.5f * cy / cw) * fb.h;
-  *sx = fx + (bx - fx) * fb.e, *sy = fy + (by - fy) * fb.e;
+  *sx = bx, *sy = by;
 }
 static bool flat_project(float x, float y, float z, float *u, float *vv) {
   float sx, sy;
@@ -2272,69 +2269,43 @@ static void flat_battle_message(SDL_Renderer *ren, const Hd2dScene *v, int x0, i
   SDL_RenderTexture(ren, tex, &asrc, &(SDL_FRect){roundf(box.x + box.w / 2 - asrc.w * us / 2), box.y + box.h - 8 * us, asrc.w * us, 8 * us});
 }
 
-static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h, int tw, int th) {
+// the battle's own background as the Game Boy shows it (its white, a fade or a flash in it): the
+// commonest colour down the picture's left and right edges between the status and message windows
+static void battle_paper(uint8_t out[3]) {
+  uint16_t seen[16];
+  int count[16], n = 0, best = 0;
+  for (int y = 48; y < 96; y++)
+    for (int x = 0; x < FB_W; x += (x == 7 ? FB_W - 15 : 1)) {
+      uint16_t c = gb.frame[y * FB_W + x];
+      int k = 0;
+      while (k < n && seen[k] != c) k++;
+      if (k == n) {
+        if (n == 16) continue;
+        seen[n] = c, count[n++] = 0;
+      }
+      count[k]++;
+    }
+  for (int k = 1; k < n; k++)
+    if (count[k] > count[best]) best = k;
+  gbc_colour(n ? seen[best] : 0x7fff, out);
+}
+
+static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
   static SDL_Texture *cards;
-  float bt = fminf(fmaxf(v->battle, 0), 1);
-  fb.e = bt * bt * (3 - 2 * bt), fb.s = flat_field_s, fb.w = (float)w, fb.h = (float)h;
-  if (flat_field_s <= 0) fb.e = 1;     // (no field before it: a battle loaded as it is)
+  fb.w = (float)w, fb.h = (float)h;
   hd2d_battle_camera(v, w, h, fb.vp, fb.up);
-  SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+  // the whole picture the battle's background (no map: the user, 12-18). The fade veil drawn last
+  // goes over it too, so the colour is taken back by as much first: after it, the Game Boy's.
+  uint8_t c[3];
+  battle_paper(c);
+  // (while the battle's ground rises, HD-2D's darkness is left out: the background is the game's
+  // own picture coming up from black)
+  float fade = v->crumble > 0 ? 0 : v->fade;
+  float a = fminf(fabsf(fade), 1), vc = fade > 0 ? 255.0f : 0.0f;
+  if (a < 0.999f)
+    for (int k = 0; k < 3; k++) c[k] = (uint8_t)fminf(255, fmaxf(0, roundf((c[k] - a * vc) / (1 - a))));
+  SDL_SetRenderDrawColor(ren, c[0], c[1], c[2], 255);
   SDL_RenderFillRect(ren, NULL);
-  // the map: as wide a pixel as HD-2D's ground where the camera looks (a whole number of display
-  // pixels at the battle's), the camera's point where HD-2D shows it
-  // pixels, on the party's line (the party stands on the ground HD-2D shows under it)
-  float gx, gy, gx1, gy1, az = v->ally_on[0] ? v->ally_z[0] : v->focus_z;
-  flat_battle_point(v->focus_x, 0, az, &gx, &gy);
-  flat_battle_point(v->focus_x + 1, 0, az, &gx1, &gy1);
-  // the camera then goes on into the map (zoom): the map is the battle's ground, its pixels as big
-  // as the monsters' (card), softened (blur: drawn small and stretched smooth) and darker towards the top
-  static float zoom = 2.0f, card = 1.25f, blur = 3, dark = 0.45f;
-  static bool tuned;
-  if (!tuned) {
-    tuned = true;
-    const char *t = getenv("DWM_FLAT_BATTLE");     // test: ZOOM,CARD,BLUR,DARK
-    if (t) sscanf(t, "%f,%f,%f,%f", &zoom, &card, &blur, &dark);
-  }
-  float ze = 1 + (zoom - 1) * fb.e, ce = 1 + (card - 1) * fb.e;
-  float ms = (gx1 - gx) * ze;
-  if (fb.e >= 1) ms = fmaxf(1, roundf(ms));
-  float mox = roundf(gx - v->focus_x * ms), moy = roundf(gy - az * ms);
-  int k = blur >= 1.5f && fb.e > 0 ? (int)blur : 1;
-  static SDL_Texture *soft;
-  static int sw, sh;
-  if (k > 1 && (!soft || sw != w / k || sh != h / k)) {
-    SDL_DestroyTexture(soft);
-    sw = w / k, sh = h / k;
-    soft = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, sw, sh);
-    if (soft) SDL_SetTextureScaleMode(soft, SDL_SCALEMODE_LINEAR);
-  }
-  if (k > 1 && soft) {
-    SDL_Texture *was = SDL_GetRenderTarget(ren);
-    SDL_Rect vp;
-    SDL_GetRenderViewport(ren, &vp);
-    SDL_SetRenderTarget(ren, soft);
-    SDL_SetRenderViewport(ren, NULL);
-    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-    SDL_RenderClear(ren);
-    flat_map(ren, flat_tex[0], v, mox / k, moy / k, ms / k, tw, th);
-    SDL_SetRenderTarget(ren, was);
-    SDL_SetRenderViewport(ren, &vp);
-    // blend in with e: sharp as the field at the start of the push
-    SDL_SetTextureBlendMode(soft, SDL_BLENDMODE_BLEND);
-    if (fb.e < 1) flat_map(ren, flat_tex[0], v, mox, moy, ms, tw, th);
-    SDL_SetTextureAlphaMod(soft, (Uint8)(fb.e * 255));
-    SDL_RenderTexture(ren, soft, NULL, NULL);
-  } else flat_map(ren, flat_tex[0], v, mox, moy, ms, tw, th);
-  if (dark > 0 && fb.e > 0) {
-    // darker towards the top: the far ground
-    float a = dark * fb.e;
-    SDL_Vertex q[4] = {{{0, 0}, {0, 0, 0, a}}, {{(float)w, 0}, {0, 0, 0, a}},
-                       {{(float)w, h * 0.6f}, {0, 0, 0, 0}}, {{0, h * 0.6f}, {0, 0, 0, 0}}};
-    int idx[6] = {0, 1, 2, 0, 2, 3};
-    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);   // (the geometry blends by the draw mode)
-    SDL_RenderGeometry(ren, NULL, q, 4, idx, 6);
-    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
-  }
   if (!cards) {
     cards = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, HD2D_ATLAS_W, HD2D_ATLAS_H);
     if (cards) SDL_SetTextureScaleMode(cards, SDL_SCALEMODE_NEAREST);
@@ -2357,21 +2328,28 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
       float z = o->z + 0.5f, ax, ay, bx, by;
       float lo[3] = {o->x, fb.up[1] * o->lift, z + fb.up[2] * o->lift};
       float hi[3] = {o->x + o->w, fb.up[1] * (o->lift + o->h), z + fb.up[2] * (o->lift + o->h)};
-      // (the field's framing: a sprite stands up the picture)
-      float fl[3] = {o->x, o->lift, z}, fh[3] = {o->x + o->w, o->lift + o->h, z};
-      float e = fb.e;
-      fb.e = 1;
       flat_battle_point(lo[0], lo[1], lo[2], &ax, &ay);
       flat_battle_point(hi[0], hi[1], hi[2], &bx, &by);
-      fb.e = 0;
-      float fax, fay, fbx, fby;
-      flat_battle_point(fl[0], fl[1], fl[2], &fax, &fay);
-      flat_battle_point(fh[0], fh[1], fh[2], &fbx, &fby);
-      fb.e = e;
-      ax = fax + (ax - fax) * e, ay = fay + (ay - fay) * e, bx = fbx + (bx - fbx) * e, by = fby + (by - fby) * e;
-      // (as big as the zoomed ground wants, from its feet)
-      float cw = (bx - ax) * ce, ch = (ay - by) * ce, mid = (ax + bx) / 2;
-      SDL_FRect dst = {roundf(mid - cw / 2), roundf(ay - ch), roundf(cw), roundf(ch)};
+      SDL_FRect dst = {roundf(ax), roundf(by), roundf(bx - ax), roundf(ay - by)};
+      {
+        // a faint soft shadow under it (on the plain background they floated): an oval at its
+        // feet (where it stands, not where it lunges or hops), darkest in the middle
+        float sx, sy, rx = (bx - ax) * 0.42f;
+        flat_battle_point(o->x + o->w / 2.0f, 0, z, &sx, &sy);
+        float ry = rx * 0.28f, al = 0.22f * fminf(1, fmaxf(0, o->alpha)) / (1 + o->lift * 0.06f);
+        enum { N = 24 };
+        SDL_Vertex q[N + 1];
+        int idx[N * 3];
+        q[0] = (SDL_Vertex){{sx, sy}, {0, 0, 0, al}, {0, 0}};
+        for (int i = 0; i < N; i++) {
+          float t = i * 6.2831853f / N;
+          q[i + 1] = (SDL_Vertex){{sx + cosf(t) * rx, sy + sinf(t) * ry}, {0, 0, 0, 0}, {0, 0}};
+          idx[i * 3] = 0, idx[i * 3 + 1] = 1 + i, idx[i * 3 + 2] = 1 + (i + 1) % N;
+        }
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        SDL_RenderGeometry(ren, NULL, q, N + 1, idx, N * 3);
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+      }
       SDL_SetTextureBlendMode(cards, SDL_BLENDMODE_BLEND);
       SDL_SetTextureAlphaMod(cards, (Uint8)(fminf(1, fmaxf(0, o->alpha * gone)) * 255));
       SDL_RenderTexture(ren, cards, &src, &dst);
@@ -2423,10 +2401,10 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
     }
   }
   // the game's fade and flashes (the battle's palettes against the colours it means)
-  if (v->fade != 0) {
-    Uint8 c = v->fade > 0 ? 255 : 0;
+  if (fade != 0) {
+    Uint8 c = fade > 0 ? 255 : 0;
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(ren, c, c, c, (Uint8)(fminf(fabsf(v->fade), 1) * 255));
+    SDL_SetRenderDrawColor(ren, c, c, c, (Uint8)(fminf(fabsf(fade), 1) * 255));
     SDL_RenderFillRect(ren, NULL);
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
   }
@@ -2493,7 +2471,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   static struct { uint64_t frame; float cx[2], cy[2], px[2], py[2], mx[2][MEMBERS], my[2][MEMBERS]; bool ok, mok[2][MEMBERS]; } cam;
   if (v->flat_battle) {
     cam.ok = false;                   // (back on the field the camera starts again on the player)
-    flat_battle_draw(ren, v, w, h, tw, th);
+    flat_battle_draw(ren, v, w, h);
     return true;
   }
   if (!cam.ok || cam.frame != gb.frame_count) {
@@ -2533,7 +2511,6 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   }
   float a = flat_alpha;
   float cx = cam.cx[0] + (cam.cx[1] - cam.cx[0]) * a, cy = cam.cy[0] + (cam.cy[1] - cam.cy[0]) * a;
-  flat_field_cx = cx, flat_field_cy = cy, flat_field_s = s;   // (a battle zooms in from here)
   float mdx[MEMBERS], mdy[MEMBERS];
   for (int k = 0; k < MEMBERS; k++) {
     bool both = cam.mok[0][k] && cam.mok[1][k];
