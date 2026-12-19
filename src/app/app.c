@@ -2286,9 +2286,55 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
   float gx, gy, gx1, gy1, az = v->ally_on[0] ? v->ally_z[0] : v->focus_z;
   flat_battle_point(v->focus_x, 0, az, &gx, &gy);
   flat_battle_point(v->focus_x + 1, 0, az, &gx1, &gy1);
-  float ms = gx1 - gx;
+  // the camera then goes on into the map (zoom): the map is the battle's ground, its pixels as big
+  // as the monsters' (card), softened (blur: drawn small and stretched smooth) and darker towards the top
+  static float zoom = 2.0f, card = 1.25f, blur = 3, dark = 0.45f;
+  static bool tuned;
+  if (!tuned) {
+    tuned = true;
+    const char *t = getenv("DWM_FLAT_BATTLE");     // test: ZOOM,CARD,BLUR,DARK
+    if (t) sscanf(t, "%f,%f,%f,%f", &zoom, &card, &blur, &dark);
+  }
+  float ze = 1 + (zoom - 1) * fb.e, ce = 1 + (card - 1) * fb.e;
+  float ms = (gx1 - gx) * ze;
   if (fb.e >= 1) ms = fmaxf(1, roundf(ms));
-  flat_map(ren, flat_tex[0], v, roundf(gx - v->focus_x * ms), roundf(gy - az * ms), ms, tw, th);
+  float mox = roundf(gx - v->focus_x * ms), moy = roundf(gy - az * ms);
+  int k = blur >= 1.5f && fb.e > 0 ? (int)blur : 1;
+  static SDL_Texture *soft;
+  static int sw, sh;
+  if (k > 1 && (!soft || sw != w / k || sh != h / k)) {
+    SDL_DestroyTexture(soft);
+    sw = w / k, sh = h / k;
+    soft = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, sw, sh);
+    if (soft) SDL_SetTextureScaleMode(soft, SDL_SCALEMODE_LINEAR);
+  }
+  if (k > 1 && soft) {
+    SDL_Texture *was = SDL_GetRenderTarget(ren);
+    SDL_Rect vp;
+    SDL_GetRenderViewport(ren, &vp);
+    SDL_SetRenderTarget(ren, soft);
+    SDL_SetRenderViewport(ren, NULL);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
+    flat_map(ren, flat_tex[0], v, mox / k, moy / k, ms / k, tw, th);
+    SDL_SetRenderTarget(ren, was);
+    SDL_SetRenderViewport(ren, &vp);
+    // blend in with e: sharp as the field at the start of the push
+    SDL_SetTextureBlendMode(soft, SDL_BLENDMODE_BLEND);
+    if (fb.e < 1) flat_map(ren, flat_tex[0], v, mox, moy, ms, tw, th);
+    SDL_SetTextureAlphaMod(soft, (Uint8)(fb.e * 255));
+    SDL_RenderTexture(ren, soft, NULL, NULL);
+  } else flat_map(ren, flat_tex[0], v, mox, moy, ms, tw, th);
+  if (dark > 0 && fb.e > 0) {
+    // darker towards the top: the far ground
+    float a = dark * fb.e;
+    SDL_Vertex q[4] = {{{0, 0}, {0, 0, 0, a}}, {{(float)w, 0}, {0, 0, 0, a}},
+                       {{(float)w, h * 0.6f}, {0, 0, 0, 0}}, {{0, h * 0.6f}, {0, 0, 0, 0}}};
+    int idx[6] = {0, 1, 2, 0, 2, 3};
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);   // (the geometry blends by the draw mode)
+    SDL_RenderGeometry(ren, NULL, q, 4, idx, 6);
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+  }
   if (!cards) {
     cards = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, HD2D_ATLAS_W, HD2D_ATLAS_H);
     if (cards) SDL_SetTextureScaleMode(cards, SDL_SCALEMODE_NEAREST);
@@ -2323,7 +2369,9 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
       flat_battle_point(fh[0], fh[1], fh[2], &fbx, &fby);
       fb.e = e;
       ax = fax + (ax - fax) * e, ay = fay + (ay - fay) * e, bx = fbx + (bx - fbx) * e, by = fby + (by - fby) * e;
-      SDL_FRect dst = {roundf(ax), roundf(by), roundf(bx - ax), roundf(ay - by)};
+      // (as big as the zoomed ground wants, from its feet)
+      float cw = (bx - ax) * ce, ch = (ay - by) * ce, mid = (ax + bx) / 2;
+      SDL_FRect dst = {roundf(mid - cw / 2), roundf(ay - ch), roundf(cw), roundf(ch)};
       SDL_SetTextureBlendMode(cards, SDL_BLENDMODE_BLEND);
       SDL_SetTextureAlphaMod(cards, (Uint8)(fminf(1, fmaxf(0, o->alpha * gone)) * 255));
       SDL_RenderTexture(ren, cards, &src, &dst);

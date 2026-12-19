@@ -94,7 +94,10 @@
   staged flat (`v->flat_battle`, `flat_battle_draw` in app.c): the field's map stays (its people
   gone; `meadow()` when there is no field), framed by HD-2D's battle camera (`hd2d_battle_camera` in
   hd2d_gl.c, no GL: the cards where and as big as HD-2D's picture shows them, the map at that scale
-  anchored on the party's line, the zoom eased in from the field's framing by `v->battle`), the HD-2D
+  anchored on the party's line, the zoom eased in from the field's framing by `v->battle`; then the
+  camera goes on into the map, user 12-18 "a zoomed in section of the map": the map 2x more, the cards
+  1.25x from their feet, the map softened (drawn at 1/3 and stretched smooth) and darker towards the
+  top; `DWM_FLAT_BATTLE=ZOOM,CARD,BLUR,DARK` tries others; the settle backs the camera out as it fades), the HD-2D
   battle's cards from `v->sprite`/`v->atlas` (lunge, flash, shake, fade), `fx_rgba` as HD-2D, the
   windows by `battle_windows_of` (scene + a projection; HD-2D's own is `battle_windows`) except the
   message window: `flat_battle_message`, message_box's look wide at the bottom under the party's boxes
