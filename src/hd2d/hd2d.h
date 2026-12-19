@@ -207,6 +207,7 @@ typedef struct {
   // battle's windows); flat_cam_x, flat_cam_z: the map point the camera centres on
   bool flat_battle;
   float flat_cam_x, flat_cam_z;
+  int8_t card_sprite[8];   // in a battle: each battle slot's card in sprite[] (-1 none)
   bool ally_on[3];
   float ally_x[3], ally_z[3], ally_top[3];
 } Hd2dScene;

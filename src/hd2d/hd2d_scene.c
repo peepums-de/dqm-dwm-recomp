@@ -3558,6 +3558,7 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
   // the cards
   v->sprites = 0;
   for (int s = 0; s < 3; s++) v->ally_on[s] = false;
+  memset(v->card_sprite, -1, sizeof v->card_sprite);
   memset(v->atlas, 0, sizeof v->atlas);
   for (int s = 0; s < 8; s++) {
     if (battle.species[s] < 0 || battle.species[s] == 0xff || !battle.frames_ok[s] || battle.status[s] == 0xff) continue;
@@ -3600,6 +3601,7 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
     lift -= (float)(AVATAR_H - 1 - low);
     if (s < 3) v->ally_top[s] = (float)(low - high + 1);
     for (int y = 0; y < AVATAR_H; y++) memcpy(&v->atlas[(CARD_ROW + y) * HD2D_ATLAS_W + cx], src + y * AVATAR_W * 4, AVATAR_W * 4);
+    v->card_sprite[s] = (int8_t)v->sprites;
     Hd2dSprite *o = &v->sprite[v->sprites++];
     o->rise = 0;
     o->x = x - AVATAR_W / 2.0f;

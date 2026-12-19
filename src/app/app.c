@@ -2290,6 +2290,81 @@ static void battle_paper(uint8_t out[3]) {
   gbc_colour(n ? seen[best] : 0x7fff, out);
 }
 
+// The name the game gives enemy slot s in its messages ("Dracky", "Slime1" and "Slime2" when several
+// share a kind: the species' name, then a number, 1 for the first, when another enemy has the same species;
+// WriteBattlerName / AppendEnemyNameSuffix), as glyph codes; 0 when it has none
+static int enemy_name(int s, uint8_t *out, int max) {
+  int sp = gb.mem[0xdc3c + s], count = (gb.mem[0xda02] & 3) + 1;
+  if (sp == 0xff || !rom) return 0;
+  const char *t = panel_species_name(&gb, sp);
+  int n = 0;
+  for (; t[n] && n < max - 1; n++) {
+    int c = font_code(t[n]);
+    out[n] = c < 0 ? 0xe0 : (uint8_t)c;
+  }
+  int before = 0;
+  bool shared = false;
+  for (int k = 4; k < 4 + count && k < 8; k++)
+    if (k != s && gb.mem[0xdc3c + k] == sp) shared = true, before += k < s;
+  if (shared && n < max) out[n++] = (uint8_t)(0x0b + before);   // the game's own: glyph $0b on ("Slime1", "Slime2")
+  return n;
+}
+
+// each enemy's name on a small plate over its card (the message window's speaker plate), fading
+// with it; kept off the top edge and off each other (a plate that would touch one already placed
+// goes up over it). card: each sprite's rectangle on the display
+static void enemy_plates(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *card, int h) {
+  if (!rom_is_usa || !ensure_font(ren)) return;
+  static SDL_Texture *tex;
+  enum { PW = 512, PH = 96 };
+  if (!tex) {
+    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, PW, PH);
+    if (!tex) return;
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+  }
+  float us = fmaxf(1, floorf(h / (float)FB_H * 0.6f)), g = 8 * us, ph = g + 10 * us, m = h * 0.02f;
+  float ux = us >= 2 ? roundf(us / 3) : us / 3;
+  SDL_FRect placed[3];
+  int np = 0;
+  for (int s = 4; s < 7; s++) {
+    int i = v->card_sprite[s];
+    if (i < 0) continue;
+    const Hd2dSprite *o = &v->sprite[i];
+    float a = fminf(1, fmaxf(0, o->alpha));
+    if (a <= 0.01f) continue;
+    uint8_t name[24];
+    int n = enemy_name(s, name, (int)sizeof name);
+    if (!n) continue;
+    float pw = fminf(PW, n * g + 14 * us);
+    // the card's picture's top: its empty rows above the monster left out
+    SDL_FRect r = card[i];
+    float top = r.y + r.h * 0.12f;
+    SDL_FRect p = {roundf(r.x + r.w / 2 - pw / 2), roundf(fmaxf(m, top - ph - 2 * us)), roundf(pw), roundf(ph)};
+    for (int k = 0; k < np; k++)
+      if (p.x < placed[k].x + placed[k].w + 2 * us && placed[k].x < p.x + p.w + 2 * us && p.y < placed[k].y + placed[k].h + us &&
+          placed[k].y < p.y + p.h + us)
+        p.y = fmaxf(m, placed[k].y - p.h - us);
+    placed[np++] = p;
+    // drawn into its own picture, then put on the display at the card's alpha
+    SDL_Texture *was = SDL_GetRenderTarget(ren);
+    SDL_Rect vp;
+    SDL_GetRenderViewport(ren, &vp);
+    SDL_SetRenderTarget(ren, tex);
+    SDL_SetRenderViewport(ren, NULL);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 0);
+    SDL_RenderClear(ren);
+    dq_window(ren, (SDL_FRect){0, 0, p.w, p.h}, us, settings.night_menus ? 4 * ux : 3 * us);
+    ink(font_tex, TH.head);
+    for (int k = 0; k < n; k++) glyph(ren, name[k], 7 * us + k * g, roundf((p.h - g) / 2), g);
+    SDL_SetTextureColorMod(font_tex, 255, 255, 255);
+    SDL_SetRenderTarget(ren, was);
+    SDL_SetRenderViewport(ren, &vp);
+    SDL_SetTextureAlphaMod(tex, (Uint8)(a * 255));
+    SDL_RenderTexture(ren, tex, &(SDL_FRect){0, 0, p.w, p.h}, &p);
+    SDL_SetTextureAlphaMod(tex, 255);
+  }
+}
+
 static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
   static SDL_Texture *cards;
   fb.w = (float)w, fb.h = (float)h;
@@ -2310,6 +2385,7 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
     cards = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, HD2D_ATLAS_W, HD2D_ATLAS_H);
     if (cards) SDL_SetTextureScaleMode(cards, SDL_SCALEMODE_NEAREST);
   }
+  static SDL_FRect card_rect[HD2D_SPRITES_MAX];
   if (cards) {
     SDL_UpdateTexture(cards, NULL, v->atlas, HD2D_ATLAS_W * 4);
     // back to front: the enemies' line, then the party's
@@ -2331,6 +2407,7 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
       flat_battle_point(lo[0], lo[1], lo[2], &ax, &ay);
       flat_battle_point(hi[0], hi[1], hi[2], &bx, &by);
       SDL_FRect dst = {roundf(ax), roundf(by), roundf(bx - ax), roundf(ay - by)};
+      card_rect[order[k]] = dst;
       {
         // a faint soft shadow under it (on the plain background they floated): an oval at its
         // feet (where it stands, not where it lunges or hops), darkest in the middle
@@ -2364,6 +2441,7 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
     SDL_SetTextureAlphaMod(cards, 255);
     SDL_SetTextureBlendMode(cards, SDL_BLENDMODE_BLEND);
   }
+  if (cards) enemy_plates(ren, v, card_rect, h);
   float bs = battle_ui_scale_of(v, h);
   if (v->fx_any) {
     if (!hd2d_fx_tex) {

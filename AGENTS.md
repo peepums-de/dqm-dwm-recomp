@@ -98,7 +98,10 @@
   fades and flashes come out as the GB's). On it, framed by HD-2D's battle camera (`hd2d_battle_camera`
   in hd2d_gl.c, no GL: the cards where and as big as HD-2D's picture shows them), HD-2D's battle cards
   from `v->sprite`/`v->atlas` (lunge, flash, shake, fade) with a faint soft oval shadow at each one's
-  feet, `fx_rgba` as HD-2D, the windows by `battle_windows_of` (scene + a projection; HD-2D's own is
+  feet, each enemy's name on a plate over its card (`enemy_plates`, `enemy_name`: the species name from
+  bank $41 and, when another enemy shares the species, the game's own number, glyph $0b + how many come
+  before it, "Slime1"; following the card, fading with it; `Hd2dScene.card_sprite` maps battle slots to
+  cards; HD Enhanced only), `fx_rgba` as HD-2D, the windows by `battle_windows_of` (scene + a projection; HD-2D's own is
   `battle_windows`) except the message window: `flat_battle_message`, message_box's look wide at the
   bottom under the party's boxes (paper cleared; its scale drops until it fits). It starts with
   HD-2D's crumble drawn flat (`flat_map`: 16 px pieces shaking loose and falling, the same timing as
