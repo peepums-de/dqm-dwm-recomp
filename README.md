@@ -28,31 +28,54 @@ on any recent Android device. Windows, macOS and Linux are coming soon.
 
 ## What's in it
 
-### Three ways to see the game
+### Displays
 
-| Display | What you get |
-|---|---|
-| **Original Gameboy** | The game exactly as the hardware draws it, with the Super Game Boy borders. |
-| **HD Enhanced** | Widescreen. The whole map is loaded at once and the camera follows you, so there is no screen-by-screen slide. Smooth movement between frames and restyled menus in the game's own colours. |
-| **HD-2D** | The world as a 3D diorama: standing walls and cliffs, upright props, water, sky and drifting clouds, depth of field. |
+- **Original Gameboy**: the game exactly as the hardware draws it, with the Super Game Boy borders.
+- **HD Enhanced**: widescreen, and the whole map loaded at once with the camera following you, so the
+  screen never slides from one area to the next.
+- **HD-2D**: the world as a 3D diorama, with standing walls and cliffs, upright props, water, sky,
+  drifting clouds and depth of field.
+- Pick a display when you start a new game, and change it any time in Settings.
 
-You choose a display when you start a new game, and you can change it any time in Settings.
+### In the HD displays
+
+- **Message window at the bottom of the screen**, wide like modern Dragon Quest games, with the
+  speaker's name on a plate when the game names them.
+- **Restyled menus** in the game's own colours: a compact field menu in the corner, and the other
+  windows drawn as panels.
+- **Battles in widescreen** (HD Enhanced): the monsters as standing cards with their attacks and
+  hits animated, each enemy's name above it, on the game's own plain background.
+- **People stay where they belong**: people on the next screen keep moving before you reach them,
+  and nobody is left behind in two places at once during a scene.
+- **Smooth movement** between the game's frames.
 
 ### Playing
 
-- **Start screen** with Continue, New Game (with a live preview of each display) and Settings.
-- **Faster field menu**: Start or X opens it; the item list shows the whole bag at once and sorts by
-  number, name or most held.
+- **Start screen** with Continue, New Game (a live preview of each display) and Settings.
+- **Faster field menu**: Start or X opens it.
+- **Whole bag at once** in the item list, sorted by number, name or most held (Select).
+- **Hold B to run.**
+- **Instant text** (hold L1, or always on), **turbo A** (R1), **fast-forward** (R2) and **rewind** (L2).
+- **Save states** and resume where you left off.
 - **Settings in the game**: OPTN has a SETTINGS row after JOURNAL, and every change the port makes
   can be switched on or off there.
-- **Hold B to run.**
-- **Save states** and resume where you left off.
+- **Screen filters** (GBC colours, pixel grid, screen stripes), the SGB border, and a frame rate counter.
 - **RetroAchievements** (casual), with sign-in before you start.
+- **Updates from inside the app**, with a download bar.
+- **Flag reports** for HD-2D: mark a spot that looks wrong and send the reports as text
+  (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ### The AYN Thor's lower screen
 
-A companion panel with your **party**, the **farm**, the **library**, a **breeding planner**, a
-**map** of the gate floor you are on, **save-state slots**, **achievements** and the **menu**.
+A second screen beside the game:
+
+- **Party**: each monster's stats, skills, parents and growth.
+- **Farm** and **Library**: the monsters you keep and the ones you've seen.
+- **Breed**: a breeding planner.
+- **Map**: the gate floor you're on.
+- **States**: save-state slots with pictures.
+- **Awards**: your achievements.
+- **Menu**: settings, updates and flag reports.
 
 ## Install
 

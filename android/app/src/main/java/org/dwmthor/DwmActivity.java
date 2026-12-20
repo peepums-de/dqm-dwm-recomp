@@ -88,6 +88,12 @@ public class DwmActivity extends SDLActivity {
 
     // A manual update check from any thread (the game's own SETTINGS page calls it over JNI): what it
     // finds shows on the top screen, as a short message or the update's own dialog.
+    // The app's version (versionName) for the start screen, over JNI; "" before the game has started
+    public static String appVersion() {
+        final DwmActivity a = instance;
+        return a == null ? "" : Updater.currentVersion(a);
+    }
+
     public static void checkForUpdatesNow() {
         final DwmActivity a = instance;
         if (a == null) return;

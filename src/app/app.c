@@ -3450,7 +3450,47 @@ static void start_draw_page(SDL_Renderer *ren, int w, int h, float m) {
   SDL_SetTextureColorMod(font_tex, 255, 255, 255);
 }
 
+// The app's version for the start screen's top left: the Android package's (DwmActivity.appVersion),
+// "dev" in a desktop build
+static const char *app_version(void) {
+  static char v[32];
+  if (v[0]) return v;
+#ifndef __ANDROID__
+  snprintf(v, sizeof v, "dev");
+#else
+  JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+  jobject act = (jobject)SDL_GetAndroidActivity();
+  if (env && act) {
+    jclass c = (*env)->GetObjectClass(env, act);
+    jmethodID m = c ? (*env)->GetStaticMethodID(env, c, "appVersion", "()Ljava/lang/String;") : NULL;
+    jstring js = m ? (jstring)(*env)->CallStaticObjectMethod(env, c, m) : NULL;
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (js) {
+      const char *u = (*env)->GetStringUTFChars(env, js, NULL);
+      if (u) { if (u[0]) snprintf(v, sizeof v, "v%s", u); (*env)->ReleaseStringUTFChars(env, js, u); }
+      (*env)->DeleteLocalRef(env, js);
+    }
+    if (c) (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+  }
+#endif
+  return v;
+}
+
+static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, int h);
+
 static void start_draw(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
+  start_draw_page_or_menu(ren, tex, w, h);
+  if (!ensure_font(ren)) return;
+  float g = h / 54.0f;
+  SDL_SetTextureColorMod(font_tex, 255, 255, 214);
+  SDL_SetTextureAlphaMod(font_tex, 200);
+  card_text(ren, app_version(), h * 0.02f, h * 0.02f, g, false);
+  SDL_SetTextureAlphaMod(font_tex, 255);
+  SDL_SetTextureColorMod(font_tex, 255, 255, 255);
+}
+
+static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
   if (!ensure_font(ren)) return;
   if (!start.otex) {
     start.otex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
