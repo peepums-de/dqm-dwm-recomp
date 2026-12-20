@@ -2,7 +2,7 @@
 
 Dragon Warrior Monsters (USA, Game Boy Color) on the AYN Thor and Windows. The game runs on a small
 Game Boy Color core, and the routines the [DWM decomp](https://github.com/peepums-de/DWM-Decomp)
-(private) has already converted to C run as C in place of the original code. RetroAchievements
+has already converted to C run as C in place of the original code. RetroAchievements
 (casual) works through rcheevos. On the Thor the lower screen shows your party, the farm, the
 library, a breeding planner, a map of the gate floor you're on, save-state slots, the achievements
 and a menu.
@@ -105,7 +105,10 @@ cmake --build build-win
   F5 = hook report, F6 = screen filter, F7 = HD-2D, F9 = flag a tile (HD-2D), F11 = fullscreen.
 - `build-win/dwm-headless.exe`: the same core without a window, for tests and `verify_hooks.py`.
 
-`ref/dwm-decomp` must be a clone of the decomp. You can point `-DDWM_DECOMP_DIR=` somewhere else.
+`ref/dwm-decomp` must be a clone of the decomp (`git clone https://github.com/peepums-de/DWM-Decomp.git
+ref/dwm-decomp`); the port is checked against its commit `e7216b0`. You can point `-DDWM_DECOMP_DIR=`
+somewhere else. Nothing from it is copied into this repository: `src/gen` (generated from it, with
+`tools/port_patches.py`'s patched copies) is not tracked.
 
 ## Build: Android (the Thor)
 

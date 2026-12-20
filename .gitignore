@@ -26,7 +26,7 @@ __pycache__/
 .claude/
 # release builds go to GitHub releases, not the tree
 *.apk
-# copied from the decomp's private scratch work (it stays private)
+# copied from the decomp's own scratch work (not part of its public repository)
 tools/reach_data.py
 tools/unreachable.txt
 # cut masks hold the game picture (game graphics)

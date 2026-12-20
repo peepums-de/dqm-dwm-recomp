@@ -73,8 +73,14 @@ Tap **Update** to download and install it; your saves stay where they are. You c
 
 ## Building
 
-The recompiled routines come from a disassembly and decompilation of the game that is still private,
-so this repository builds only alongside it (`ref/dwm-decomp`). The port's own code is all here:
+The recompiled routines come from the **[DWM Decomp](https://github.com/peepums-de/DWM-Decomp)**, a matching disassembly and C version
+of the game. This repository builds alongside a clone of it in `ref/dwm-decomp`:
+
+    git clone https://github.com/peepums-de/DWM-Decomp.git ref/dwm-decomp
+
+The port is built and checked against decomp commit `e7216b0`. Nothing from the decomp is copied
+into this repository: the build reads its C and symbols from the clone and writes generated files to
+`src/gen` (not tracked). The port's own code is all here:
 
 | Folder | What it is |
 |---|---|

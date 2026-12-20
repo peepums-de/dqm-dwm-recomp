@@ -28,7 +28,7 @@ The reports hold only map numbers, positions and short descriptions, no pictures
 
 Pull requests for the port's own code are welcome: the Game Boy core, the Android and desktop apps, the HD displays, the tools.
 
-- **Building:** the recompiled routines come from a decompilation that is still private, so a full build needs it alongside this repository (see [docs/DEVELOPING.md](docs/DEVELOPING.md)). Changes that don't touch the routines can still be reviewed and tested by the maintainer.
+- **Building:** the recompiled routines come from the [DWM Decomp](https://github.com/peepums-de/DWM-Decomp), so a full build needs a clone of it in `ref/dwm-decomp` (see [docs/DEVELOPING.md](docs/DEVELOPING.md)).
 - **Size:** keep a pull request to one change, and say how you tested it.
 - **Checking:** routines are only trusted once they match the original frame for frame. If your change touches the hooks or the core, run the checks described in DEVELOPING.md, or say that you couldn't.
 - **No game data:** don't commit ROM contents, game graphics or anything extracted from the game. The repository's `.gitignore` keeps the usual folders out; please don't work around it.
