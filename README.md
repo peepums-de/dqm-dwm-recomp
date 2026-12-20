@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/platform-Android-5a7a3a)
 ![Coming soon](https://img.shields.io/badge/coming%20soon-Windows%20%7C%20macOS%20%7C%20Linux-8a8a8a)
 
-[Download](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest) · [What's in it](#whats-in-it) · [Install](#install) · [Updates](#updates) · [Building](#building) · [Legal](#legal)
+[Download](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest) · [What's in it](#whats-in-it) · [Install](#install) · [Updates](#updates) · [Building](#building) · [Contributing](CONTRIBUTING.md) · [Legal](#legal) · [AI disclosure](#ai-disclosure)
 
 </div>
 
@@ -89,6 +89,10 @@ so this repository builds only alongside it (`ref/dwm-decomp`). The port's own c
 How the checking works, the test tools and the full build steps are in
 [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
+## Contributing
+
+Bug reports, device testing and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Legal
 
 This project contains **no ROM, no game graphics and no game data**. You need your own dump of a
@@ -98,3 +102,15 @@ by either company.
 
 The port's code is licensed under the [GNU General Public License v3](LICENSE).
 [rcheevos](third_party/rcheevos) and [SDL](https://www.libsdl.org/) keep their own licences.
+
+## AI disclosure
+
+This port was built with heavy use of AI. Most of its code, tools and documentation were
+written by Claude (Anthropic's AI model, through Claude Code), working under the
+maintainer's direction and review. That includes the recompiled routines, the renderers and the
+apps. AI agents also reviewed the HD-2D scenes against the original game.
+
+AI-written code isn't trusted on its own word. Each recompiled routine ships only after it matches
+the original game frame for frame in automated checks, and builds are tested on real hardware before
+release. Even so, expect mistakes, and please report them.
+
