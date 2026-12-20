@@ -752,6 +752,10 @@ static const char *const down_fs =
   "void main() {\n"
   "  vec4 c = 0.25 * (texture(u_src, v_uv + u_texel * vec2(-0.5, -0.5)) + texture(u_src, v_uv + u_texel * vec2(0.5, -0.5)) +\n"
   "                   texture(u_src, v_uv + u_texel * vec2(-0.5, 0.5)) + texture(u_src, v_uv + u_texel * vec2(0.5, 0.5)));\n"
+  // a pixel that is not a number or past white (a GPU's rounding: the Thor's Adreno, 12-20) would
+  // spread over the whole picture through the bloom and glare: the screen flashed on every other step
+  "  if (any(isnan(c)) || any(isinf(c))) c = vec4(0.0);\n"
+  "  c = clamp(c, 0.0, 1.0);\n"
   "  if (u_threshold > 0.0) { float l = dot(c.rgb, vec3(0.299, 0.587, 0.114)); c.rgb *= smoothstep(u_threshold, 1.0, l); }\n"
   "  o = c;\n"
   "}\n";
@@ -795,6 +799,9 @@ static const char *const composite_fs =
   "  }\n"
   "  vec4 s = texture(u_scene, uv);\n"
   "  vec4 b = texture(u_blur, uv);\n"
+  "  if (any(isnan(s)) || any(isinf(s))) s = vec4(0.0, 0.0, 0.0, 1.0);\n"
+  "  if (any(isnan(b)) || any(isinf(b))) b = s;\n"
+  "  s.rgb = clamp(s.rgb, 0.0, 1.0); b.rgb = clamp(b.rgb, 0.0, 1.0);\n"
   // the blur's own depth too, so a sharp near edge does not halo over a blurred background
   "  float d = max(abs(s.a - u_focus), abs(b.a - u_focus) * 0.5);\n"
   "  float coc = smoothstep(u_focus_range * 0.25, u_focus_range, d);\n"
@@ -1798,17 +1805,26 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     if (v->oblique) L = vnorm((Vec){0.45f, 0.9f, 0.35f});
     // the shadow map covers the ground around the view (sharper than the whole map)
     float rx = span * 0.75f + 24, rz = depth * 0.75f + 24;
-    float x0 = fmaxf(fx - rx, 0), x1 = fminf(fx + rx, (float)v->w), z0 = fmaxf(fz - rz, 0), z1 = fminf(fz + rz, (float)v->h);
+    // The box keeps one size (not cut at the map's edges) and the light looks at a fixed point, so
+    // moving the camera only slides the box; below it slides in whole shadow-map texels. A box that
+    // followed the camera smoothly (or shrank at an edge) sampled the shadows on a new grid each
+    // frame the player walked: their edges shimmered (the flicker the user saw in HD-2D, 12-20).
+    float x0 = fx - rx, x1 = fx + rx, z0 = fz - rz, z1 = fz + rz;
     // (an oblique map's ground at a height y lies y further on: the box goes with the view's height)
     float ylo = (float)BASE, yhi = 32.0f;
     if (v->oblique) z0 += fy, z1 += fy, ylo = fy - 200, yhi = fy + 200;
-    Vec centre = {(x0 + x1) * 0.5f, v->oblique ? fy : 0, (z0 + z1) * 0.5f};
+    Vec centre = {0, 0, 0};
     Mat lview = look_at(vadd(centre, vscale(L, 600)), centre, (Vec){0, 0, -1});
     float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
     for (int k = 0; k < 8; k++) {
       Vec p = transform(lview, (Vec){(k & 1) ? x1 : x0, (k & 2) ? yhi : ylo, (k & 4) ? z1 + (v->oblique ? 200 : 0) : z0 - (v->oblique ? 200 : 0)});
       float pc[3] = {p.x, p.y, p.z};
       for (int a = 0; a < 3; a++) { lo[a] = fminf(lo[a], pc[a]); hi[a] = fmaxf(hi[a], pc[a]); }
+    }
+    for (int a = 0; a < 2; a++) {
+      float extent = ceilf((hi[a] - lo[a]) / 64.0f) * 64.0f, texel = extent / SHADOW_SIZE;
+      lo[a] = floorf(lo[a] / texel) * texel;
+      hi[a] = lo[a] + extent;
     }
     Mat light = mmul(ortho(lo[0], hi[0], lo[1], hi[1], -hi[2] - 1, -lo[2] + 1), lview);
 
