@@ -2,11 +2,12 @@
 
 # DQM-DWM Recomp
 
-**Dragon Warrior Monsters (Dragon Quest Monsters) for Game Boy Color, rebuilt to run natively on Android and Windows**
+**Dragon Warrior Monsters (Dragon Quest Monsters) for Game Boy Color, rebuilt to run natively on Android**
 
 [![Latest release](https://img.shields.io/github/v/release/peepums-de/dqm-dwm-recomp?label=latest%20release&color=bd9431)](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-7b4a10)](LICENSE)
-![Platforms](https://img.shields.io/badge/platforms-Android%20%7C%20Windows-5a7a3a)
+![Platform](https://img.shields.io/badge/platform-Android-5a7a3a)
+![Coming soon](https://img.shields.io/badge/coming%20soon-Windows%20%7C%20macOS%20%7C%20Linux-8a8a8a)
 
 [Download](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest) · [What's in it](#whats-in-it) · [Install](#install) · [Updates](#updates) · [Building](#building) · [Legal](#legal)
 
@@ -20,7 +21,11 @@ small Game Boy Color core for whatever is still the original code. You bring you
 Nothing in this repository or its releases contains game data.
 
 It is built first for the **AYN Thor** (two screens: the game on top, a companion panel below) and runs
-on any recent Android device. A Windows build is used for development.
+on any recent Android device.
+
+**Windows, macOS and Linux are coming soon.** They wait on a key remapper, so you can set up
+your own keyboard and controller. A Windows build exists today for development only (see
+[Building](#building)); it isn't packaged for players yet.
 
 > **Status: early tester builds.** Expect rough edges, especially in the HD-2D display. Please report
 > what you find in [Issues](https://github.com/peepums-de/dqm-dwm-recomp/issues).
