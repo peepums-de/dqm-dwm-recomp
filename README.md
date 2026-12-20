@@ -21,11 +21,7 @@ small Game Boy Color core for whatever is still the original code. You bring you
 Nothing in this repository or its releases contains game data.
 
 It is built first for the **AYN Thor** (two screens: the game on top, a companion panel below) and runs
-on any recent Android device.
-
-**Windows, macOS and Linux are coming soon.** They wait on a key remapper, so you can set up
-your own keyboard and controller. A Windows build exists today for development only (see
-[Building](#building)); it isn't packaged for players yet.
+on any recent Android device. Windows, macOS and Linux are coming soon.
 
 > **Status: early tester builds.** Expect rough edges, especially in the HD-2D display. Please report
 > what you find in [Issues](https://github.com/peepums-de/dqm-dwm-recomp/issues).
