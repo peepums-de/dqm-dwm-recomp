@@ -154,6 +154,10 @@ typedef struct {
   float crumble, crumble_x, crumble_z;
   // the app draws the party itself: leave out the game's status bar under the field
   bool hide_status;
+  // the figures (sprite / flat_sprite and their atlas) are a field frame's: the field menu keeps them
+  // while it is up (the game takes the party out of OAM for the menu's own pictures)
+  bool figures_field;
+  uint64_t figures_key;         // (the map they were on)
   // a hole's or a portal's screen effect, copied onto the picture: per Game Boy screen line (128),
   // how far the line's picture comes from, up/down (warp_lines 1, the squash) or across (2, the
   // wave), in Game Boy pixels; what comes from off the picture is the blank colour. warp_wipe: the

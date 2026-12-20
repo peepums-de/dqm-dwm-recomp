@@ -181,6 +181,30 @@ final class PanelPresentation extends Presentation {
         }
     }
 
+    // A gate floor brings up the MAP tab; leaving the gate puts back the tab you had before it. A tab
+    // you pick on a floor stays until the next floor. From the game's memory (DwmActivity.nativeWram,
+    // $c000 up): wIsFloor $c969, the gate $c935 and floor $c939, read while no map change runs
+    // (wMapChangeState $c88f).
+    private static final int W_MAP_CHANGE = 0x088f, W_IS_FLOOR = 0x0969, W_GATE = 0x0935, W_FLOOR = 0x0939;
+    private int floorKey = -1;              // gate * 256 + floor, -1 off a floor
+    private int tabBeforeFloor = -1;
+
+    private void followFloor() {
+        byte[] w = DwmActivity.nativeWram();
+        if (w == null || w.length < 0x1000 || w[W_MAP_CHANGE] != 0) return;
+        int key = w[W_IS_FLOOR] != 0 ? (w[W_GATE] & 0xff) << 8 | (w[W_FLOOR] & 0xff) : -1;
+        if (key == floorKey) return;
+        int was = floorKey;
+        floorKey = key;
+        if (key >= 0) {
+            if (was < 0) tabBeforeFloor = tab;
+            if (tab != TAB_MAP) select(TAB_MAP);
+        } else if (tabBeforeFloor >= 0) {
+            if (tab != tabBeforeFloor) select(tabBeforeFloor);
+            tabBeforeFloor = -1;
+        }
+    }
+
     // the tabs: a menu window of two rows of four, the cursor on the one shown
     private void showTabs() {
         Page p = new Page(W);
@@ -223,6 +247,7 @@ final class PanelPresentation extends Presentation {
         }
         long now = System.currentTimeMillis();
         if (toastView.getVisibility() == View.VISIBLE && now > toastUntil) toastView.setVisibility(View.GONE);
+        followFloor();
         // the menu follows settings changed elsewhere too (a key on Windows, R2's fast forward)
         if (tab == TAB_MENU && readSettings()) showMenu();
 
@@ -1070,8 +1095,9 @@ final class PanelPresentation extends Presentation {
                 new String[] {"ORIGINAL", "HD ENHANCED", "HD-2D"},
                 new String[] {"original Gameboy: its own picture", "the whole map, wide, no pause between screens",
                         "the field in 3D (work in progress)"}, new int[] {0, 2, 1}),
-        new Choice("PARTY CARDS", "party_cards", DwmActivity.SET_CARDS, "Party cards (HD-2D)",
-                new String[] {"OFF", "ON"}, new String[] {"off: the game's status bar", "on: cards on the right"},
+        new Choice("STATUS", "party_cards", DwmActivity.SET_CARDS, "Status (HD displays)",
+                new String[] {"CLASSIC BAR", "CARDS"},
+                new String[] {"the game's bar: level, HP and MP", "a card for each monster on the right"},
                 new int[] {0, 1}),
         new Choice("MENUS", "menus", DwmActivity.SET_MENUS, "Menus (HD displays)",
                 new String[] {"GAME", "PANELS", "COMPACT"},

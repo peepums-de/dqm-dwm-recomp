@@ -4393,6 +4393,7 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   if (v->flat && mode != FIELD_MODE && mode != BATTLE_MODE) return HD2D_NONE;   // HD Enhanced: menus as the game draws them
   if (mode == BATTLE_MODE) {
     in_battle = true;
+    v->figures_field = false;
     v->warp_lines = 0, v->warp_wipe = 0;
     return build_battle(v, gb, lcdc, colour) ? shown(gb) : hold(v, gb, false);
   }
@@ -4506,7 +4507,12 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   // (HD Enhanced also with a message or a menu up: from the game's OAM the party's followers past the
   // Game Boy's screen, on the screen before a seamless scroll, would vanish while you talk)
   uint8_t plain = v->flat ? (uint8_t)(flags & ~(FLAG_MESSAGE | FLAG_MENU)) : flags;
-  if (!plain && !rd(gb, W_SCRIPT_FLAGS) && !rd(gb, W_FADE_MODE) && (rd(gb, W_CUR_MAP_IS_FLOOR) || rd(gb, W_CUR_MAP) != SCENE_MAP) &&
+  // The field menu: the game stops the field and takes the player and the party out of OAM (the
+  // menu's portraits and icons go there, and over the party's tile pictures): the figures of the
+  // last field frame stay where they were, as still as the game holds them, under the menu.
+  if ((flags & FLAG_MENU) && v->figures_field && v->figures_key == key) {
+    // (kept)
+  } else if (!plain && !rd(gb, W_SCRIPT_FLAGS) && !rd(gb, W_FADE_MODE) && (rd(gb, W_CUR_MAP_IS_FLOOR) || rd(gb, W_CUR_MAP) != SCENE_MAP) &&
       draw_figures(gb, cam_x, cam_y, &fig)) {
     // a plain field frame: the figures as the game draws them this frame, the party in a view
     // round the player (none of it is cut off at the screen's edge)
@@ -4514,7 +4520,9 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
                            {fig.rest, fig.rest_n, cam_x, cam_y, false, NULL, NULL, NULL}};
     if (v->flat) build_flat_sprites(v, gb, lcdc, lists, 2, colour);
     else build_sprites(v, gb, lcdc, lists, 2, colour);
+    v->figures_field = !(flags & FLAG_MENU), v->figures_key = key;
   } else {
+    v->figures_field = false;
     // the camera the sprites were drawn with: the hardware's OAM is the frame before's (the game
     // copies it in at the start of a frame, then moves on), and so are SCX and SCY; the game's own
     // scroll is this frame's, 8 pixels on in a screen scroll (the figures would jump)

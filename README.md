@@ -43,6 +43,8 @@ on any recent Android device. Windows, macOS and Linux are coming soon.
   speaker's name on a plate when the game names them.
 - **Restyled menus** in the game's own colours: a compact field menu in the corner, and the other
   windows drawn as panels.
+- **Status on a gate floor**: the classic bar with each monster's level, HP and MP at once, or a
+  small card for each monster on the right (Settings: Status).
 - **Battles in widescreen** (HD Enhanced): the monsters as standing cards with their attacks and
   hits animated, each enemy's name above it, on the game's own plain background.
 - **People stay where they belong**: people on the next screen keep moving before you reach them,
@@ -72,7 +74,7 @@ A second screen beside the game:
 - **Party**: each monster's stats, skills, parents and growth.
 - **Farm** and **Library**: the monsters you keep and the ones you've seen.
 - **Breed**: a breeding planner.
-- **Map**: the gate floor you're on.
+- **Map**: the gate floor you're on. It comes up by itself on a floor.
 - **States**: save-state slots with pictures.
 - **Awards**: your achievements.
 - **Menu**: settings, updates and flag reports.

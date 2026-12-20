@@ -159,9 +159,28 @@
   A floor's party strip (the game's loose text on the bottom rows: icons, HP / MP or LV; v0.1.0 drew
   it as a loose-text panel hugging its letters, the frame over them) is taken out of the layer
   (`is_party_strip`: a loose panel, y0 = row * 8 - 1, from row 13 down, 120+ px wide) and drawn as its
-  own padded window at the message window's scale, bottom middle, above the message window when
-  both are up (`party_strip_rect`, `party_strip`); other windows move up out of its way. Hidden
-  when party cards are on (`hide_status`).
+  own padded window (~0.65 of the field's scale), bottom middle, above the message window when
+  both are up (`party_strip_rect`); other windows move up out of its way. Hidden when party cards
+  are on (`hide_status`), not while the field menu is up (its rows are the menu's then).
+- 12-20 status and field menu (both HD displays, app.c): settings.party_cards is the Status choice
+  (SETTINGS page "Status: Classic bar / Cards", panel Menu tab STATUS; key still `party_cards`). The
+  game's floor bar shows either HP/MP or LV and status icons, flipped by Start (DrawPartyMonsterStatus,
+  wPartyStatusBarMode); Start opens the menu here, so it stayed on LV. The classic bar (`full_strip`)
+  is three rows of the game's own tiles per monster (icon LV, HP, MP; status icons $d7-$d9 beside),
+  drawn from VRAM and BG palette 7 (paper = the blank tile $e0's colour: the second icon is red in
+  colour 0); the game's own rows only with no party. Cards are 0.66 of their old size (`party_cards`,
+  `cards_shown`; hidden under the whole bag) and HD Enhanced draws them too. Field menu: the game
+  takes the player and party out of OAM (portraits and icons go there): hd2d_scene.c keeps the last
+  field frame's figures while FLAG_MENU is up (`figures_field`, `figures_key`; off in battles and the
+  OAM path). The field stops under the menu in the original too, so the party standing still is
+  right; the menu's icons animate as the game draws them. With Menu party shown and the commands up
+  (`menu_party_view`) the party page (rows 7-17: portraits, names, LV, H, M, the icon sprites reaching
+  into row 13) is one window from y 56 (`menu_party_draw`, smaller when Panels leaves no room), cards
+  hidden; other pages get a window round a loose portrait (INFO). Test: `--press 5:start` from
+  local/flicker/thor.state; `--press 30:a` opens INFO.
+- Lower screen (PanelPresentation `followFloor`, 12-20): a gate floor switches to MAP (from
+  nativeWram: $c969, gate $c935, floor $c939, not while $c88f is set); leaving the gate puts back the
+  tab from before; a tab picked on a floor stays until the next floor.
 - Start screen (settings.start_screen, default on; `--start-screen` forces it with `--no-resume`): at
   launch CONTINUE (resume.state, else the newest slot), NEW GAME (Visual Options: Original Gameboy, HD
   Enhanced, HD-2D, each beside a live picture; then power on with the cartridge save) and SETTINGS.

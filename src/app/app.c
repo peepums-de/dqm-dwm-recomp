@@ -50,7 +50,7 @@ typedef struct {
   bool record_play;          // keep recordings of play for tests (app/assist.h)
   int hd2d;                  // the display: DISPLAY_ORIGINAL, DISPLAY_HD2D (the field in 3D, hd2d/hd2d.h; needs the GL renderer,
                              // chosen at launch) or DISPLAY_ENHANCED
-  bool party_cards;          // HD-2D's field: party cards on the right instead of the game's status bar
+  bool party_cards;          // HD displays' Status: party cards on the right (1) or the classic bar (0)
   // the port's changes to the game, each with an off (the in-game SETTINGS page, settings_page)
   int menus;                 // the HD displays' menus: MENUS_GAME (the game's own cream windows),
                              // MENUS_PANELS (dark panels where the game has them), MENUS_COMPACT (smaller,
@@ -608,7 +608,7 @@ static void set_setting(int key, int value) {
     if (settings.party_cards == on) break;
     settings.party_cards = on;
     save_settings();
-    note(on ? "Party cards on" : "Party cards off: the game's status bar", NULL);
+    note(on ? "Status: party cards" : "Status: the classic bar", NULL);
     break;
   case SET_MENUS:
     if (value < MENUS_GAME || value > MENUS_COMPACT || settings.menus == value) break;
@@ -1118,7 +1118,8 @@ static void battle_windows(SDL_Renderer *ren, int w, int h) { battle_windows_of(
 // monster (its picture, name, level, HP and MP), instead of the game's status bar under the field
 
 enum { W_PARTY_ORDER = 0xca8e, W_RECORDS = 0xcac1, RECORD_SIZE = 0x95,
-       M_NAME = 0x01, M_SPECIES = 0x09, M_LEVEL = 0x4b, M_HP = 0x50, M_MAXHP = 0x52, M_MP = 0x54, M_MAXMP = 0x56 };
+       M_NAME = 0x01, M_SPECIES = 0x09, M_STATUS = 0x4a, M_LEVEL = 0x4b, M_HP = 0x50, M_MAXHP = 0x52, M_MP = 0x54,
+       M_MAXMP = 0x56 };
 
 static uint8_t ram1(uint16_t a) {
   if (a >= 0xd000 && a < 0xe000 && gb.wram_mapped != 1) return gb.wram[1][a - 0xd000];
@@ -1270,7 +1271,7 @@ static const PageOpt page_opts[] = {
   {"Menu button", SET_START_MENU, 2, {"A", "Start or X"}, {0, 1}},
   {"Hold B to run", SET_RUN, 2, {"Off", "On"}, {0, 1}},
   {"Seamless map", SET_SEAMLESS, 2, {"Off", "On"}, {0, 1}},
-  {"Party cards", SET_CARDS, 2, {"Off", "On"}, {0, 1}},
+  {"Status", SET_CARDS, 2, {"Classic bar", "Cards"}, {0, 1}},
   {"Instant text", SET_INSTANT, 2, {"Hold L1", "Always"}, {0, 1}},
   {"Screen filter", SET_FILTER, 4, {"Off", "GBC", "Grid", "Screen"}, {FILTER_OFF, FILTER_COLOUR, FILTER_LCD, FILTER_GBC_SCREEN}},
   {"SGB border", SET_BORDER, 2, {"Off", "On"}, {0, 1}},
@@ -1928,21 +1929,111 @@ static bool is_party_strip(const UiPanel *q) {
   return !q->rule && (q->y0 + 1) % 8 == 0 && q->y0 >= 104 && q->y1 >= FB_H - 8 && q->x1 - q->x0 >= 120;
 }
 
-static SDL_FRect party_strip_rect(const UiPanel *q, int w, int h, float *us_out, float above) {
-  float s = h / (float)FB_H, us = s >= 2 ? roundf(s * 0.8f) : s, m = h * 0.035f;
-  int c0 = (q->x0 + 2) / 8, c1 = (q->x1 - 9) / 8, r0 = (q->y0 + 1) / 8, r1 = (q->y1 - 8) / 8;
-  float bw = (c1 - c0 + 1) * 8 * us + 2 * 8 * us, bh = (r1 - r0 + 1) * 8 * us + 2 * 6 * us;
+// The strip with all of it at once (Status: Classic bar). The game shows either each monster's HP and
+// MP or its level and status icons, and Start flips between them (DrawPartyMonsterStatus 00:2468,
+// FieldUpdateInputAndModes); with Start opening the menu here the level stayed. So each monster's box
+// is three rows of the game's own tiles: its icon and LV, then H, then M (as the game prints them,
+// numbers right-aligned on blanks), and the status icons (status bits 0, 2, 7: tiles $d7-$d9) in a
+// column beside them. Drawn from VRAM and background palette 7, as the game draws its bar.
+enum { STRIP_BOX = 8, STRIP_COLS = 3 * STRIP_BOX - 1, STRIP_ROWS = 3, STRIP_W = STRIP_COLS * 8, STRIP_H = STRIP_ROWS * 8 };
+static uint32_t strip_px[STRIP_H * STRIP_W];
+
+static void strip_digits(uint8_t *at, int n, int value) {
+  for (int k = n - 1; k >= 0; k--, value /= 10) at[k] = k < n - 1 && value == 0 ? 0xe0 : (uint8_t)(0xf0 + value % 10);
+}
+
+static bool full_strip(void) {
+  int count = ram1(W_PARTY_COUNT);
+  if (count == 0 || !(gb.mem[0xff40] & 0x80)) return false;
+  uint8_t t[STRIP_ROWS][STRIP_COLS];
+  memset(t, 0xe0, sizeof t);
+  for (int i = 0; i < 3 && i < count; i++) {
+    int r = ram1((uint16_t)(W_PARTY_ORDER + i));
+    if (r == 0xff || (r & 0x7f) >= 20) continue;
+    uint16_t b = (uint16_t)(W_RECORDS + (r & 0x7f) * RECORD_SIZE);
+    int c = i * STRIP_BOX, st = ram1((uint16_t)(b + M_STATUS));
+    t[0][c] = (uint8_t)(0xda + i), t[0][c + 1] = 0xde, t[0][c + 2] = 0xdf, t[0][c + 3] = 0xe4;
+    strip_digits(&t[0][c + 4], 2, ram1((uint16_t)(b + M_LEVEL)));
+    t[1][c + 1] = 0xe1, t[1][c + 2] = 0xe3;
+    strip_digits(&t[1][c + 3], 3, ram16((uint16_t)(b + M_HP)));
+    t[2][c + 1] = 0xe2, t[2][c + 2] = 0xe3;
+    strip_digits(&t[2][c + 3], 3, ram16((uint16_t)(b + M_MP)));
+    t[0][c + 6] = (st & 0x01) ? 0xd7 : 0xe0;
+    t[1][c + 6] = (st & 0x04) ? 0xd8 : 0xe0;
+    t[2][c + 6] = (st & 0x80) ? 0xd9 : 0xe0;
+  }
+  const uint8_t *vram = gb_vram_bank(&gb, 0);
+  // the paper: the blank tile's colour (the bar's icons use colour 0 too: the second one is red)
+  int paper = ((vram[0xe0 * 16 + 1] >> 7) & 1) << 1 | ((vram[0xe0 * 16] >> 7) & 1);
+  for (int row = 0; row < STRIP_ROWS; row++)
+    for (int col = 0; col < STRIP_COLS; col++) {
+      uint8_t code = t[row][col];
+      bool icon = code >= 0xd7 && code <= 0xdd;
+      const uint8_t *d = vram + code * 16;     // tiles $80 up: the same place in both addressings
+      for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) {
+          int ci = ((d[y * 2 + 1] >> (7 - x)) & 1) << 1 | ((d[y * 2] >> (7 - x)) & 1);
+          uint32_t *o = &strip_px[(row * 8 + y) * STRIP_W + col * 8 + x];
+          *o = 0;
+          if (ci == paper) continue;            // the paper: the window's own
+          uint16_t c = (uint16_t)(gb.bg_pal[(7 * 4 + ci) * 2] | gb.bg_pal[(7 * 4 + ci) * 2 + 1] << 8);
+          uint8_t rgb[3];
+          gbc_colour(c, rgb);
+          if (settings.night_menus && !icon) {
+            // letters light on the dark panel, as hd2d_scene.c's style_ui makes them
+            int lum = (rgb[0] * 3 + rgb[1] * 6 + rgb[2]) / 10, l = 255 - lum * 2 / 3;
+            rgb[0] = rgb[1] = (uint8_t)(l - 8), rgb[2] = (uint8_t)l;
+          }
+          *o = rgb[0] | (uint32_t)rgb[1] << 8 | (uint32_t)rgb[2] << 16 | 0xffu << 24;
+        }
+    }
+  return true;
+}
+
+// the strip's window: cols x rows tiles, padded, at the bottom middle (over `above`, the message
+// window's top, when there is one); *us the display pixels a game pixel there
+static SDL_FRect party_strip_rect(int cols, int rows, int w, int h, float *us_out, float above) {
+  float s = h / (float)FB_H, us = s >= 2 ? roundf(s * 0.65f) : s, m = h * 0.035f;
+  float bw = cols * 8 * us + 2 * 8 * us, bh = rows * 8 * us + 2 * 6 * us;
   float bottom = above > 0 ? above - 3 * us : h - m;
   *us_out = us;
   return (SDL_FRect){roundf((w - bw) / 2), roundf(bottom - bh), roundf(bw), roundf(bh)};
 }
 
-static void party_strip(SDL_Renderer *ren, SDL_Texture *tex, const UiPanel *q, SDL_FRect box, float us) {
-  int c0 = (q->x0 + 2) / 8, c1 = (q->x1 - 9) / 8, r0 = (q->y0 + 1) / 8, r1 = (q->y1 - 8) / 8;
-  float ux = us >= 2 ? roundf(us / 3) : us / 3;
-  dq_window(ren, box, us, settings.night_menus ? 5 * ux : 3 * us);
-  SDL_FRect src = {c0 * 8.0f, r0 * 8.0f, (c1 - c0 + 1) * 8.0f, (r1 - r0 + 1) * 8.0f};
-  SDL_FRect dst = {box.x + 8 * us, box.y + 6 * us, src.w * us, src.h * us};
+// a copy of the window layer as a texture of its own, for a part drawn somewhere else
+static SDL_Texture *layer_copy(SDL_Renderer *ren, SDL_Texture **tex, const uint32_t *pixels, int pw, int ph) {
+  if (!*tex) {
+    *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, pw, ph);
+    if (!*tex) return NULL;
+    SDL_SetTextureBlendMode(*tex, SDL_BLENDMODE_BLEND);
+  }
+  SDL_UpdateTexture(*tex, NULL, pixels, pw * 4);
+  SDL_SetTextureScaleMode(*tex, SDL_SCALEMODE_NEAREST);
+  return *tex;
+}
+
+// The field menu's party panel (menu_party shown, the menu's commands up): the game clears the screen
+// under its windows and draws each monster's portrait (rows 7-12), and its name, LV, H and M (rows
+// 14-17, with its animated icon, a sprite reaching up into row 13). Over the field those were loose
+// pictures and a strip of text hugged by a frame: here they are one window under the command windows
+// (from y 56: the Select hint is at 40-54), in the layer's scale (smaller when the display has no room
+// under them: Panels on a 16:9 display).
+static bool menu_party_view(void) {
+  return rom && rom_is_usa && settings.menus != MENUS_GAME && settings.menu_party && field_menu_up(&gb) &&
+         gb.mem[W_FIELD_MENU_STATE] <= 2 && !gb.mem[W_MENU_PLAYER_INFO];
+}
+
+static void menu_party_draw(SDL_Renderer *ren, SDL_Texture *tex, const SDL_FRect *r, int h) {
+  enum { TOP = 56, PAD = 6, SRC_Y = 56, SRC_H = 88, X0 = 8, CW = 144 };
+  float us = r->w / FB_W, ps = us;
+  float top = r->y + TOP * us, need = PAD * 2 + SRC_H, room = h - h * 0.02f - top;
+  if (need * ps > room) ps = fmaxf(room / need, us * 0.6f);
+  float bw = (CW + 2 * PAD) * ps, x = roundf(r->x + (X0 - PAD) * us + ((CW + 2 * PAD) * us - bw) / 2);
+  SDL_FRect box = {x, roundf(top), roundf(bw), roundf(need * ps)};
+  float u = ps / 3;
+  if (settings.night_menus) dq_window(ren, box, ps, 5 * u);
+  else dq_window(ren, box, ps, 3 * ps);
+  SDL_FRect src = {X0, SRC_Y, CW, SRC_H}, dst = {box.x + PAD * ps, box.y + PAD * ps, CW * ps, SRC_H * ps};
   SDL_RenderTexture(ren, tex, &src, &dst);
 }
 
@@ -1954,15 +2045,35 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   bool menu = usa && field_menu_up(&gb);
   bool commands = menu && gb.mem[W_FIELD_MENU_STATE] == 2;
   bool hide_party = styled && menu && !settings.menu_party && gb.mem[W_FIELD_MENU_STATE] <= 2 && !gb.mem[W_MENU_PLAYER_INFO];
+  bool party_view = styled && menu_party_view();
   bool whole_bag = styled && usa && settings.item_list && item_list_up(&gb);
   memcpy(px, v->ui_rgba, sizeof px);
   for (int k = 0; k < v->ui_panels && np < 48; k++) {
     UiPanel q = v->ui_panel[k];
-    if (hide_party && q.y0 >= 36) continue;
+    if ((hide_party || party_view) && q.y0 >= 36) continue;
     if (whole_bag && q.x0 >= 60 && q.y0 >= 14 && q.y1 <= 110) continue;
     pan[np++] = q;
   }
-  if (hide_party) memset(px + 40 * FB_W, 0, (size_t)(FB_H - 40) * FB_W * 4);
+  // the party panel's pictures and lines from a copy of the layer (menu_party_draw)
+  static SDL_Texture *party_tex;
+  SDL_Texture *party_pic = party_view ? layer_copy(ren, &party_tex, px, FB_W, FB_H) : NULL;
+  if (hide_party || party_view) memset(px + 40 * FB_W, 0, (size_t)(FB_H - 40) * FB_W * 4);
+  // the field menu's other pages draw a monster's portrait loose on the cleared screen (INFO: under
+  // the names): a window round it, as round the menu's own pictures (else it stood on the field)
+  else if (styled && menu && !whole_bag && np < 48) {
+    int x0 = FB_W, y0 = FB_H, x1 = -1, y1 = -1;
+    for (int y = 40; y < FB_H; y++)
+      for (int x = 0; x < FB_W; x++) {
+        if (!(px[y * FB_W + x] >> 24)) continue;
+        bool in = false;
+        for (int k = 0; k < np && !in; k++)
+          in = !pan[k].rule && x >= pan[k].x0 - 2 && x <= pan[k].x1 + 2 && y >= pan[k].y0 - 2 && y <= pan[k].y1 + 2;
+        if (in) continue;
+        x0 = x < x0 ? x : x0, x1 = x > x1 ? x : x1, y0 = y < y0 ? y : y0, y1 = y > y1 ? y : y1;
+      }
+    if (x1 - x0 >= 15 && y1 - y0 >= 15)
+      pan[np++] = (UiPanel){(int16_t)(x0 - 6), (int16_t)(y0 - 6), (int16_t)(x1 + 6), (int16_t)(y1 + 6), 0};
+  }
   if (whole_bag)
     for (int y = 16; y < 104; y++) memset(px + y * FB_W + 64, 0, 96 * 4);
   // the message window and its answer window come out of the layer: message_box draws them
@@ -1986,37 +2097,39 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     }
   }
   // the floor's party strip comes out too: party_strip draws it (over the message window when both
-  // are up)
+  // are up), all of it at once (full_strip), else the game's own rows
   UiPanel strip = {0};
   bool has_strip = false;
-  for (int k = 0; styled && k < np && !has_strip; k++)
+  for (int k = 0; styled && !menu && k < np && !has_strip; k++)
     if (is_party_strip(&pan[k])) {
       strip = pan[k], has_strip = true;
       memmove(&pan[k], &pan[k + 1], (size_t)(np - k - 1) * sizeof *pan), np--;
     }
-  SDL_UpdateTexture(hd2d_ui_tex, NULL, px, FB_W * 4);
-  SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
   float strip_us = 0, msg_us = 0;
   SDL_FRect strip_box = {0};
-  if (has_strip) strip_box = party_strip_rect(&strip, w, h, &strip_us, has_msg ? message_box_rect(&msg, w, h, &msg_us).y : 0);
-  // the strip's picture is drawn from its own copy of the layer; the layer's own drawing leaves it out
   if (has_strip) {
-    static uint32_t spx[FB_W * FB_H];
-    static SDL_Texture *strip_tex;
-    if (!strip_tex) {
-      strip_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
-      if (strip_tex) SDL_SetTextureBlendMode(strip_tex, SDL_BLENDMODE_BLEND);
+    float above = has_msg ? message_box_rect(&msg, w, h, &msg_us).y : 0;
+    static SDL_Texture *strip_tex, *full_tex;
+    int c0 = (strip.x0 + 2) / 8, c1 = (strip.x1 - 9) / 8, r0 = (strip.y0 + 1) / 8, r1 = (strip.y1 - 8) / 8;
+    float ux;
+    if (full_strip() && layer_copy(ren, &full_tex, strip_px, STRIP_W, STRIP_H)) {
+      strip_box = party_strip_rect(STRIP_COLS, STRIP_ROWS, w, h, &strip_us, above);
+      ux = strip_us >= 2 ? roundf(strip_us / 3) : strip_us / 3;
+      dq_window(ren, strip_box, strip_us, settings.night_menus ? 5 * ux : 3 * strip_us);
+      SDL_RenderTexture(ren, full_tex, NULL, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 6 * strip_us, STRIP_W * strip_us, STRIP_H * strip_us});
+    } else if (layer_copy(ren, &strip_tex, px, FB_W, FB_H)) {
+      strip_box = party_strip_rect(c1 - c0 + 1, r1 - r0 + 1, w, h, &strip_us, above);
+      ux = strip_us >= 2 ? roundf(strip_us / 3) : strip_us / 3;
+      dq_window(ren, strip_box, strip_us, settings.night_menus ? 5 * ux : 3 * strip_us);
+      SDL_FRect src = {c0 * 8.0f, r0 * 8.0f, (c1 - c0 + 1) * 8.0f, (r1 - r0 + 1) * 8.0f};
+      SDL_RenderTexture(ren, strip_tex, &src, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 6 * strip_us, src.w * strip_us, src.h * strip_us});
     }
-    memcpy(spx, px, sizeof spx);
-    if (strip_tex) {
-      SDL_UpdateTexture(strip_tex, NULL, spx, FB_W * 4);
-      SDL_SetTextureScaleMode(strip_tex, SDL_SCALEMODE_NEAREST);
-      party_strip(ren, strip_tex, &strip, strip_box, strip_us);
-    }
+    // the layer's own drawing leaves it out
     int y0 = (strip.y0 + 1) / 8 * 8;
     for (int y = y0; y < FB_H; y++) memset(px + y * FB_W, 0, FB_W * 4);
-    SDL_UpdateTexture(hd2d_ui_tex, NULL, px, FB_W * 4);
   }
+  SDL_UpdateTexture(hd2d_ui_tex, NULL, px, FB_W * 4);
+  SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
   SDL_FRect r = ui_place(game, h, menu);
   if (has_msg || has_strip) {
     // the other windows (a shop's list) up out of the message window's and the strip's way
@@ -2029,6 +2142,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   }
   ui_panels(ren, pan, np, &r);
   SDL_RenderTexture(ren, hd2d_ui_tex, NULL, &r);
+  if (party_pic) menu_party_draw(ren, party_pic, &r, h);
   if (whole_bag) bag_list_draw(ren, &r);
   if (styled && commands && ensure_font(ren)) {
     float us = r.w / FB_W, u = us / 3;
@@ -2041,10 +2155,21 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   if (has_msg) message_box(ren, v, &msg, ans, nans, w, h);
 }
 
+// The party cards (Status: Cards), when they show: on the field, not in a battle or its crumble, not
+// under a window (the compact field menu in the top left leaves them the room, unless it shows the
+// party itself: menu_party_view)
+static bool cards_shown(const Hd2dScene *v) {
+  if (!settings.party_cards || v->battle > 0 || v->crumble > 0) return false;
+  if (!v->ui_panels) return true;
+  return settings.menus == MENUS_COMPACT && rom && rom_is_usa && field_menu_up(&gb) && !menu_party_view() &&
+         !(settings.item_list && item_list_up(&gb));     // (the whole bag reaches over to the right)
+}
+
+// (two thirds of their first size: 12-20, "make the cards smaller")
 static void party_cards(SDL_Renderer *ren, int w, int h) {
   if (!ensure_font(ren)) return;
   int count = ram1(W_PARTY_COUNT);
-  float u = h / 220.0f, cw = 100 * u, ch = 38 * u, m = 8 * u;
+  float u = h / 220.0f * 0.66f, cw = 100 * u, ch = 38 * u, m = 8 * u;
   int shown = 0;
   for (int i = 0; i < 3 && i < count; i++) {
     int r = ram1((uint16_t)(W_PARTY_ORDER + i));
@@ -2125,7 +2250,8 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   static Uint64 since, build_ns, draw_ns, frames;
   Uint64 t0 = SDL_GetTicksNS();
   hd2d_scene->time = SDL_GetTicks() / 1000.0f;
-  hd2d_scene->hide_status = settings.party_cards;
+  // (the field menu draws its own party where the status bar was: not hidden then)
+  hd2d_scene->hide_status = settings.party_cards && !(rom && rom_is_usa && field_menu_up(&gb));
   int built = hd2d_scene_build(hd2d_scene, &gb, gbc_colour);
   if (!built) return false;
   Uint64 t1 = SDL_GetTicksNS();
@@ -2152,10 +2278,7 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     SDL_Log("hd2d: slow frame %llu: scene %.1f ms, draw %.1f ms (%s)", (unsigned long long)gb.frame_count,
             (t1 - t0) / 1e6, (t2 - t1) / 1e6, built == HD2D_HELD ? "held" : "built");
   if (!drawn) return false;
-  // (not while a menu is up, unless it is the compact field menu in the top left: its panels have the screen)
-  if (settings.party_cards && hd2d_scene->battle <= 0 && hd2d_scene->crumble <= 0 && built == HD2D_BUILT &&
-      (!hd2d_scene->ui_panels || (settings.menus == MENUS_COMPACT && field_menu_up(&gb))))
-    party_cards(ren, w, h);
+  if (built == HD2D_BUILT && cards_shown(hd2d_scene)) party_cards(ren, w, h);
   bool in_battle = hd2d_scene->battle > 0 && hd2d_scene->ui_rects > 0;
   if (hd2d_scene->ui_any) {
     if (!hd2d_ui_tex) {
@@ -2554,7 +2677,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   if (!v->flat) v->colours_version++;
   v->flat = true;
   v->time = SDL_GetTicks() / 1000.0f;
-  v->hide_status = settings.party_cards || flat_fit;
+  v->hide_status = (settings.party_cards && !(rom && rom_is_usa && field_menu_up(&gb))) || flat_fit;
   if (!hd2d_scene_build(v, &gb, gbc_colour) || v->w <= 0 || v->h <= 0) return false;
   // the map's textures, when its colours changed
   static uint32_t seen = ~0u;
@@ -2685,6 +2808,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     if (v->flat_bg_master) flat_map(ren, flat_tex[pass + 1], v, ox, oy, s, tw, th);
     if (pass == 0 && flat_fit) title_monsters(ren, v, ox, oy, s);
   }
+  if (!flat_fit && cards_shown(v)) party_cards(ren, w, h);
   // the game's windows and status bar, where the game's own picture has them
   if (v->ui_any && !flat_fit) {
     if (!hd2d_ui_tex) {
