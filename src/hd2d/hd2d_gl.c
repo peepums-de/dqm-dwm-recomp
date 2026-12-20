@@ -221,10 +221,10 @@ static const char *const terrain_vs =
   "  if (ni == 3) p.y = a_pos.z - 0.5 - (top - a_pos.y);\n"
   // a furniture front (Hd2dScene.front): the row in front of the edge, its picture in u_facade
   "  int fk = (code >> 11) & 3;\n"
-  "  v_front = fk > 0 ? 1.0 : 0.0;\n"
+  "  v_front = fk == 2 ? 2.0 : fk > 0 ? 1.0 : 0.0;\n"
   "  if (fk == 1) p.y = a_pos.z + (top - a_pos.y);\n"
   // standing furniture (Hd2dScene.stand): its picture upright, its foot at the ground
-  "  if (fk == 2) p.y = a_pos.z - 0.5 - a_pos.y;\n"
+  "  if (fk == 2) p.y = a_pos.z - 0.5 - a_pos.y - float((code >> 13) & 3) * 16.0;\n"
   // a picture set into a wall (Hd2dScene.stand inset, 8 to 32 pixels tall in bits 13-14): its rows
   // upright, squeezed onto the wall's height
   "  if (fk == 3 && top > 0.0) p.y = a_pos.z - 0.5 - a_pos.y * float(((code >> 13) & 3) * 8 + 8) / top;\n"
@@ -301,6 +301,7 @@ static const char *const terrain_fs =
   "  return g;\n"
   "}\n"
   "void main() {\n"
+  "  float fw = fwidth(v_ground.z);\n"
   // an oblique map's trunk goes on below the picture: its last two tile rows again, down and down
   "  vec2 uv = v_uv;\n"
   "  bool below = u_oblique != 0 && v_front < 0.5 && uv.y > 1.0;\n"
@@ -332,7 +333,17 @@ static const char *const terrain_fs =
   "    vec4 s = texture(u_world, q);\n"
   "    if (q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0 && s.a > 0.99) w = s;\n"
   // (a step in the crown is leaves down its side too, not a seam of bark; round 9)
-  "    else if (q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0 && s.a > 0.7 && s.a < 0.8 && w.a > 0.7 && w.a < 0.8) w = s;\n"
+  "    else if (q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0 && s.a > 0.7 && s.a < 0.8 && w.a > 0.7 && w.a < 0.8) {\n"
+  // (seen edge-on, many leaves to a screen pixel: their mean, a patch of the crown's top 16 rows (all
+  // leaves) round the column it reads; a thin side drew a streaked sliver through the crown, 12-19)
+  "      w = s;\n"
+  "      if (fw > 1.5) {\n"
+  "        vec3 avg = vec3(0.0);\n"
+  "        for (int i = 0; i < 4; i++)\n"
+  "          for (int j = 0; j < 4; j++) avg += texture(u_world, vec2(q.x + (float(i) - 1.5) * u_inv_size.x, (mod(-v_ground.y + float(j) * 4.0, 16.0) + 0.5) * u_inv_size.y)).rgb;\n"
+  "        w.rgb = mix(s.rgb, avg / 16.0, clamp((fw - 1.5) / 1.5, 0.0, 1.0));\n"
+  "      }\n"
+  "    }\n"
   // a side is bark: never the leaves, mist or planks beside the edge (then the trunk's own bark)
   "    else if (w.a < 0.99 && u_bark.y > 0.0)\n"
   "      w = texture(u_world, vec2((u_bark.x + mod(v_ground.z, u_bark.y)) * u_inv_size.x, 1.0 - (mod(v_ground.y, 16.0) + 0.5) * u_inv_size.y));\n"
@@ -370,6 +381,9 @@ static const char *const terrain_fs =
   "    vec3 c = alb * (u_amb + u_sun * ndl * sh);\n"
   // (and the bark in shade keeps its grain: never below half its own colour; 12-18 round 8)
   "    if (u_oblique != 0) c = max(c, alb * 0.68);\n"
+  // a room's upright walls and furniture fronts (v_front 2) in shade keep most of their colour: 06's
+  // rock-face gate, the room's centrepiece, went murky brown under the sun's grazing light (round 11)
+  "    if (u_oblique == 0 && v_front > 1.5) c = max(c, alb * 0.8);\n"
   // open sky far below: its own light, no shadow falls on it
   "    if (sky) c = alb * 1.02;\n"
   // the forest far below (a backdrop): in open daylight, as bright as the game draws it
@@ -427,9 +441,9 @@ static const char *const terrain_fs =
   "    float fres = 0.20 + 0.65 * pow(1.0 - ndv, 3.0);\n"
   "    c = mix(c, sky, fres);\n"
   // what stands by the water, mirrored in it, clearer than the sky (calm water at a slant)
-  "    if (u_has_reflect > 0.5) {\n"
+  "    if (u_has_reflect > 0.0) {\n"
   "      vec4 rf = texture(u_reflect, gl_FragCoord.xy * u_inv_screen + n.xz * vec2(0.012, 0.018));\n"
-  "      c = mix(c, rf.rgb * vec3(0.84, 0.91, 0.97), rf.a * min(fres + 0.50, 0.85));\n"
+  "      c = mix(c, rf.rgb * vec3(0.84, 0.91, 0.97), rf.a * min(fres + 0.50, 0.85) * u_has_reflect);\n"
   "    }\n"
   // the sun: a sharp glint and a soft sheen
   "    float rl = max(dot(R, u_L), 0.0);\n"
@@ -558,6 +572,8 @@ static const char *const sprite_fs =
   "  if (v_fx.y < 0.999 && fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453) > v_fx.y) discard;\n"
   "  float sh = shadow_at(v_light, 0.004);\n"
   "  vec3 c = t.rgb * (u_amb * 1.12 + u_sun * 0.55 * sh);\n"
+  // (a card's flame, hd2d_scene.c alpha 0xfc: its own colour, bright in any light)
+  "  if (t.a > 0.985 && t.a < 0.99) c = max(c, t.rgb * 1.05);\n"
   "  c = mix(c, vec3(1.0, 0.97, 0.92), v_fx.x);\n"
   "  o = finish(c, v_viewz);\n"
   "  if (u_ghost != 0) o = vec4(mix(c, vec3(0.55, 0.65, 1.0), 0.35), 0.5);\n"
@@ -1268,15 +1284,19 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
       if (xl > W) xl = W;
       int x1 = x + 1;
       bool fr = front_edge(v, x, z + 1);
+      // (a room's wall, upright_walls: drawn as standing furniture, its rows over the foot)
+      // (step 4: its rows kept 16 further up, where the floor behind it is: a card at its foot has its
+      // own picture where the front's would be, 23's pillars)
+      int uw = !v->oblique && z >= 0 && (v->step[z * W + x] == 3 || v->step[z * W + x] == 4) ? v->step[z * W + x] : 0;
       int st = stand_edge(v, x, z + 1);
       while (x1 < xl && hat(v, x1, z) == a && hat(v, x1, z + 1) == b && solid_at(v, x1, z) == sa && solid_at(v, x1, z + 1) == sb &&
-             front_edge(v, x1, z + 1) == fr && stand_edge(v, x1, z + 1) == st && sky_floor(v, x1, z) == sky_floor(v, x, z) &&
+             front_edge(v, x1, z + 1) == fr && (!v->oblique && z >= 0 && (v->step[z * W + x1] == 3 || v->step[z * W + x1] == 4) ? v->step[z * W + x1] : 0) == uw && stand_edge(v, x1, z + 1) == st && sky_floor(v, x1, z) == sky_floor(v, x, z) &&
              v->trunk[x1] == v->trunk[x])
         x1++;
       // bits 11-12: 1 a furniture front, 2 standing furniture, 3 a picture set into a wall (its
       // height in bits 13-14); all of it fits Vert's int16_t
-      int fk = st > 1 ? 3 : st == 1 ? 2 : fr ? 1 : 0;
-      int facade = N_PZ | (a + 64) << 3 | fk << 11 | (st > 1 ? ((st - 1) / 8 - 1) << 13 : 0);
+      int fk = st > 1 ? 3 : st == 1 || uw ? 2 : fr ? 1 : 0;
+      int facade = N_PZ | (a + 64) << 3 | fk << 11 | (st > 1 ? ((st - 1) / 8 - 1) << 13 : st != 1 && uw == 4 ? 1 << 13 : 0);
       if (edge) {
         // an oblique map's front over open sky goes on down (the trunk below the picture: terrain_fs
         // repeats the column's bottom and keeps only bark there)
@@ -1936,7 +1956,9 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
         // the reflection (not while drawing it: another texture there then)
         glUniform1i(glGetUniformLocation(p, "u_reflect"), 4);
         glUniform2f(glGetUniformLocation(p, "u_inv_screen"), 1.0f / w, 1.0f / h);
-        glUniform1f(glGetUniformLocation(p, "u_has_reflect"), reflect && !mirror ? 1.0f : 0.0f);
+        // (a room's pools mirror less: 26's braziers and 28's pillars stood again in the water as
+      // red patches and wobbly second pillars, round 13)
+      glUniform1f(glGetUniformLocation(p, "u_has_reflect"), reflect && !mirror ? (v->room ? 0.3f : 1.0f) : 0.0f);
         glActiveTexture(GL_TEXTURE0_ + 4);
         glBindTexture(GL_TEXTURE_2D_, mirror || !reflect ? g.shore_tex : g.refl.tex);
         glUniform4f(glGetUniformLocation(p, "u_crumble"), crumbling ? v->crumble : 0, v->crumble_x, v->crumble_z, CRUMBLE_REACH);

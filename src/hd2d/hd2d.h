@@ -88,6 +88,7 @@ typedef struct {
   // front) stand up, the ledges above them are lifted by their height. height[] is then over the
   // ground's rows, and lift[] gives each picture pixel's height (its ground row is its row + lift)
   bool oblique;
+  bool room;     // a room's tileset (materials.txt `room`): its walls stand upright (upright_walls)
   int16_t lift[HD2D_MAX_W * HD2D_MAX_H];
   uint32_t rgba[HD2D_MAX_W * HD2D_MAX_H];      // per pixel, R G B and material bytes in memory order
   uint32_t heights_version;     // changes whenever height[] was rebuilt

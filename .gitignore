@@ -29,3 +29,5 @@ __pycache__/
 # copied from the decomp's private scratch work (it stays private)
 tools/reach_data.py
 tools/unreachable.txt
+# cut masks hold the game picture (game graphics)
+tools/tiles/cutmasks/

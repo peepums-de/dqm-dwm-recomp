@@ -357,6 +357,16 @@
   map), `tiles.py set TS MATERIAL TILES` (or `-`), `tiles.py header`, rebuild. The dumps it reads
   (`local/tiles`) come from `tools/tiles/harvest.sh local/hd2d/throne.state` and
   `harvest_floors.py local/hd2d/enc_6700.state`; a garbled dump (map 17) means the warp hadn't loaded.
+  12-19 rooms: a tileset line's token `room` (every indoor map's) makes `upright_walls` (hd2d_scene.c)
+  stand a plain wall's bottom rows upright at its foot (u_facade, `step` 3 at the foot row) and its
+  lid show the rows above them (a back wall from the map's top: 16-32 rows, one height per stretch;
+  an inner wall 16 rows and stood forward so what is behind it shows); insets there are plain wall
+  and cards there get no `card_back`. Card cuts: `card.WAY=` in materials.txt forces a way (colour,
+  pattern, ref, edge, whole, under, outline); hand masks per prop are `tools/tiles/cutmasks/TS.txt`
+  (`python tools/tiles/cuts.py mask MM C R W H NAME --way WAY`; `#` kept, `*` kept and glowing (a
+  flame, alpha 0xfc), a prop's top row starts a new card in a stack: 3b's audience). Their second
+  column is the picture in 4 levels for editing: game graphics, keep it out of commits.
+  `python tools/tiles/cuts.py STATE OUT.png` (`DWM_CARD_CUTS`) shows every card's ways side by side.
 - HD-2D props (a throne) are modelled in Big Baba Asset Studio (`C:\big-baba-asset-studio`, the
   user's private repo, branch `dwm-art`; commit only when asked): `tiles.py art TS ANCHOR W H NAME`
   makes the picture (`local/models`, game graphics: never commit), the studio exports
