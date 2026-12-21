@@ -8,7 +8,7 @@
 
 enum {
   W_FADE_MODE = 0xc850, W_GAME_MODE = 0xc88a, W_MAP_CHANGE = 0xc88f, W_PLAYER_PAUSE = 0xc8a8,
-  W_FIELD_STARTED = 0xc8ea, W_FIELD_FLAGS = 0xc8eb, W_SCREEN_INDEX = 0xc925, W_DUNGEON_FLOOR = 0xc939,
+  W_FIELD_STARTED = 0xc8ea, W_DECOMPRESS_BUSY = 0xda78, W_FIELD_FLAGS = 0xc8eb, W_SCREEN_INDEX = 0xc925, W_DUNGEON_FLOOR = 0xc939,
   W_CUR_MAP = 0xc968, W_CUR_MAP_IS_FLOOR = 0xc969, W_OB_PALS = 0xc7d7, W_SCRIPT_FLAGS = 0xd8d7,
   W_STORY = 0xd92a, STORY_BYTES = 192, W_LINK_ACTIVE = 0xc86c,
   W_MAP_OBJECTS = 0xd7d2, MAP_OBJECTS_SIZE = 0x101, W_SHADOW_OAM = 0xc000,
@@ -186,6 +186,7 @@ static bool build(GB *gb, uint64_t key, uint64_t id) {
     wr(gb, W_FIELD_FLAGS, 0);
     wr(gb, W_SCRIPT_FLAGS, 0);          // no script runs on a ghost: its people go their own ways
     wr(gb, W_FIELD_STARTED, rd(gb, W_FIELD_STARTED) & 0x7f);       // records, not the tiles only
+    wr(gb, W_DECOMPRESS_BUSY, 0);       // the frame may have ended in the middle of an unpack: see map_call
     bool a = far_call(gb, 0x0b, 2), b = a && far_call(gb, 0x0b, 7);
     trace("map %02x screen %d: %s", map, s, a && b && rd(gb, W_SCREEN_INDEX) == s ? "ghost made" : "failed");
     if (!a || !b || rd(gb, W_SCREEN_INDEX) != s) continue;

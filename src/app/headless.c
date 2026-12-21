@@ -752,6 +752,8 @@ int main(int argc, char **argv) {
     if (f == hd2d_frame) hd2d_dump(&gb, hd2d_prefix);
     if (hd2d_every) {
       // a build slow enough to be felt (a hitch), with the frame it was on
+      hd2d_view.flat = getenv("HEADLESS_FLAT") != NULL;             // HD Enhanced's
+      hd2d_view.hide_status = getenv("HEADLESS_HIDE_STATUS") != NULL;
       clock_t c0 = clock();
       int r = hd2d_scene_build(&hd2d_view, &gb, hd2d_colour);
       double ms = (clock() - c0) * 1000.0 / CLOCKS_PER_SEC;

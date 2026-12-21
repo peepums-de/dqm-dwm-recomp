@@ -1184,6 +1184,17 @@ static void dq_window(SDL_Renderer *ren, SDL_FRect r, float px, float rad) {
 
 static void ink(SDL_Texture *t, const uint8_t c[3]) { SDL_SetTextureColorMod(t, c[0], c[1], c[2]); }
 
+// Where a panel's frame goes, in Game Boy pixels. The game leaves one pixel between a window's top
+// edge and its letters, two under them and beside its cursor: here three on every side (the night
+// theme's thin line leaves six as it is). Loose text gets the same round its letters.
+static SDL_FRect window_frame(const UiPanel *p) {
+  SDL_FRect r = {p->x0, p->y0, p->x1 - p->x0 + 1.0f, p->y1 - p->y0 + 1.0f};
+  if (settings.night_menus) return r;
+  if ((p->x0 + 2) % 8 == 0 && (p->y0 + 1) % 8 == 0) return (SDL_FRect){r.x - 5, r.y - 6, r.w + 10, r.h + 12};
+  int top = p->y0 % 8 == 2 ? 1 : -1;            // (a piece cut off by another window ends as it did)
+  return (SDL_FRect){r.x, r.y - top, r.w, r.h + top};
+}
+
 static void ui_panels(SDL_Renderer *ren, const UiPanel *p, int n, const SDL_FRect *game) {
   float s = game->w / FB_W, u = s / 3;
   for (int k = 0; k < n; k++) {
@@ -1193,8 +1204,9 @@ static void ui_panels(SDL_Renderer *ren, const UiPanel *p, int n, const SDL_FRec
       round_rect(ren, (SDL_FRect){r.x, r.y + s / 2 - u, r.w, 2 * u}, u, TH.rule);
       continue;
     }
-    if (settings.night_menus) dq_window(ren, r, s, 5 * u);
-    else dq_window(ren, grow(r, -s), s, 3 * s);
+    SDL_FRect f = window_frame(&p[k]);
+    r = (SDL_FRect){game->x + f.x * s, game->y + f.y * s, f.w * s, f.h * s};
+    dq_window(ren, r, s, settings.night_menus ? 5 * u : 3 * s);
   }
 }
 
@@ -1447,25 +1459,26 @@ static SDL_FRect ui_place(const SDL_FRect *game, int h, bool field_menu) {
   return (SDL_FRect){game->x + (game->w - FB_W * us) / 2, game->y + game->h - FB_H * us - m * 0.3f, FB_W * us, FB_H * us};
 }
 
-// the whole bag over the game's five-name window (cells 8,2 to 19,12): a column for each of the game's
+// the whole bag instead of the game's five-name window (cells 8,2 to 19,12): a column for each of the game's
 // pages of five, so Left and Right (the game's page turns) go across and Up and Down along one; the
 // game's cursor (page * 5 + row) lit, and the order Select last sorted by
-static void bag_list_draw(SDL_Renderer *ren, const SDL_FRect *r) {
+static void bag_list_draw(SDL_Renderer *ren, const SDL_FRect *r, int w) {
   if (!ensure_font(ren)) return;
-  float us = r->w / FB_W, u = us / 3;
   int n = gb.mem[W_MENU_LIST_COUNT];
   if (n > 20) n = 20;
   int sel = gb.mem[W_MENU_CURSORS + 2] * 5 + (gb.mem[W_MENU_CURSORS + 1] & 0x7f);
   enum { COL = 68 };
-  float x0 = 66, y0 = 18, x1 = 66 + 4 * COL + 10, y1 = 18 + 64;
-  SDL_FRect p = {r->x + x0 * us, r->y + y0 * us, (x1 - x0) * us, (y1 - y0) * us};
+  // under the command window (its bottom edge is at 37), all four columns on the display: further left
+  // or smaller where the menus are drawn big (Panels)
+  float ls = r->w / FB_W, m = w * 0.012f, bw = 4 * COL + 10, us = fminf(ls, (w - 2 * m) / bw), u = us / 3;
+  SDL_FRect p = {roundf(fmaxf(m, fminf(r->x + 2 * ls, w - m - bw * us))), roundf(r->y + 40 * ls), bw * us, 64 * us};
   dq_window(ren, p, us, settings.night_menus ? 5 * u : 3 * us);
   static const char *const order[BAG_SORTS] = {"by number", "by name", "most held"};
   char head[48];
   snprintf(head, sizeof head, "Select sorts%s%s", bag_sort_shown >= 0 ? ": " : "", bag_sort_shown >= 0 ? order[bag_sort_shown] : "");
   float g = 5 * us;
   ink(font_tex, TH.quiet);
-  card_text(ren, head, p.x + 7 * us, p.y + 6 * us, g, false);
+  card_text(ren, head, p.x + 7 * us, p.y + 7 * us, g, false);
   ink(font_tex, TH.ink);
   float gy = 6 * us, pitch = 9 * us;
   for (int i = 0; i < n; i++) {
@@ -1852,8 +1865,14 @@ static SDL_FRect message_box_rect(const UiPanel *msg, int w, int h, float *us_ou
   return (SDL_FRect){roundf((w - bw) / 2), roundf(h - m - bh), roundf(bw), roundf(bh)};
 }
 
+// the speaker's plate: its letters' size and its height, and how much of it stands over the window
+#define PLATE_OVER 0.68f
+static float plate_glyph(float us) { return 8 * fmaxf(1, roundf(us * 0.85f)); }
+static float plate_height(float us) { return plate_glyph(us) + 13 * us; }
+
 // The message window (panel msg, and answer panels ans) drawn wide at the bottom of the display
-static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *msg, const UiPanel *ans, int nans, int w, int h) {
+// (right: how far right the windows above it reach, which an answer window keeps clear of)
+static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *msg, const UiPanel *ans, int nans, float right, int w, int h) {
   if (!msg_tex) {
     msg_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
     if (!msg_tex) return;
@@ -1875,8 +1894,8 @@ static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *ms
   int n = rom_is_usa ? speaker(name) : 0;
   bool ink_ok = ensure_glyph_ink();
   if (n && ensure_font(ren)) {
-    float g = 8 * fmaxf(1, roundf(us * 0.85f)), ph = g + 9 * us, pw = n * g + 14 * us;
-    SDL_FRect plate = {box.x + 10 * us, roundf(box.y - ph * 0.62f), roundf(pw), roundf(ph)};
+    float g = plate_glyph(us), ph = plate_height(us), pw = n * g + 14 * us;
+    SDL_FRect plate = {box.x + 10 * us, roundf(box.y - ph * PLATE_OVER), roundf(pw), roundf(ph)};
     dq_window(ren, plate, us, settings.night_menus ? 4 * ux : 3 * us);
     ink(font_tex, TH.head);
     for (int i = 0; i < n; i++) glyph(ren, name[i], plate.x + 7 * us + i * g, plate.y + (ph - g) / 2, g);
@@ -1911,9 +1930,11 @@ static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *ms
     int ax0 = (q->x0 - 2) / 8, ax1 = (q->x1 - 5) / 8, ay0 = (q->y0 - 2) / 8, ay1 = (q->y1 - 5) / 8;
     SDL_FRect src = {ax0 * 8.0f, ay0 * 8.0f, (ax1 - ax0 + 1) * 8.0f, (ay1 - ay0 + 1) * 8.0f};
     SDL_FRect dst = {box.x + box.w - 6 * us - src.w * us, box.y - 4 * us - src.h * us, src.w * us, src.h * us};
-    SDL_FRect pr = {dst.x + (q->x0 - src.x) * us, dst.y + (q->y0 - src.y) * us, (q->x1 - q->x0 + 1) * us, (q->y1 - q->y0 + 1) * us};
-    if (settings.night_menus) dq_window(ren, pr, us, 5 * ux);
-    else dq_window(ren, grow(pr, -us), us, 3 * us);
+    SDL_FRect f = window_frame(q);
+    float clear = right + 2 * us - (f.x - src.x) * us, most = w - 2 * us - (f.x - src.x + f.w) * us;
+    if (dst.x < clear) dst.x = roundf(fmaxf(dst.x, fminf(clear, most)));
+    SDL_FRect pr = {dst.x + (f.x - src.x) * us, dst.y + (f.y - src.y) * us, f.w * us, f.h * us};
+    dq_window(ren, pr, us, settings.night_menus ? 5 * ux : 3 * us);
     SDL_RenderTexture(ren, msg_tex, &src, &dst);
   }
 }
@@ -1994,7 +2015,7 @@ static bool full_strip(void) {
 // window's top, when there is one); *us the display pixels a game pixel there
 static SDL_FRect party_strip_rect(int cols, int rows, int w, int h, float *us_out, float above) {
   float s = h / (float)FB_H, us = s >= 2 ? roundf(s * 0.65f) : s, m = h * 0.035f;
-  float bw = cols * 8 * us + 2 * 8 * us, bh = rows * 8 * us + 2 * 6 * us;
+  float bw = cols * 8 * us + 2 * 8 * us, bh = rows * 8 * us + 13 * us;
   float bottom = above > 0 ? above - 3 * us : h - m;
   *us_out = us;
   return (SDL_FRect){roundf((w - bw) / 2), roundf(bottom - bh), roundf(bw), roundf(bh)};
@@ -2016,7 +2037,7 @@ static SDL_Texture *layer_copy(SDL_Renderer *ren, SDL_Texture **tex, const uint3
 // under its windows and draws each monster's portrait (rows 7-12), and its name, LV, H and M (rows
 // 14-17, with its animated icon, a sprite reaching up into row 13). Over the field those were loose
 // pictures and a strip of text hugged by a frame: here they are one window under the command windows
-// (from y 56: the Select hint is at 40-54), in the layer's scale (smaller when the display has no room
+// (from y 62: the Select hint is at 40-60), in the layer's scale (smaller when the display has no room
 // under them: Panels on a 16:9 display).
 static bool menu_party_view(void) {
   return rom && rom_is_usa && settings.menus != MENUS_GAME && settings.menu_party && field_menu_up(&gb) &&
@@ -2024,7 +2045,7 @@ static bool menu_party_view(void) {
 }
 
 static void menu_party_draw(SDL_Renderer *ren, SDL_Texture *tex, const SDL_FRect *r, int h) {
-  enum { TOP = 56, PAD = 6, SRC_Y = 56, SRC_H = 88, X0 = 8, CW = 144 };
+  enum { TOP = 62, PAD = 6, SRC_Y = 56, SRC_H = 88, X0 = 8, CW = 144 };
   float us = r->w / FB_W, ps = us;
   float top = r->y + TOP * us, need = PAD * 2 + SRC_H, room = h - h * 0.02f - top;
   if (need * ps > room) ps = fmaxf(room / need, us * 0.6f);
@@ -2035,6 +2056,50 @@ static void menu_party_draw(SDL_Renderer *ren, SDL_Texture *tex, const SDL_FRect
   else dq_window(ren, box, ps, 3 * ps);
   SDL_FRect src = {X0, SRC_Y, CW, SRC_H}, dst = {box.x + PAD * ps, box.y + PAD * ps, CW * ps, SRC_H * ps};
   SDL_RenderTexture(ren, tex, &src, &dst);
+}
+
+// The message window opening or closing (bit 0 of wFieldModeFlags, wMessageWindowState 1-9 and 12-20:
+// the game draws it over about eight frames from its middle row out, and takes it back the other way,
+// its edges first and the letters left standing): how far it is open, 0 when it isn't doing either,
+// and where it will be, as a panel. The HD displays grow and shrink their own window instead.
+static float message_moving(UiPanel *msg) {
+  enum { W_MODE_FLAGS = 0xc8eb, W_MESSAGE_STATE = 0xc915, W_MESSAGE_MAP = 0xc919 };
+  if (!rom || !rom_is_usa || ram1(0xc88a) != 1 || !(ram1(W_MODE_FLAGS) & 1)) return 0;
+  int st = ram1(W_MESSAGE_STATE);
+  if (st < 1 || st > 20 || st == 10 || st == 11) return 0;
+  int at = ram1(W_MESSAGE_MAP) | ram1(W_MESSAGE_MAP + 1) << 8;
+  int row = (((at & 0x3ff) >> 5) - gb.mem[0xff42] / 8) & 31;
+  if (row > 13) return 0;
+  *msg = (UiPanel){2, (int16_t)(row * 8 + 2), 19 * 8 + 5, (int16_t)((row + 4) * 8 + 5), 0};
+  return st < 10 ? st / 10.0f : (21 - st) / 10.0f;
+}
+
+static bool cell_drawn(const uint32_t *layer, int cx, int cy) {
+  for (int y = cy * 8; y < cy * 8 + 8; y++)
+    for (int x = cx * 8; x < cx * 8 + 8; x++)
+      if (layer[y * FB_W + x] >> 24) return true;
+  return false;
+}
+
+// A small window the game opens over part of another one's line (the shop's how-many box over the
+// first letter of an item's name) goes beside that window instead: how far, in Game Boy pixels, 0 for
+// one that cuts no word. Whole words under a window stay under it, as in the game.
+static int beside(const Hd2dScene *v, const uint32_t *px, const UiPanel *pan, int k) {
+  const UiPanel *b = &pan[k];
+  if (b->rule || b->x0 % 8 != 2 || b->y0 % 8 != 2 || b->x1 - b->x0 >= 64) return 0;
+  const uint32_t *below = (const uint32_t *)(const void *)v->ui_below;
+  int bx0 = b->x0 / 8, bx1 = b->x1 / 8, by0 = b->y0 / 8, by1 = b->y1 / 8;
+  for (int j = k - 1; j >= 0; j--) {
+    const UiPanel *a = &pan[j];
+    if (a->rule || a->x0 % 8 != 2 || a->y0 % 8 != 2) continue;
+    int ax0 = a->x0 / 8, ax1 = a->x1 / 8, ay0 = a->y0 / 8, ay1 = a->y1 / 8;
+    for (int y = by0 > ay0 ? by0 : ay0 + 1; y <= by1 && y < ay1; y++) {
+      SDL_FRect fa = window_frame(a), fb = window_frame(b);
+      if (bx1 > ax0 && bx1 + 1 < ax1 && cell_drawn(below, bx1, y) && cell_drawn(px, bx1 + 1, y)) return (int)(fa.x - 2 - (fb.x + fb.w));
+      if (bx0 < ax1 && bx0 - 1 > ax0 && cell_drawn(below, bx0, y) && cell_drawn(px, bx0 - 1, y)) return (int)(fa.x + fa.w + 2 - fb.x);
+    }
+  }
+  return 0;
 }
 
 static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *game, int w, int h) {
@@ -2075,7 +2140,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
       pan[np++] = (UiPanel){(int16_t)(x0 - 6), (int16_t)(y0 - 6), (int16_t)(x1 + 6), (int16_t)(y1 + 6), 0};
   }
   if (whole_bag)
-    for (int y = 16; y < 104; y++) memset(px + y * FB_W + 64, 0, 96 * 4);
+    for (int y = 16; y < 104; y++) memcpy(px + y * FB_W + 64, &v->ui_below[(y * FB_W + 64) * 4], 96 * 4);   // (OPTN's end was under it)
   // the message window and its answer window come out of the layer: message_box draws them
   UiPanel msg = {0}, ans[4];
   int nans = 0;
@@ -2093,8 +2158,21 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     for (int k = -1; k < nans; k++) {
       const UiPanel *q = k < 0 ? &msg : &ans[k];
       int x0 = (q->x0 - 2) / 8 * 8, x1 = ((q->x1 - 5) / 8 + 1) * 8, y0 = (q->y0 - 2) / 8 * 8, y1 = ((q->y1 - 5) / 8 + 1) * 8;
-      for (int y = y0; y < y1 && y < FB_H; y++) memset(px + y * FB_W + x0, 0, (size_t)(x1 - x0) * 4);
+      // (what an answer window covered shows again: a shop's prices)
+      for (int y = y0; y < y1 && y < FB_H; y++) memcpy(px + y * FB_W + x0, &v->ui_below[(y * FB_W + x0) * 4], (size_t)(x1 - x0) * 4);
     }
+  }
+  // opening or closing: what the game has drawn of it so far comes out (with the status bar's rows
+  // under it), and the box is drawn growing or shrinking where it goes
+  UiPanel moving;
+  float open = styled && !has_msg ? message_moving(&moving) : 0;
+  if (open > 0) {
+    int y0 = moving.y0 - 2, y1 = moving.y1 + 3, kept = 0;
+    if (y1 > 128) y1 = FB_H;
+    for (int k = 0; k < np; k++)
+      if (pan[k].y1 < y0 + 4 || pan[k].y0 > y1 - 4) pan[kept++] = pan[k];
+    np = kept;
+    memset(px + y0 * FB_W, 0, (size_t)(y1 - y0) * FB_W * 4);
   }
   // the floor's party strip comes out too: party_strip draws it (over the message window when both
   // are up), all of it at once (full_strip), else the game's own rows
@@ -2108,7 +2186,8 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   float strip_us = 0, msg_us = 0;
   SDL_FRect strip_box = {0};
   if (has_strip) {
-    float above = has_msg ? message_box_rect(&msg, w, h, &msg_us).y : 0;
+    // (over it from its first frame of opening to its last of closing)
+    float above = has_msg || open > 0 ? message_box_rect(has_msg ? &msg : &moving, w, h, &msg_us).y : 0;
     static SDL_Texture *strip_tex, *full_tex;
     int c0 = (strip.x0 + 2) / 8, c1 = (strip.x1 - 9) / 8, r0 = (strip.y0 + 1) / 8, r1 = (strip.y1 - 8) / 8;
     float ux;
@@ -2116,17 +2195,33 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
       strip_box = party_strip_rect(STRIP_COLS, STRIP_ROWS, w, h, &strip_us, above);
       ux = strip_us >= 2 ? roundf(strip_us / 3) : strip_us / 3;
       dq_window(ren, strip_box, strip_us, settings.night_menus ? 5 * ux : 3 * strip_us);
-      SDL_RenderTexture(ren, full_tex, NULL, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 6 * strip_us, STRIP_W * strip_us, STRIP_H * strip_us});
+      SDL_RenderTexture(ren, full_tex, NULL, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 7 * strip_us, STRIP_W * strip_us, STRIP_H * strip_us});
     } else if (layer_copy(ren, &strip_tex, px, FB_W, FB_H)) {
       strip_box = party_strip_rect(c1 - c0 + 1, r1 - r0 + 1, w, h, &strip_us, above);
       ux = strip_us >= 2 ? roundf(strip_us / 3) : strip_us / 3;
       dq_window(ren, strip_box, strip_us, settings.night_menus ? 5 * ux : 3 * strip_us);
       SDL_FRect src = {c0 * 8.0f, r0 * 8.0f, (c1 - c0 + 1) * 8.0f, (r1 - r0 + 1) * 8.0f};
-      SDL_RenderTexture(ren, strip_tex, &src, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 6 * strip_us, src.w * strip_us, src.h * strip_us});
+      SDL_RenderTexture(ren, strip_tex, &src, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 7 * strip_us, src.w * strip_us, src.h * strip_us});
     }
     // the layer's own drawing leaves it out
     int y0 = (strip.y0 + 1) / 8 * 8;
     for (int y = y0; y < FB_H; y++) memset(px + y * FB_W, 0, FB_W * 4);
+  }
+  // a window that cuts a word of the one under it: out of the layer, drawn beside that one
+  static uint32_t aside_px[FB_W * FB_H];
+  static SDL_Texture *aside_tex;
+  UiPanel aside = {0};
+  int aside_dx = 0;
+  for (int k = np - 1; styled && k > 0 && !aside_dx; k--) {
+    if (!(aside_dx = beside(v, px, pan, k))) continue;
+    aside = pan[k];
+    memmove(&pan[k], &pan[k + 1], (size_t)(np - k - 1) * sizeof *pan), np--;
+    memset(aside_px, 0, sizeof aside_px);
+    int x0 = aside.x0 / 8 * 8, n = (aside.x1 / 8 + 1) * 8 - x0;
+    for (int y = aside.y0 / 8 * 8; y < (aside.y1 / 8 + 1) * 8 && y < FB_H; y++) {
+      memcpy(aside_px + y * FB_W + x0, px + y * FB_W + x0, (size_t)n * 4);
+      memcpy(px + y * FB_W + x0, &v->ui_below[(y * FB_W + x0) * 4], (size_t)n * 4);
+    }
   }
   SDL_UpdateTexture(hd2d_ui_tex, NULL, px, FB_W * 4);
   SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
@@ -2137,22 +2232,59 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     for (int k = 0; k < np; k++)
       if (!pan[k].rule) low = pan[k].y1 > low ? pan[k].y1 : low, high = pan[k].y0 < high ? pan[k].y0 : high;
     float sc = r.h / FB_H, us = 0, top = has_strip ? strip_box.y - 3 * strip_us : message_box_rect(&msg, w, h, &us).y - 3 * us;
+    // (the speaker's plate stands a little over the box: message_box)
+    uint8_t name[SPEAKER_MAX + 4];
+    if (!has_strip && rom_is_usa && speaker(name)) top -= plate_height(us) * PLATE_OVER;
     float over = r.y + (low + 1) * sc - top, room = r.y + high * sc - h * 0.02f;
-    if (low >= 0 && over > 0) r.y -= roundf(fminf(over, fmaxf(room, 0)));
+    if (low >= 0 && over > fmaxf(room, 0)) {
+      // too tall to stand over it at that size (the farm's six commands): smaller, a whole number
+      // of display pixels a game pixel where the display has enough of them
+      float at = h * 0.02f, fit = (top - at) / (low + 1 - high);
+      if (fit >= 3) fit = floorf(fit);
+      if (fit > 0 && fit < sc) {
+        r.x = roundf(r.x + (r.w - FB_W * fit) / 2), r.w = FB_W * fit, r.h = FB_H * fit;
+        r.y = roundf(at - high * fit);
+      }
+    } else if (low >= 0 && over > 0) r.y -= roundf(over);
   }
   ui_panels(ren, pan, np, &r);
   SDL_RenderTexture(ren, hd2d_ui_tex, NULL, &r);
+  if (aside_dx && layer_copy(ren, &aside_tex, aside_px, FB_W, FB_H)) {
+    float sc = r.w / FB_W;
+    SDL_FRect f = window_frame(&aside), at = r;
+    at.x += aside_dx * sc;
+    // (inside the display, over the other window again where there is no room beside it)
+    at.x = fmaxf(at.x, sc - f.x * sc), at.x = fminf(at.x, w - sc - (f.x + f.w) * sc);
+    ui_panels(ren, &aside, 1, &at);
+    SDL_RenderTexture(ren, aside_tex, NULL, &at);
+  }
   if (party_pic) menu_party_draw(ren, party_pic, &r, h);
-  if (whole_bag) bag_list_draw(ren, &r);
+  if (whole_bag) bag_list_draw(ren, &r, w);
   if (styled && commands && ensure_font(ren)) {
     float us = r.w / FB_W, u = us / 3;
-    SDL_FRect t = {r.x + 2 * us, r.y + 40 * us, 16 * 6 * us + 10 * us, 14 * us};
+    SDL_FRect t = {r.x + 2 * us, r.y + 40 * us, 16 * 6 * us + 14 * us, 20 * us};
     dq_window(ren, t, us, settings.night_menus ? 4 * u : 3 * us);
     ink(font_tex, TH.quiet);
-    card_text(ren, "Select: Settings", t.x + 5 * us, t.y + 4 * us, 6 * us, false);
+    card_text(ren, "Select: Settings", t.x + 7 * us, t.y + 7 * us, 6 * us, false);
     SDL_SetTextureColorMod(font_tex, 255, 255, 255);
   }
-  if (has_msg) message_box(ren, v, &msg, ans, nans, w, h);
+  if (has_msg) {
+    // the windows an answer window would stand on (by their rows: the gold box up in the corner isn't one)
+    float right = 0, sc = r.w / FB_W, us, foot = message_box_rect(&msg, w, h, &us).y;
+    for (int k = 0; k < np; k++) {
+      SDL_FRect f = window_frame(&pan[k]);
+      if (!pan[k].rule && r.y + (f.y + f.h) * sc > foot - 44 * us) right = fmaxf(right, r.x + (f.x + f.w) * sc);
+    }
+    message_box(ren, v, &msg, ans, nans, right, w, h);
+  }
+  if (open > 0) {
+    float us;
+    SDL_FRect box = message_box_rect(&moving, w, h, &us);
+    float bh = roundf(fmaxf(box.h * open, 12 * us));
+    box.y = roundf(box.y + (box.h - bh) / 2), box.h = bh;
+    float ux = us >= 2 ? roundf(us / 3) : us / 3;
+    dq_window(ren, box, us, settings.night_menus ? 5 * ux : 3 * us);
+  }
 }
 
 // The party cards (Status: Cards), when they show: on the field, not in a battle or its crumble, not
@@ -4014,6 +4146,8 @@ int main(int argc, char **argv) {
   }
 
   SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+  // a test run (--shot, --shot-every) makes no sound: it plays the game far too fast, unseen
+  if (shot_path || shot_every) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
     SDL_Log("SDL_Init: %s", SDL_GetError());
     return 1;

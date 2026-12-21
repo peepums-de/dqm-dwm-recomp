@@ -60,7 +60,7 @@ static struct {
   uint8_t bank, entry;        // the tileset (the record's compressed tiles), for its models
   Screen s[16];
   uint32_t version;           // changes whenever a screen changed
-  bool vram_ok;               // vram: the tile pictures as LoadCurrentMapScreen left them (no font
+  bool vram_ok;               // vram: the tile pictures as the game loads them for the map (no font
   uint8_t vram[2][0x1800];    // over them: HD Enhanced's colours when it starts with a message up)
 } cache;
 
@@ -176,6 +176,22 @@ static void fill_missing_screens(void) {
     }
 }
 
+// A routine of the game's bank $0b on the machine, no interrupt taken meanwhile: it does `ei` (round
+// WaitVRAM), and the vertical blank's handler would run a field frame in the middle of it (with a
+// service's menu coming up it never came back). The frame may also have ended with the game in the
+// middle of unpacking something: its unpacker waits for wDecompressBusy, which nothing would clear
+// here (Pulio's farm: every screen of the map failed, and the picture was the game's own).
+static bool map_call(GB *gb, uint8_t entry) {
+  enum { W_DECOMPRESS_BUSY = 0xda78 };
+  uint8_t ie = gb->mem[0xffff];
+  gb->mem[0xffff] = 0;
+  wr(gb, W_DECOMPRESS_BUSY, 0);
+  gb->h = 0x0b, gb->l = entry;
+  bool ok = gb_call(gb, 0x0010, 2000000) && !gb->hung;
+  gb->mem[0xffff] = ie;
+  return ok;
+}
+
 // Every screen of the map, by the game's own LoadCurrentMapScreen on the machine, then put back.
 static bool load_map(GB *gb) {
   int w = rd16(gb, H_MAP_W), h = rd16(gb, H_MAP_H);
@@ -218,7 +234,12 @@ static bool load_map(GB *gb) {
   if (cache.sw > 4) cache.sw = 4;
   if (cache.sh > 4) cache.sh = 4;
   memset(cache.s, 0, sizeof cache.s);
-  cache.vram_ok = false;
+  // the map's tile pictures: live video memory, or with a message, a menu or a service's window up
+  // (their letters lie over some of them) as the game loads them again when a menu closes
+  // (LoadMapTilesetAndSize, entry 1)
+  bool lettered = (rd(gb, W_FIELD_FLAGS) & (FLAG_MESSAGE | FLAG_MENU | FLAG_SERVICE)) != 0;
+  cache.vram_ok = !lettered || map_call(gb, 1);
+  for (int b = 0; b < 2; b++) memcpy(cache.vram[b], gb_vram_bank(gb, b), 0x1800);
   for (int sy = 0; sy < cache.sh; sy++)
     for (int sx = 0; sx < cache.sw; sx++) {
       if (!screen_exists(gb, map, floor, sy * 4 + sx)) continue;
@@ -230,14 +251,7 @@ static bool load_map(GB *gb) {
       wr(gb, H_PLAYER_Y + 1, (uint8_t)(py >> 8));
       wr(gb, W_FIELD_FLAGS, 0);                                      // bits 1 and 3 skip the tiles
       wr(gb, W_FIELD_STARTED, rd(gb, W_FIELD_STARTED) & 0x7f);      // so does bit 7 here
-      gb->h = 0x0b;
-      gb->l = 2;                                                     // far call bank $0b entry 2
-      if (gb_call(gb, 0x0010, 2000000)) {
-        read_screen(gb, &cache.s[sy * 4 + sx]);
-        if (!cache.vram_ok)
-          for (int b = 0; b < 2; b++) memcpy(cache.vram[b], gb_vram_bank(gb, b), 0x1800);
-        cache.vram_ok = true;
-      }
+      if (map_call(gb, 2)) read_screen(gb, &cache.s[sy * 4 + sx]);
     }
   gb_state_load(gb, saved, n);
   free(saved);
@@ -3405,47 +3419,261 @@ static bool ui_border(uint8_t t) { return (t >= 0xeb && t <= 0xef) || (t >= 0xfa
 int hd2d_ui_style = 1;
 int hd2d_ui_light = 0;     // the letters light (dark panels), else in the game's own colours (its cream ones)
 
+// DWM_UI_CHECK=1: each frame a window's frame is on the screen but no window was made of it (its
+// lines would stand loose over the field), with the screen's tiles: `*` seen as the game's own
+// drawing, `#` in a window
+static void ui_check(GB *gb, const uint8_t *tile, const bool *ui, const bool *inwin, const uint8_t *attr) {
+  static int on = -1;
+  static uint64_t last;
+  if (on < 0) on = getenv("DWM_UI_CHECK") != NULL;
+  if (!on) return;
+  int bad = 0;
+  for (int i = 0; i < 20 * 18; i++) bad += ui[i] && !inwin[i] && (tile[i] >= 0xfa && tile[i] <= 0xff);
+  if (!bad) return;
+  uint64_t h = fnv(0xcbf29ce484222325ull, tile, 20 * 18);
+  if (h == last) return;
+  last = h;
+  fprintf(stderr, "uicheck frame %ld bad %d map %02x floor %d flags %02x mode %02x\n", (long)gb->frame_count, bad, rd(gb, W_CUR_MAP),
+          rd(gb, W_CUR_MAP_IS_FLOOR), rd(gb, W_FIELD_FLAGS), rd(gb, W_GAME_MODE));
+  if (getenv("DWM_UI_CHECK")[0] != '2') return;
+  for (int y = 0; y < 18; y++) {
+    for (int x = 0; x < 20; x++)
+      fprintf(stderr, "%02x%d%c", tile[y * 20 + x], attr[y * 20 + x] & 7, inwin[y * 20 + x] ? '#' : ui[y * 20 + x] ? '*' : ' ');
+    fprintf(stderr, "\n");
+  }
+}
+
+// The windows, each whole: a rectangle whose border tiles are all there, or lie under a window already
+// found (the shop's how-many box over its list, the farm's INFO / OK over its commands), or are a
+// number or an arrow set into the top or bottom edge. The one that explains the most border tiles
+// first; one found later is under the ones that cover it, so it goes before them in the list.
+static void ui_windows(Hd2dScene *v, const uint8_t *tile, const bool *ui, bool *inwin) {
+  enum { CW = 20, CH = 18, SET_IN = 6 };
+#define AT(y, x) tile[(y) * CW + (x)]
+#define OPEN(y, x) (ui[(y) * CW + (x)] && !inwin[(y) * CW + (x)])
+#define UNDER(y, x) inwin[(y) * CW + (x)]
+  for (int round = 0; round < 16; round++) {
+    int best = 0, area = 0, bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+    for (int y0 = 0; y0 < CH - 2; y0++)
+      for (int x0 = 0; x0 < CW - 2; x0++) {
+        bool tl = OPEN(y0, x0) && AT(y0, x0) == 0xfa;
+        if (!tl && !UNDER(y0, x0)) continue;
+        int top = tl, set = 0;                  // the border tiles seen so far along the top
+        for (int x1 = x0 + 1; x1 < CW; x1++) {
+          bool tr = OPEN(y0, x1) && AT(y0, x1) == 0xfb;
+          if (x1 > x0 + 1 && (tr || UNDER(y0, x1))) {
+            int sides = top + tr;
+            for (int y1 = y0 + 1; y1 < CH; y1++) {
+              bool ol = OPEN(y1, x0), or = OPEN(y1, x1);
+              uint8_t l = AT(y1, x0), r = AT(y1, x1);
+              bool bl = ol && l == 0xfc, br = or && r == 0xfd;
+              if (y1 > y0 + 1 && (bl || UNDER(y1, x0)) && (br || UNDER(y1, x1))) {
+                int seen = sides + bl + br, in = 0;
+                bool ok = tl || tr || bl || br;
+                for (int x = x0 + 1; x < x1 && ok; x++) {
+                  if (UNDER(y1, x)) continue;
+                  if (!OPEN(y1, x)) ok = false;
+                  else if (AT(y1, x) == 0xee) seen++;
+                  else if (ui_border(AT(y1, x)) || ++in > SET_IN) ok = false;
+                }
+                // no other window's border inside it, still to be found
+                for (int y = y0 + 1; y < y1 && ok && seen >= best; y++)
+                  for (int x = x0 + 1; x < x1 && ok; x++)
+                    if (!UNDER(y, x) && (!OPEN(y, x) || (ui_border(AT(y, x)) && AT(y, x) != 0xeb))) ok = false;
+                int a = (x1 - x0) * (y1 - y0);
+                if (ok && seen >= 5 && (seen > best || (seen == best && a < area)))
+                  best = seen, area = a, bx0 = x0, by0 = y0, bx1 = x1, by1 = y1;
+              }
+              bool sl = ol && (l == 0xfe || l == 0xec), sr = or && (r == 0xff || r == 0xed);
+              if ((!sl && !UNDER(y1, x0)) || (!sr && !UNDER(y1, x1))) break;
+              sides += sl + sr;
+            }
+          }
+          if (UNDER(y0, x1)) continue;
+          if (!OPEN(y0, x1)) break;
+          if (AT(y0, x1) == 0xef) top++;
+          else if (ui_border(AT(y0, x1)) || ++set > SET_IN) break;
+        }
+      }
+    if (!best) break;
+    typeof(v->ui_panel[0]) add[CH];
+    int n = 0;
+    add[n++] = (typeof(v->ui_panel[0])){(int16_t)(bx0 * 8 + 2), (int16_t)(by0 * 8 + 2), (int16_t)(bx1 * 8 + 5), (int16_t)(by1 * 8 + 5), 0};
+    for (int y = by0 + 1; y < by1; y++)
+      if ((OPEN(y, bx0) && AT(y, bx0) == 0xec) || (OPEN(y, bx1) && AT(y, bx1) == 0xed))
+        add[n++] = (typeof(v->ui_panel[0])){(int16_t)(bx0 * 8 + 5), (int16_t)(y * 8 + 3), (int16_t)(bx1 * 8 + 2), (int16_t)(y * 8 + 3), 1};
+    for (int y = by0; y <= by1; y++)
+      for (int x = bx0; x <= bx1; x++) inwin[y * CW + x] = true;
+    if (v->ui_panels + n > 48) break;
+    memmove(&v->ui_panel[n], &v->ui_panel[0], (size_t)v->ui_panels * sizeof v->ui_panel[0]);
+    memcpy(&v->ui_panel[0], add, (size_t)n * sizeof add[0]);
+    v->ui_panels += n;
+  }
+#undef AT
+#undef OPEN
+#undef UNDER
+}
+
+// What each window had in the cells another window covers now (have: 1, or 2 on its top or bottom edge): the game keeps no copy on the screen
+// (the shop's how-many box is written over the first letter of a row of its list). A row whose other
+// letters changed since (the cursor's column aside) is another row by now: forgotten.
+typedef struct {
+  bool on;
+  uint8_t x0, y0, x1, y1;
+  int unseen;
+  bool have[18][20];
+  uint8_t tile[18][20], attr[18][20];
+} UiMemory;
+
+static void ui_remember(const Hd2dScene *v, const uint8_t *tile, const uint8_t *attr, uint8_t *have, uint8_t *btile, uint8_t *battr) {
+  enum { CW = 20, CH = 18, MEMS = 8, FORGET = 30 };
+  static UiMemory mem[MEMS];
+  uint8_t top[CW * CH];                         // the uppermost window over each cell, + 1
+  memset(top, 0, sizeof top);
+  memset(have, 0, CW * CH * sizeof *have);
+  struct { int x0, y0, x1, y1; } win[48];
+  int n = 0;
+  for (int k = 0; k < v->ui_panels; k++) {
+    if (v->ui_panel[k].rule) continue;
+    win[n].x0 = (v->ui_panel[k].x0 - 2) / 8, win[n].y0 = (v->ui_panel[k].y0 - 2) / 8;
+    win[n].x1 = (v->ui_panel[k].x1 - 5) / 8, win[n].y1 = (v->ui_panel[k].y1 - 5) / 8;
+    n++;
+    for (int y = win[n - 1].y0; y <= win[n - 1].y1; y++)
+      for (int x = win[n - 1].x0; x <= win[n - 1].x1; x++) top[y * CW + x] = (uint8_t)n;
+  }
+  for (int i = 0; i < MEMS; i++)
+    if (mem[i].on && ++mem[i].unseen > FORGET) mem[i].on = false;
+  for (int k = 0; k < n; k++) {
+    UiMemory *m = NULL, *spare = &mem[0];
+    for (int i = 0; i < MEMS && !m; i++) {
+      if (mem[i].on && mem[i].x0 == win[k].x0 && mem[i].y0 == win[k].y0 && mem[i].x1 == win[k].x1 && mem[i].y1 == win[k].y1) m = &mem[i];
+      else if (spare->on && (!mem[i].on || mem[i].unseen > spare->unseen)) spare = &mem[i];
+    }
+    if (!m) {
+      m = spare;
+      memset(m, 0, sizeof *m);
+      m->on = true;
+      m->x0 = (uint8_t)win[k].x0, m->y0 = (uint8_t)win[k].y0, m->x1 = (uint8_t)win[k].x1, m->y1 = (uint8_t)win[k].y1;
+    }
+    m->unseen = 0;
+    for (int y = win[k].y0; y <= win[k].y1; y++) {
+      bool changed = false;
+      for (int x = win[k].x0; x <= win[k].x1; x++) {
+        int c = y * CW + x;
+        if (top[c] != k + 1) continue;
+        if (m->have[y][x] && m->tile[y][x] != tile[c] && x != win[k].x0 + 1) changed = true;
+        m->have[y][x] = true, m->tile[y][x] = tile[c], m->attr[y][x] = attr[c];
+      }
+      for (int x = win[k].x0; x <= win[k].x1; x++) {
+        int c = y * CW + x;
+        if (top[c] == k + 1) continue;
+        if (changed) m->have[y][x] = false;
+        // (the windows go bottom to top: the last one to have the cell lies right under the covering one)
+        if (top[c] > k + 1) have[c] = m->have[y][x] ? (y == win[k].y0 || y == win[k].y1 ? 2 : 1) : 0, btile[c] = m->tile[y][x], battr[c] = m->attr[y][x];
+      }
+    }
+  }
+}
+
+// The windows not whole on the screen: one another window covers part of, one the game is opening or
+// closing (the message window grows from its middle row, its edges last, and loses its edges first)
+// or is drawing again row by row, one with something set into its top edge (a page number). Each run
+// of rows with the same side is a window as far as it shows, on under what covers it; it goes behind
+// the whole ones. An edge alone (a row of the top or the bottom) is nothing yet.
+static void ui_pieces(Hd2dScene *v, const uint8_t *tile, const bool *ui, bool *inwin) {
+  enum { CW = 20, CH = 18, MAXP = 12 };
+  typeof(v->ui_panel[0]) piece[MAXP];
+  int n = 0;
+#define LEFT(t) ((t) == 0xfa || (t) == 0xfe || (t) == 0xec || (t) == 0xfc)
+#define RIGHT(t) ((t) == 0xfb || (t) == 0xff || (t) == 0xed || (t) == 0xfd)
+#define OPEN(y, x) (ui[(y) * CW + (x)] && !inwin[(y) * CW + (x)])
+  for (int side = 0; side < 2; side++)          // from the left sides, then the right ones left over
+    for (int cy = 0; cy < CH; cy++)
+      for (int cx = 0; cx < CW; cx++) {
+        uint8_t t = tile[cy * CW + cx];
+        if (!OPEN(cy, cx) || !(side ? RIGHT(t) : LEFT(t))) continue;
+        int step = side ? -1 : 1, far = -1, reach = cx, y1 = cy;
+        bool hidden = false;
+        for (int y = cy; y < CH; y++) {
+          uint8_t e = tile[y * CW + cx];
+          if (!OPEN(y, cx) || !(side ? RIGHT(e) : LEFT(e))) break;
+          if (y > cy && e == (side ? 0xfb : 0xfa)) break;
+          // the row's other side: its tile, or where another window (or the screen's end) hides it
+          int x = cx + step, r = -1;
+          for (; x >= 0 && x < CW; x += step) {
+            uint8_t o = tile[y * CW + x];
+            if (!OPEN(y, x)) break;
+            if (side ? LEFT(o) : RIGHT(o)) { r = x; break; }
+            if (side ? RIGHT(o) : LEFT(o)) break;
+          }
+          if (r >= 0 && far >= 0 && r != far) break;           // another window's rows
+          if (r >= 0) far = r;
+          else hidden = true, reach = side ? (x < reach ? x : reach) : (x > reach ? x : reach);
+          y1 = y;
+          if (e == (side ? 0xfd : 0xfc)) break;
+        }
+        int end = far >= 0 ? far : reach;
+        end = end < 0 ? 0 : end >= CW ? CW - 1 : end;
+        int x0 = side ? end : cx, x1 = side ? cx : end;
+        uint8_t first = tile[cy * CW + cx], last = tile[y1 * CW + cx];
+        bool top = first == (side ? 0xfb : 0xfa), bottom = last == (side ? 0xfd : 0xfc);
+        for (int y = cy; y <= y1; y++)
+          for (int x = x0; x <= x1; x++) inwin[y * CW + x] = true;
+        if ((cy == y1 && (top || bottom)) || x1 - x0 < 2 || n == MAXP) continue;
+        bool open_r = !side && far < 0 && hidden, open_l = side && far < 0 && hidden;
+        piece[n++] = (typeof(v->ui_panel[0])){(int16_t)(x0 * 8 + (open_l ? 0 : 2)), (int16_t)(cy * 8 + (top ? 2 : -3)),
+                                              (int16_t)(x1 * 8 + (open_r ? 7 : 5)), (int16_t)(y1 * 8 + (bottom ? 5 : 10)), 0};
+        for (int y = cy + 1; y < y1 && n < MAXP; y++)
+          if (tile[y * CW + cx] == (side ? 0xed : 0xec))
+            piece[n++] = (typeof(v->ui_panel[0])){(int16_t)(x0 * 8 + 5), (int16_t)(y * 8 + 3), (int16_t)(x1 * 8 + 2), (int16_t)(y * 8 + 3), 1};
+      }
+#undef LEFT
+#undef RIGHT
+#undef OPEN
+  // what is left of an edge (its corner covered) lies on the window it belongs to
+  for (int i = 0; i < CW * CH; i++)
+    if (ui[i] && !inwin[i] && ui_border(tile[i])) inwin[i] = true;
+  if (n > 48 - v->ui_panels) n = 48 - v->ui_panels;
+  memmove(&v->ui_panel[n], &v->ui_panel[0], (size_t)v->ui_panels * sizeof v->ui_panel[0]);
+  memcpy(&v->ui_panel[0], piece, (size_t)n * sizeof piece[0]);
+  v->ui_panels += n;
+}
+
+// the tiles the field's figures were drawn with last frame, while a service's windows are up
+static uint8_t field_tile[32];
+static bool field_tiles_on;
+static bool ui_full;            // a page in the field's place (ui_page)
+
 static void style_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) {
   enum { CW = 20, CH = 18 };
   uint8_t tile[CH][CW], attr[CH][CW];
   bool ui[CH][CW], inwin[CH][CW], text[CH][CW], art[CH][CW];
-  int blank_pal = -1;
+  // the blank's palette, over the field's rows and the status bar's (a message's is the map's, the
+  // bar's its own: with one for both, the bar's letters lost their window while a message opened)
+  int blank_pal[2] = {-1, -1};
   for (int cy = 0; cy < CH; cy++)
     for (int cx = 0; cx < CW; cx++) {
       bool w;
       shown_tile(gb, lcdc, cx, cy, &tile[cy][cx], &attr[cy][cx], &w);
       ui[cy][cx] = v->ui_mask[(cy * 8 + 4) * 160 + cx * 8 + 4] != 0;
       inwin[cy][cx] = false;
-      if (ui[cy][cx] && tile[cy][cx] == UI_BLANK && blank_pal < 0) blank_pal = attr[cy][cx] & 7;
+      if (ui[cy][cx] && tile[cy][cx] == UI_BLANK && blank_pal[cy >= 16] < 0) blank_pal[cy >= 16] = attr[cy][cx] & 7;
     }
+  for (int k = 0; k < 2; k++)
+    if (blank_pal[k] < 0) blank_pal[k] = blank_pal[!k];
   v->ui_panels = 0;
   // the windows
-  for (int cy = 0; cy < CH; cy++)
-    for (int cx = 0; cx < CW; cx++) {
-      if (!ui[cy][cx] || tile[cy][cx] != 0xfa) continue;
-      int x1 = cx + 1, y1 = cy + 1;
-      while (x1 < CW && tile[cy][x1] == 0xef) x1++;
-      while (y1 < CH && (tile[y1][cx] == 0xfe || tile[y1][cx] == 0xec)) y1++;
-      if (x1 >= CW || tile[cy][x1] != 0xfb) continue;
-      // its bottom, or the top of a window the game drew over it (the item list over the gold box):
-      // it goes on under that one, whose panel is drawn after it
-      bool under = y1 < CH && (tile[y1][cx] == 0xfa || tile[y1][cx] == 0xef || tile[y1][cx] == 0xfb);
-      if (!under && (y1 >= CH || tile[y1][cx] != 0xfc)) continue;
-      for (int y = cy; y <= y1 - under; y++)
-        for (int x = cx; x <= x1; x++) inwin[y][x] = true;
-      if (v->ui_panels < 48)
-        v->ui_panel[v->ui_panels++] = (typeof(v->ui_panel[0])){(int16_t)(cx * 8 + 2), (int16_t)(cy * 8 + 2), (int16_t)(x1 * 8 + 5),
-                                                               (int16_t)(under ? y1 * 8 + 2 : y1 * 8 + 5), 0};
-      for (int y = cy + 1; y < y1; y++)
-        if (tile[y][cx] == 0xec && v->ui_panels < 48)
-          v->ui_panel[v->ui_panels++] = (typeof(v->ui_panel[0])){(int16_t)(cx * 8 + 5), (int16_t)(y * 8 + 3), (int16_t)(x1 * 8 + 2), (int16_t)(y * 8 + 3), 1};
-    }
+  ui_windows(v, &tile[0][0], &ui[0][0], &inwin[0][0]);
+  uint8_t below[CH][CW], btile[CH][CW], battr[CH][CW];
+  ui_remember(v, &tile[0][0], &attr[0][0], &below[0][0], &btile[0][0], &battr[0][0]);
+  ui_pieces(v, &tile[0][0], &ui[0][0], &inwin[0][0]);
+  ui_check(gb, &tile[0][0], &ui[0][0], &inwin[0][0], &attr[0][0]);
   // loose text and pictures outside them
   for (int cy = 0; cy < CH; cy++)
     for (int cx = 0; cx < CW; cx++) {
       uint8_t t = tile[cy][cx];
       bool some = ui[cy][cx] && !inwin[cy][cx] && t != UI_BLANK && !ui_border(t);
-      text[cy][cx] = some && (attr[cy][cx] & 7) == blank_pal;
+      text[cy][cx] = some && (attr[cy][cx] & 7) == blank_pal[cy >= 16];
       art[cy][cx] = some && !text[cy][cx];
     }
   // runs of text: cells a blank apart join, rows touching join; each run a panel
@@ -3477,6 +3705,7 @@ static void style_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) {
     }
   // the paper: the blank tile's colour (the cream every menu is drawn on)
   int paper = -1;
+  bool drawn = false;
   for (int cy = 0; cy < CH && paper < 0; cy++)
     for (int cx = 0; cx < CW && paper < 0; cx++)
       if (ui[cy][cx] && tile[cy][cx] == UI_BLANK) {
@@ -3485,6 +3714,38 @@ static void style_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) {
         const uint8_t *d = gb_vram_bank(gb, (a >> 3) & 1) + addr;
         int ci = ((d[1] >> 7) & 1) << 1 | ((d[0] >> 7) & 1);
         paper = (gb->bg_pal[((a & 7) * 4 + ci) * 2] | gb->bg_pal[((a & 7) * 4 + ci) * 2 + 1] << 8) & 0x7fff;
+        // a page with pictures of its own there (the library's book): all of it shows, no paper
+        for (int y = 0; y < 8 && !drawn; y++)
+          drawn = d[y * 2] != (ci & 1 ? 0xff : 0) || d[y * 2 + 1] != (ci & 2 ? 0xff : 0);
+        if (drawn) paper = 0x8000;
+      }
+  if (ui_full && paper < 0) paper = 0x8000;       // (and one without a blank on it)
+  // what the game sets into a window's top or bottom edge (a page number): letters between two of
+  // the edge's tiles
+  bool edge[CH][CW];
+  for (int cy = 0; cy < CH; cy++)
+    for (int cx = 0; cx < CW; cx++) {
+      edge[cy][cx] = false;
+      if (!ui[cy][cx] || !inwin[cy][cx] || ui_border(tile[cy][cx])) continue;
+      int l = cx, r = cx;
+      while (l > 0 && !ui_border(tile[cy][l])) l--;
+      while (r < CW - 1 && !ui_border(tile[cy][r])) r++;
+      uint8_t a = tile[cy][l], b = tile[cy][r];
+      edge[cy][cx] = ((a == 0xef || a == 0xfa) && (b == 0xef || b == 0xfb)) || ((a == 0xee || a == 0xfc) && (b == 0xee || b == 0xfd));
+    }
+  // where a sprite over a window is the field's own (a slime's edge past the farm's menu): drawn on
+  // the field, never on the window
+  static uint8_t field_px[160 * 144];
+  memset(field_px, 0, sizeof field_px);
+  if (field_tiles_on)
+    for (int pass = 1; pass <= 2; pass++)
+      for (int k = 0; k < 40; k++) {
+        const uint8_t *e = &gb->mem[0xfe00 + k * 4];
+        bool own = (field_tile[e[2] >> 3] >> (e[2] & 7)) & 1;
+        if (own != (pass == 1)) continue;
+        for (int y = e[0] - 16; y < e[0] - 8 + ((lcdc & 4) ? 8 : 0); y++)
+          for (int x = e[1] - 8; x < e[1]; x++)
+            if (y >= 0 && y < 144 && x >= 0 && x < 160) field_px[y * 160 + x] = own;
       }
   // the pixels: what the background there would be, against what the screen shows (a sprite)
   for (int y = 0; y < 144; y++)
@@ -3500,12 +3761,17 @@ static void style_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) {
       const uint8_t *d = gb_vram_bank(gb, (a >> 3) & 1) + addr + ty * 2;
       int ci = (((d[1] >> tx) & 1) << 1) | ((d[0] >> tx) & 1);
       uint16_t bg = (uint16_t)(gb->bg_pal[((a & 7) * 4 + ci) * 2] | gb->bg_pal[((a & 7) * 4 + ci) * 2 + 1] << 8);
-      if ((gb->frame[i] & 0x7fff) != (bg & 0x7fff)) {
+      if ((gb->frame[i] & 0x7fff) != (bg & 0x7fff) && !field_px[i]) {
         colour(gb->frame[i], o);              // a sprite over it
         o[3] = 255;
         continue;
       }
       if (ui_border(t) && inwin[cy][cx]) continue;          // the panel's own edge instead
+      if (!hd2d_ui_light && edge[cy][cx] && paper >= 0) {   // a number set into an edge: on paper
+        colour(bg, o);
+        o[3] = 255;
+        continue;
+      }
       if ((bg & 0x7fff) == paper || (paper < 0 && ci == 0)) continue;   // the paper: clear
       if (hd2d_ui_light && (inwin[cy][cx] || text[cy][cx])) {
         // letters light on the dark panel: the darker the ink, the lighter
@@ -3514,11 +3780,52 @@ static void style_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) {
         int lum = (r * 3 + g * 6 + b) * 255 / (31 * 10), l = 255 - lum * 2 / 3;
         o[0] = o[1] = (uint8_t)(l - 8), o[2] = (uint8_t)l, o[3] = 255;
       } else {
-        colour(gb->frame[i], o);
+        colour(bg, o);
         o[3] = 255;
       }
     }
+  // the letters under a covering window
+  memset(v->ui_below, 0, sizeof v->ui_below);
+  for (int i = 0; i < 160 * 144; i++) {
+    int x = i % 160, y = i / 160, cx = x / 8, cy = y / 8;
+    if (!below[cy][cx] || ui_border(btile[cy][cx])) continue;
+    uint8_t t = btile[cy][cx], a = battr[cy][cx];
+    int ty = (a & 0x40) ? 7 - y % 8 : y % 8, tx = (a & 0x20) ? x % 8 : 7 - x % 8;
+    uint16_t addr = (lcdc & 0x10) ? (uint16_t)(t * 16) : (uint16_t)(0x1000 + (int8_t)t * 16);
+    const uint8_t *d = gb_vram_bank(gb, (a >> 3) & 1) + addr + ty * 2;
+    int ci = (((d[1] >> tx) & 1) << 1) | ((d[0] >> tx) & 1);
+    uint16_t bg = (uint16_t)(gb->bg_pal[((a & 7) * 4 + ci) * 2] | gb->bg_pal[((a & 7) * 4 + ci) * 2 + 1] << 8);
+    // (a page number set into an edge keeps its paper, as above)
+    if (((bg & 0x7fff) == paper || (paper < 0 && ci == 0)) && (below[cy][cx] < 2 || hd2d_ui_light)) continue;
+    uint8_t *o = &v->ui_below[i * 4];
+    colour(bg, o);
+    if (hd2d_ui_light) {
+      int r, g, b;
+      raw_rgb(bg, &r, &g, &b);
+      int l = 255 - (r * 3 + g * 6 + b) * 255 / (31 * 10) * 2 / 3;
+      o[0] = o[1] = (uint8_t)(l - 8), o[2] = (uint8_t)l;
+    }
+    o[3] = 255;
+  }
   v->ui_any = true;
+}
+
+// A page in the field's place (the library's book): some of its tiles have the number the map has
+// there, so the test by number leaves holes with the field in them. When most of the screen is not
+// the map's, a cell whose colours (its attributes) aren't the map's either belongs to the page.
+static void ui_page(Hd2dScene *v, GB *gb, const uint8_t *map, uint8_t scx, uint8_t scy, uint8_t hsx, uint8_t hsy) {
+  int page = 0;
+  for (int cy = 0; cy < TH; cy++)
+    for (int cx = 0; cx < TW; cx++) page += v->ui_rgba[((cy * 8 + 4) * 160 + cx * 8 + 4) * 4 + 3];
+  if (!(ui_full = page >= TW * TH * 2 / 3)) return;
+  const uint8_t *attrs = map + (gb_vram_bank(gb, 1) - gb_vram_bank(gb, 0));
+  for (int y = 0; y < SCREEN_H; y++)
+    for (int x = 0; x < SCREEN_W; x++) {
+      int mx = (scx + x) & 255, my = (scy + y) & 255, bx = ((mx - hsx) & 255) / 8, by = ((my - hsy) & 255) / 8;
+      if (bx >= TW || by >= TH) continue;
+      uint8_t a = rd(gb, (uint16_t)(W_BG_ATTRS + by * 16 + bx / 2)), own = (bx & 1) ? a & 15 : a >> 4;
+      if (attrs[(my / 8) * 32 + mx / 8] != own) v->ui_rgba[(y * 160 + x) * 4 + 3] = 1;
+    }
 }
 
 // The window layer (the status bar), and background tiles that differ from the map's own (the
@@ -3554,6 +3861,8 @@ static bool build_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, bool scrolling, Hd2dCol
       if (ui) v->ui_rgba[(y * 160 + x) * 4 + 3] = 1;
       if (y < SCREEN_H && v->ui_rgba[(y * 160 + x) * 4 + 3]) over = true;
     }
+  ui_full = false;
+  if (over && !scrolling) ui_page(v, gb, map, scx, scy, hsx, hsy);
   for (int i = 0; i < 160 * 144; i++) v->ui_mask[i] = v->ui_rgba[i * 4 + 3];
   if (getenv("DWM_UI_DUMP")) {
     for (int cy = 0; cy < 18; cy++) {
@@ -3571,6 +3880,15 @@ static bool build_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, bool scrolling, Hd2dCol
   for (int i = 0; i < 160 * 144; i++)
     if (v->ui_mask[i]) {
       if (hd2d_ui_style) style_ui(v, gb, lcdc, colour);
+      else {
+        // Menus: Game: what the game draws there, as it draws it
+        for (int k = 0; k < 160 * 144; k++) {
+          uint8_t *o = &v->ui_rgba[k * 4];
+          o[3] = 0;
+          if (v->ui_mask[k]) colour(gb->frame[k], o), o[3] = 255;
+        }
+        v->ui_any = true;
+      }
       break;
     }
   return over;
@@ -4198,7 +4516,8 @@ static int hold(Hd2dScene *v, GB *gb, bool transition) {
 // game's own drawing runs again on the machine, which is then put back as it was: the player and
 // the party (DrawFieldPlayerAndParty) with the scroll moved to centre on the player, then the map
 // objects and the floor's treasures (bank $06 entry 1, DrawFloorTreasures) at the real scroll.
-enum { W_SHADOW_OAM = 0xc000, H_NEXT_SPRITE_SLOT = 0xffcb, W_SCRIPT_FLAGS = 0xd8d7, W_FADE_MODE = 0xc850,
+enum { W_SHADOW_OAM = 0xc000, H_NEXT_SPRITE_SLOT = 0xffcb, H_SPRITE_CLIP = 0xffd3, W_HIDE_SPRITES = 0xc8ec,
+       W_SERVICE_TYPE = 0xc8ef, SERVICE_NO_SPRITES = 0x0f, W_SCRIPT_FLAGS = 0xd8d7, W_FADE_MODE = 0xc850,
        SCENE_MAP = 0x08, DRAW_PARTY = 0x565e, DRAW_TREASURES = 0x5f8b };
 
 typedef struct {
@@ -4221,6 +4540,7 @@ static int draw_pass(GB *gb, int scroll_x, int scroll_y, bool party, uint8_t *oa
   wr(gb, H_SCROLL_Y, (uint8_t)scroll_y), wr(gb, H_SCROLL_Y + 1, (uint8_t)(scroll_y >> 8));
   memset(&gb->mem[W_SHADOW_OAM], 0, 160);
   gb->mem[H_NEXT_SPRITE_SLOT] = 0;
+  gb->mem[H_SPRITE_CLIP] = 0;                     // whole: the game's windows aren't where the display has them
   bool ok;
   bus_write(gb, 0x2000, 1);                       // bank $01 in, as the field frame has it
   if (party) ok = gb_call(gb, DRAW_PARTY, 400000);
@@ -4379,6 +4699,18 @@ int hd2d_scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   return r;
 }
 
+// DWM_UI_CHECK: why the picture is the game's own (the line that said so)
+static int none_at(GB *gb, int line) {
+  static int on = -1, was;
+  static uint64_t frame;
+  if (on < 0) on = getenv("DWM_UI_CHECK") != NULL;
+  if (on && (line != was || gb->frame_count > frame + 1))
+    fprintf(stderr, "none frame %ld line %d map %02x floor %d flags %02x mode %02x\n", (long)gb->frame_count, line, rd(gb, W_CUR_MAP),
+            rd(gb, W_CUR_MAP_IS_FLOOR), rd(gb, W_FIELD_FLAGS), rd(gb, W_GAME_MODE));
+  was = line, frame = gb->frame_count;
+  return HD2D_NONE;
+}
+
 static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   uint8_t lcdc = gb->mem[0xff40], flags = rd(gb, W_FIELD_FLAGS), mode = rd(gb, W_GAME_MODE);
   // A battle hands back to the field a few frames before the field is drawn again (the LCD goes off
@@ -4390,7 +4722,7 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
     settling = false;
     return hold(v, gb, false);
   }
-  if (v->flat && mode != FIELD_MODE && mode != BATTLE_MODE) return HD2D_NONE;   // HD Enhanced: menus as the game draws them
+  if (v->flat && mode != FIELD_MODE && mode != BATTLE_MODE) return none_at(gb, __LINE__);   // HD Enhanced: menus as the game draws them
   if (mode == BATTLE_MODE) {
     in_battle = true;
     v->figures_field = false;
@@ -4428,7 +4760,7 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   // the battle's request is cleared a little before the battle starts: still crumbling
   if (crumble_from && game_time(gb) - crumble_from < CRUMBLE_WAIT) return hold(v, gb, true);
   // the area map, naming: flat
-  if (flags & ~(FLAG_MESSAGE | FLAG_MENU | FLAG_SCROLL | FLAG_SERVICE | FLAG_WARP)) return HD2D_NONE;
+  if (flags & ~(FLAG_MESSAGE | FLAG_MENU | FLAG_SCROLL | FLAG_SERVICE | FLAG_WARP)) return none_at(gb, __LINE__);
   crumble_from = rise_from = 0;
   v->crumble = 0;
   // the game's background map is bent and blanked by the effect: no tile tests on it meanwhile
@@ -4436,7 +4768,7 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   warp_effect(v, gb, flags, colour);
   uint64_t key = map_key(gb);
   if (!cache.valid || cache.key != key) {
-    if (!load_map(gb)) return HD2D_NONE;
+    if (!load_map(gb)) return none_at(gb, __LINE__);
     cache.valid = true;
     cache.key = key;
   }
@@ -4464,10 +4796,15 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
     else built_version = ~0u, coloured_key = 0;
   }
   // a menu or a message loads its font over tile pictures the map uses: kinds read from them would
-  // be wrong until the map changes (a resume with the menu open), so the flat picture until it closes
-  if (!v->flat && built_version != cache.version && (flags & (FLAG_MENU | FLAG_MESSAGE))) return HD2D_NONE;
+  // be wrong until the map changes (a resume with the menu open, or the story moving on in the middle
+  // of a message: Pulio's first monster), so they are read from the tile pictures as
+  // load_map had the game load them again, which have no font over them
+  bool lettered = (flags & (FLAG_MENU | FLAG_MESSAGE | FLAG_SERVICE)) != 0;
+  if (!v->flat && built_version != cache.version && lettered && !cache.vram_ok) return none_at(gb, __LINE__);
   if (!v->flat && built_version != cache.version) {
+    if (lettered) tile_vram[0] = cache.vram[0], tile_vram[1] = cache.vram[1];
     build_heights(v, gb, lcdc);
+    tile_vram[0] = tile_vram[1] = NULL;
     built_version = cache.version;
     coloured_key = 0;
   }
@@ -4485,13 +4822,13 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   // (the floor would be lettered); the colours of the frame before stay
   bool over = build_ui(v, gb, lcdc, scrolling, colour);
   bool font_over = (over || (flags & (FLAG_MENU | FLAG_MESSAGE)) != 0) && coloured_key != 0;
-  // HD Enhanced started with a menu up (a resume): no colours to keep yet, and the font is over the
+  // started with a menu up (a resume), or built again under one: no colours to keep yet, and the font is over the
   // map's tiles: the colours from the tile pictures load_map's run of the game left (the flat
   // picture without them)
   bool font_up = over || (flags & (FLAG_MENU | FLAG_MESSAGE));
-  if (v->flat && !coloured_key && font_up && !cache.vram_ok) return HD2D_NONE;
+  if (!coloured_key && font_up && !cache.vram_ok) return none_at(gb, __LINE__);
   if (ck != coloured_key && !font_over) {
-    if (v->flat && font_up) tile_vram[0] = cache.vram[0], tile_vram[1] = cache.vram[1];
+    if (font_up) tile_vram[0] = cache.vram[0], tile_vram[1] = cache.vram[1];
     if (v->flat) build_flat_colours(v, gb, lcdc, colour);
     else build_colours(v, gb, lcdc, colour);
     tile_vram[0] = tile_vram[1] = NULL;
@@ -4504,15 +4841,24 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   // scroll is this frame's, 8 pixels on in a screen scroll (the figures would jump)
   int cam_x = rd16(gb, H_SCROLL_X), cam_y = rd16(gb, H_SCROLL_Y);
   static Figures fig;
-  // (HD Enhanced also with a message or a menu up: from the game's OAM the party's followers past the
-  // Game Boy's screen, on the screen before a seamless scroll, would vanish while you talk)
-  uint8_t plain = v->flat ? (uint8_t)(flags & ~(FLAG_MESSAGE | FLAG_MENU)) : flags;
+  // (also with a message or a menu up: from the game's OAM the party's followers past the Game
+  // Boy's screen, on the screen before a seamless scroll, would vanish while you talk, and whoever
+  // stands where the game has its window would be cut off there: hSpriteClipMode)
+  uint8_t plain = (uint8_t)(flags & ~(v->flat ? FLAG_MESSAGE | FLAG_MENU : FLAG_MESSAGE));
+  // a service's windows (the farm, a shop): the same, and its pages that put the field's figures
+  // away (a monster's INFO) keep the ones from before
+  bool service = (flags & FLAG_SERVICE) && rd(gb, W_SERVICE_TYPE) != SERVICE_NO_SPRITES;
+  bool away = service && (rd(gb, W_HIDE_SPRITES) || rd(gb, W_FADE_MODE));
+  if (service) plain &= (uint8_t)~FLAG_SERVICE;
+  // a script waits while its message or service is up: its people stand as the game draws them
+  bool script = rd(gb, W_SCRIPT_FLAGS) && !(service || (flags & FLAG_MESSAGE));
+  field_tiles_on = false;
   // The field menu: the game stops the field and takes the player and the party out of OAM (the
   // menu's portraits and icons go there, and over the party's tile pictures): the figures of the
   // last field frame stay where they were, as still as the game holds them, under the menu.
-  if ((flags & FLAG_MENU) && v->figures_field && v->figures_key == key) {
+  if (((flags & FLAG_MENU) || away) && v->figures_field && v->figures_key == key) {
     // (kept)
-  } else if (!plain && !rd(gb, W_SCRIPT_FLAGS) && !rd(gb, W_FADE_MODE) && (rd(gb, W_CUR_MAP_IS_FLOOR) || rd(gb, W_CUR_MAP) != SCENE_MAP) &&
+  } else if (!plain && !script && !away && !rd(gb, W_FADE_MODE) && (rd(gb, W_CUR_MAP_IS_FLOOR) || rd(gb, W_CUR_MAP) != SCENE_MAP) &&
       draw_figures(gb, cam_x, cam_y, &fig)) {
     // a plain field frame: the figures as the game draws them this frame, the party in a view
     // round the player (none of it is cut off at the screen's edge)
@@ -4521,6 +4867,12 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
     if (v->flat) build_flat_sprites(v, gb, lcdc, lists, 2, colour);
     else build_sprites(v, gb, lcdc, lists, 2, colour);
     v->figures_field = !(flags & FLAG_MENU), v->figures_key = key;
+    if (service) {      // the tiles they have, for the windows of the next frame (style_ui)
+      field_tiles_on = true;
+      memset(field_tile, 0, sizeof field_tile);
+      for (int i = 0; i < fig.party_n; i++) field_tile[fig.party[i * 4 + 2] >> 3] |= (uint8_t)(1 << (fig.party[i * 4 + 2] & 7));
+      for (int i = 0; i < fig.rest_n; i++) field_tile[fig.rest[i * 4 + 2] >> 3] |= (uint8_t)(1 << (fig.rest[i * 4 + 2] & 7));
+    }
   } else {
     v->figures_field = false;
     // the camera the sprites were drawn with: the hardware's OAM is the frame before's (the game

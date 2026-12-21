@@ -178,6 +178,31 @@
   into row 13) is one window from y 56 (`menu_party_draw`, smaller when Panels leaves no room), cards
   hidden; other pages get a window round a loose portrait (INFO). Test: `--press 5:start` from
   local/flicker/thor.state; `--press 30:a` opens INFO.
+- 12-21 windows (a tester's photo: broken boxes in both HD displays; hd2d_scene.c, app.c): `ui_windows`
+  finds each window's whole rectangle, its border tiles seen or under a window already found (the shop's
+  how-many box over its list), and lists them bottom to top; `ui_pieces` takes what is left (a window
+  opening, closing or drawn row by row). The message window opens and closes from its middle row
+  (wMessageWindowState 1-9, 12-20): `message_moving` (app.c) takes the game's half-drawn rows out and
+  draws the box growing or shrinking in its place. `ui_page`: a page in the field's place (the
+  library's book) is all UI, no paper colour. Menus: Game draws the game's own pixels under `ui_mask`.
+  Windows too tall for the room over the message box are drawn smaller (menu_layer).
+  A window opened over another overwrites its tiles: `ui_remember` keeps what each window had there
+  (`Hd2dScene.ui_below`, forgotten when the row's other letters change), so a small window that cuts a
+  word (`beside` in app.c: the shop's how-many box) is drawn beside the other one and YES / NO stands
+  clear of the list, its prices shown. A state loaded with the box already open has nothing to put back.
+  Frames leave 3 Game Boy pixels round the letters on every side (`window_frame`; the game leaves 1 on
+  top); the plates, the Select hint, the bag and the floor's strip have the same. The whole bag stands
+  under the command window, smaller where it would leave the display. Larger windows still cover part
+  of others as in the game (OPTN over INFO / SKIL).
+  The fall back to the Game Boy picture at Pulio's first monster: the story moved on under a message,
+  and load_map's calls hung on wDecompressBusy (the frame ended inside an unpack). `map_call` clears
+  it and runs with IE 0; the map's tile pictures then come from LoadMapTilesetAndSize (`cache.vram`),
+  since the font is over the live ones. Figures are drawn whole (hSpriteClipMode 0) under messages and
+  services, also in scripts; a service's pages that hide them keep the last ones.
+  `DWM_UI_CHECK=1` logs each frame the scene fell back ("none ... line N"), 2 also the tile grid.
+  Test runs with `--shot`/`--shot-every` make no sound (SDL's dummy audio driver).
+  To run a map's script: warp, then poke d8d3 map, d8d4 script, d8d5/d8d6 position - 1 (`ff ff` for its
+  start: at 0 its operands run as message numbers, and one past $9ff goes off StartTextByNumber's table).
 - Lower screen (PanelPresentation `followFloor`, 12-20): a gate floor switches to MAP (from
   nativeWram: $c969, gate $c935, floor $c939, not while $c88f is set); leaving the gate puts back the
   tab from before; a tab picked on a floor stays until the next floor.

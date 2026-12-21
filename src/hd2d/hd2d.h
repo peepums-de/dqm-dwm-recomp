@@ -200,6 +200,9 @@ typedef struct {
   uint8_t ui_mask[160 * 144];
   int ui_panels;
   struct { int16_t x0, y0, x1, y1; uint8_t rule; } ui_panel[48];   // rule: a window's divider line, not a panel
+  // the letters another window covers, as they were before it opened (the game writes over their
+  // tiles): what to show there when the caller draws the covering window somewhere else
+  uint8_t ui_below[160 * 144 * 4];
   bool ui_any;
   // in a battle, for laying its windows out over the 3D picture: each window's rectangle in tiles
   // (inclusive, in ui_rgba), the effect sprites outside them apart in fx_rgba, and where the
