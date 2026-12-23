@@ -24,6 +24,7 @@ enum {
   HD2D_SPRITES_MAX = 400,                   // the field's 40 and the other screens' people (hd2d/world.h)
   HD2D_ATLAS_W = 256, HD2D_ATLAS_H = 256,
   HD2D_FOLIAGE_MAX = 1024,
+  HD2D_SIDE_PATS = 48,                      // the pieces of front a room's side walls show
   HD2D_FLAT_SPRITES_MAX = 640,              // HD Enhanced: the field's 40 and every ghost screen's
   HD2D_FLAT_ATLAS_W = 256, HD2D_FLAT_ATLAS_H = 320,
 };
@@ -39,12 +40,16 @@ typedef struct {
 
 // materials, in the alpha of the plane's colours
 enum { HD2D_UNDER_DEEP = -32768, HD2D_UNDER_NONE = 32767 };
-enum { HD2D_MAT_PLAIN = 255, HD2D_MAT_WATER = 128, HD2D_MAT_LEAVES = 192, HD2D_MAT_SKY = 64,
+enum { HD2D_MAT_PLAIN = 255, HD2D_MAT_WATER = 128, HD2D_MAT_LEAVES = 192, HD2D_MAT_SKY = 64, HD2D_MAT_OPEN = 80 /* a hole the cave behind shows through (Hd2dScene.wall_rows) */,
        HD2D_MAT_MIST = 232,     // mist on a face: 232 + how much (0..15) the game drew there
        HD2D_MAT_DECK = 250,     // plain, but not the trunk's bark (an oblique map's planks, rims, doors,
                                 // signs, ladders): below the picture the trunk goes on only in bark
-       HD2D_MAT_DECK_LIT = 251 };   // a deck's: planks drawn on a wall that the game walks on (a nub
+       HD2D_MAT_DECK_LIT = 251,     // a deck's: planks drawn on a wall that the game walks on (a nub
                                     // under a deck's front): every pixel lit as the deck
+       HD2D_MAT_GLOW = 254,     // plain, in its own colours in the shade too (materials.txt flat.glow)
+       HD2D_MAT_STEP = 252 };       // plain, a dais's low steps: they throw no shadow on each other
+#define HD2D_MAT_LEDGE 251     // plain, in a room: a wall's top right in front of a higher one's step: no shade on it (HD2D_MAT_DECK_LIT is an oblique map's)
+#define HD2D_MAT_RAMP 253      // plain, a wall's top that climbs in steps a pixel high (upright_walls): all of it lit as a top
 
 typedef struct {
   float x, z;                   // plane position of the card's bottom-left corner (map pixels)
@@ -122,7 +127,7 @@ typedef struct {
   // as the figures do, its picture in foliage_rgba (clear where the room showed round it); the
   // ground there is the ground beside it, picture and height
   int cards;
-  struct { int16_t x0, x1, z, h, rise, side; } card[192];   // rise: the floor it stands on; side: the x its ground copies
+  struct { int16_t x0, x1, z, h, rise, side; bool no_shadow; int8_t back, cut_y, cut_n; } card[192];   // rise: the floor it stands on; side: the x its ground copies; no_shadow: on a floor too dark to show one; back: rows it stands behind its foot; cut_y, cut_n: rows of its picture left out (from cut_y down)
   // props (materials.h hd2d_props: furniture modelled in Big Baba Asset Studio over its picture):
   // each where its picture is on the map, x, z its top-left, w, h its size (map pixels), id its
   // mesh (hd2d_prop_mesh); its picture in foliage_rgba (alpha 0 where the background is cut away),
@@ -130,6 +135,7 @@ typedef struct {
   int props;
   struct { int16_t x, z, w, h, id; } prop[256];
   uint32_t props_version;
+  bool bare;                    // the map's ground is a hollow in a prop's picture (08's roots): nothing under or round it, no sides
   // dirt mounds (an orange-brown blob in a walkable block) rise as domes you walk through: each a
   // 16 x 16 block (its top-left), mound_h its pixels' heights (16ths of a pixel); their pictures
   // are in foliage_rgba too (a figure standing in one has its feet in it). mounds_version changes
@@ -152,6 +158,7 @@ typedef struct {
   // a battle starting: the world crumbles away (0 whole, 1 all fallen), round (crumble_x,
   // crumble_z); and the battle's ground coming back the same way
   float crumble, crumble_x, crumble_z;
+  float battle_y;   // how high the battle's ground is (on top of 4e's pillar), 0 on every other map
   // the app draws the party itself: leave out the game's status bar under the field
   bool hide_status;
   // the figures (sprite / flat_sprite and their atlas) are a field frame's: the field menu keeps them
@@ -172,6 +179,24 @@ typedef struct {
   // standing out of the face: pixel columns x0..x1, picture rows r0..r1, the face's plane p (a
   // pixel at row r is at height p - r), its colour 0xRRGGBB; the face behind is drawn as bark
   int low;      // an oblique map: the lowest point anything in the picture hangs to (the mesh's floor)
+  int sunk;     // the lowest floor in front of a stage (raise_daises; 0: none): the ground there is not a pit
+  int leaf_x, leaf_z;   // an island in the sky (role fringe, map 02): a 16 x 16 piece of the picture that is all
+                        // leaves, for its sides; leaf_x -1 on every other map
+  bool lobed;    // it has deep lobes of leaves (02, not 04): the walls between them show leaves at their size on
+                 // the screen (round 20)
+  int shaft;     // a shaft going up out of a room (materials.txt shaft=N, 18's well): the row (z) its wall stands on,
+                 // the picture's rows over it upright; who climbs it is at height shaft + 1 - z; 0 none
+  int upper, upper_z, upper_a, upper_b;   // a room whose upper half is a storey higher (raise_upper, 12's library): by
+                 // how much, the row its front wall's face stands on, its stairs' first row and the one after their
+                 // last; `lift` is then each cell's floor, `height` what stands on it; 0 none
+  uint8_t upper_stair[HD2D_MAX_W / 8];   // the stairs' tile columns
+  bool warm;     // the shade on the ground is warm (materials.txt shade=warm: 33's sand)
+  bool sea;      // its water goes on all round the map, out to the view's edges (materials.txt place=sea: 46's throne)
+  float sea_rgb[3];   // and that water's colour, the mean of what the game draws
+  int wall_rows; // the picture's top rows that are back wall from side to side (4e's cave): the cave is on
+                 // one plane behind it all, its picture in foliage_rgba (cave_wall), again past its edges (round 20); 0 none
+  int back_wall; // an oblique map: the plane (map row) its back wall stands on (levels role w), -1 none
+  int16_t side_low[HD2D_MAX_W * HD2D_MAX_H];   // lobed: how far down the wall at the ground's side goes in each cell, 0 as under
   uint8_t trunk[HD2D_MAX_W];   // an oblique map: 1 where the picture's bottom row is the trunk's bark
                                // (its walls over open sky go on down below the picture there)
   uint8_t step[HD2D_MAX_W * HD2D_MAX_H];    // an oblique map: 1 where a cell's height is a face's (a
@@ -180,12 +205,38 @@ typedef struct {
                                // standing or hanging there reaches (a wall over open sky stops there,
                                // not at the map's floor); HD2D_UNDER_DEEP where that is the picture's
                                // bottom row of the trunk (it goes on down); HD2D_UNDER_NONE nothing
+  // a room's walls (12-22, round 20): what the faces pointing right (0) and left (1) of a wall's tile
+  // show, 1 + a pattern's number, 0 the pixel at their edge drawn down: a piece of the same wall's
+  // front, w wide, its rows z - h .. z the right way up, over and over along the wall (in foliage_rgba
+  // where facade, else in rgba)
+  uint8_t side[2][(HD2D_MAX_W / 8) * (HD2D_MAX_H / 8)];
+  int side_pats;
+  struct { int16_t x, z, w, h; bool facade; } side_pat[HD2D_SIDE_PATS];
+  // a hedge over its own trunks (12-22, round 20): how high its underside hangs over the open ground at
+  // its edge (0 solid to the ground), and the plain floor block shown there (its top-left)
+  uint8_t hang[HD2D_MAX_W * HD2D_MAX_H];
+  // moat: how deep the ground round an oblique map's platform lies (44's lava, 4b's swamp: one sheet,
+  // step 7 where the picture doesn't draw it: the block at hang_x, hang_z again); 0: none
+  int moat;
+  uint8_t dusk[HD2D_MAX_W * HD2D_MAX_H];   // the shade between its trees on the ground, 255 deepest; in a room: how warm the shade on its cream floor is
+  bool hangs;
+  int hang_x, hang_z;
   int lboxes;
 // a ladder box that is a rung (wide and at most 3 rows), not a rail
 #define HD2D_LBOX_RUNG(b) ((b)->x1 - (b)->x0 >= 3 && (b)->r1 - (b)->r0 <= 2)
   struct { int16_t x0, x1, r0, r1, p; uint32_t rgb; } lbox[4096];
   bool has_sky;                      // the map has open sky (materials.txt "sky"): sky[] is its colour, past the map too
   float sky[3];
+  int16_t sky_x, sky_z;              // a room's sky that is a pattern (47's stripes): a 16 x 16 block of it, drawn all round; sky_x -1: none
+  int16_t sky_h;                     // over 0: a sky that changes down the picture (3e's sunset): 16 columns from sky_x, this many rows, going on to both sides at the room's level
+  float red_floor;                        // a room's red or orange floor, 0 to 1: its shade is warm (hd2d_gl.c)
+  bool sky_rows;                // an island in the sky (role fringe): the air's colour at each tile row of the
+  float sky_row[HD2D_MAX_H / 8][3];   // picture (04: deep blue at the top, cyan, then a bank of cloud)
+  // an island's clouds as the game draws them (sky_rows): how much cloud each picture pixel's air has,
+  // softened, and going on behind the island; drawn behind it all (hd2d_gl.c, bank_fs; round 20)
+  uint8_t bank[HD2D_MAX_W * HD2D_MAX_H];
+  float bank_rgb[3];            // their colour, a tone under white
+  int bank_version;             // counts up with each one made
   float time;                   // seconds, for water and leaves
   // flag mode: a 16 x 16 block lit up (its top-left in map pixels); the camera and the depth of
   // field go to it instead of the player
@@ -245,11 +296,25 @@ bool hd2d_scene_tiles_dump(const Hd2dScene *v, GB *gb, const char *path);
 // A prop's mesh (materials.h, from tools/tiles/models/*.dwm.json): triangles, three vertices each,
 // in map pixels from its picture's top-left (x across, y up, z down the picture), each with the
 // pixel of the picture it shows (u, v from the same corner; u < 0: none, its own colour rgb,
-// 0xRRGGBB) and its normal. n: how many vertices; NULL for an id there is none of.
+// 0xRRGGBB) and its normal. One with a pixel says in rgb how it is lit: HD2D_PROP_FLAME only its
+// flame's pixels (the hand mask's glowing ones), bright in any light, no shadow; HD2D_PROP_GLOW bright, none too;
+// HD2D_PROP_WALL as a room's upright wall (in shade it keeps most of its colour); HD2D_PROP_FIGURE evenly,
+// as the figures are, never in its own shadow; HD2D_PROP_RIM is a black outline: a shell round the thing,
+// drawn only where it faces away from the camera, so it shows just past the thing's edge from anywhere, and
+// throws no shadow; HD2D_PROP_WARM and the two after it a wall in a fire's light, a third, two thirds or
+// all of it; HD2D_PROP_OPEN a wall that throws no shadow into its room (08's roots); HD2D_PROP_FADE a wall that goes
+// up into the dark, all of it from 40 to 88 high, and throws no longer a shadow than the walls (49's columns);
+// HD2D_PROP_LOW a wall whose shadow is cast by its lowest 24 only (3f's house); HD2D_PROP_SHADE one as _OPEN, its
+// front in the shade (the back of 08's throne); else as furniture. n: how many vertices; NULL for an id there is none of.
+enum { HD2D_PROP_FLAME = 1, HD2D_PROP_GLOW = 2, HD2D_PROP_WALL = 3, HD2D_PROP_FIGURE = 4, HD2D_PROP_RIM = 5, HD2D_PROP_WARM = 6,
+       HD2D_PROP_NO_SHADOW = 9, HD2D_PROP_OPEN = 10, HD2D_PROP_FADE = 11, HD2D_PROP_LOW = 12, HD2D_PROP_SHADE = 13 };   // as HD2D_PROP_FIGURE, casting none (4f's candelabra: dashes on its dark stone; 12-22 round 20)
 typedef struct { float x, y, z, u, v, nx, ny, nz; uint32_t rgb; } Hd2dPropVert;
 const Hd2dPropVert *hd2d_prop_mesh(int id, int *n);
+bool hd2d_prop_stood_on(int id);   // whether a figure stands on it (its json's "tops")
 // how high the ground under a picture pixel is (Hd2dScene.oblique; 0 on other maps)
-int hd2d_lift_at(const Hd2dScene *v, float x, float z);
+float hd2d_lift_at(const Hd2dScene *v, float x, float z);
+float hd2d_floor_at(const Hd2dScene *v, float x, float z);   // a room's upper floor (Hd2dScene.upper) under a figure, and for the camera
+float hd2d_floor_view(const Hd2dScene *v, float z);
 
 // --- drawing (hd2d_gl.c) ---
 

@@ -1,0 +1,12 @@
+fix c2-5 r9-12 ground pillar-top level=0
+fix c14-17 r9-12 ground pillar-top level=0
+fix c8-11 r8-11 ground pillar-top level=0
+fix c2-3 r13-15 face pillar level=0
+fix c16-17 r13-15 face pillar level=0
+fix c8-11 r12-15 face pillar level=0
+# The two pillars in front one pixel higher: a level of their own, so the front of the pillar behind each
+# hangs from its own top (on one letter it stood behind that pillar, a white line over it).
+fix c4-7 r14-15 ground pillar-top level=1
+fix c12-15 r14-15 ground pillar-top level=1
+fix c4-5 r13 face pillar level=0
+fix c14-15 r13 face pillar level=0

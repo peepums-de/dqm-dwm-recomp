@@ -1,0 +1,9 @@
+# Map 4c (23:10): flat-topped ice pillars over black, a dome far behind.
+family ice-pillars tilesets 23:10 view oblique
+003,007,012,030-033,040-043,050-053,068,06d-07b   ground  pillar-top
+005-006,010-011,015-016                           backwall back-pillar
+025-026,035-036,045-046,055-056,05d               backwall back-pillar
+027-02a,037-03a,047-048,04a,057-058               face    pillar
+049                                               void    black
+000,009-00a,00d-00e,017-01d,020-023,02b,02d-02f   backwall dome
+03b,03e,04d-04f,054,059-05c,05e-05f               backwall dome

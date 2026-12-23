@@ -1,0 +1,12 @@
+# Map 04 (29:01): the farm, a platform on top of a tree's foliage in the open sky. Every blue place
+# in or beside it is sky seen through a gap in the leaves, never water (the user, 12-22).
+family treetop-farm tilesets 29:01 view oblique
+03e-03f,04e-04f     ground  meadow
+000-003,00e-00f,010-013,01c-01d ground post   # each a round prop (models/post_*)
+01e-01f,04c-04d ground  sign            # a card
+024-027             ground  jar             # a card
+050-053             ground  ladder
+054-057             ground  swirl
+058-05b             ground  hatch
+028-038             void    sky
+004-00d,014-01b,03b-03c fringe leaves

@@ -7,6 +7,8 @@
 #       the port took there (or WAY) as its mask, to correct by hand: '#' the thing, '.' the room, '*'
 #       the thing glowing (a flame: drawn bright whatever the light). After
 #       each mask row, the picture's row (0 darkest .. 3 lightest colour). tiles.py header embeds them;
+#       ("alone" after the tile numbers: a card of it ends where another thing's tiles begin, as 3f's
+#       fires over trees; not for a pillar whose pieces have a mask each)
 #       a card whose every tile has a mask is cut by them (hd2d_scene.c, the way "mask").
 #       Needs local/scenes/cuts/MM_*.png.cuts (the first form, run on one of the map's screens).
 #
@@ -37,7 +39,7 @@ def load_masks():
                 w, h = (int(x) for x in size.split("x"))
                 ks = [int(k, 16) for k in keys.split(",")]
                 assert len(ks) == w * h, (path, n)
-                cur = {"name": name, "w": w, "h": h, "keys": [ks[r * w:(r + 1) * w] for r in range(h)], "rows": [], "src": "%s:%d" % (path, n)}
+                cur = {"name": name, "w": w, "h": h, "keys": [ks[r * w:(r + 1) * w] for r in range(h)], "alone": "alone" in words[5:], "rows": [], "src": "%s:%d" % (path, n)}
                 out.setdefault(ts, []).append(cur)
             elif words[0] == "end":
                 assert cur and len(cur["rows"]) == cur["h"] * 8, (path, n, "rows")

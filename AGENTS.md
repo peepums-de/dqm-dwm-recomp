@@ -394,7 +394,11 @@
   height. materials.txt `oblique` (every unlisted solid tile a face), `face=`, `ladder=`, `cloud=`
   (drawn as the tile beside it, plus drifting cloud puffs in their rows: Hd2dScene.cloud, kept behind
   ledges and clear round the player), `sky=` (HD2D_MAT_SKY: the clear colour, not a plane). Farm posts
-  are cylinder props from `tools/tiles/make_posts.py`. A Fable review of every map's render (12-18,
+  are cylinder props from `tools/tiles/make_posts.py`. Map 3c's eggs are 1 px cube props from
+  `tools/tiles/make_eggs.py` (12-22; `propmesh.py`: voxels to merged quads, picture coordinates only; lit HD2D_PROP_FIGURE, the black
+  outline a shell HD2D_PROP_RIM drawn where it faces away). 00's throne is `make_throne.py`'s too (12-22;
+  `models/throne.baba.json` is the earlier studio model, no longer what ships). 1b's is `make_throne_1b.py`
+  (its outline is read from `local/tiles/map_1b.bin`); a big monster on a prop is one figure (`big` in build_sprites). A Fable review of every map's render (12-18,
   scratchpad audit) agreed: faces upright, never painted on lids; round things lathes; stairs ramps.
 - HD-2D materials (water, leaves, bush, mound, the shapes stand, low and inset (a window or door in a wall, drawn upright on its front), flat (a floor that sprites over it lie on: a warp's swirl), and `model` lines: a height per tile for a piece of furniture) come from `tools/tiles/materials.txt` per tileset and
   tile, not from colours. To fix one: `python tools/tiles/tiles.py labels TS` (tile numbers on the
@@ -411,6 +415,50 @@
   flame, alpha 0xfc), a prop's top row starts a new card in a stack: 3b's audience). Their second
   column is the picture in 4 levels for editing: game graphics, keep it out of commits.
   `python tools/tiles/cuts.py STATE OUT.png` (`DWM_CARD_CUTS`) shows every card's ways side by side.
+  12-22 rooms: `dais=` labels a low platform's stepped sides, front and stairs (`raise_daises`: 6 px high,
+  flat top, figures rise on the slope; its top needs no label). The room's outside tile is read from the
+  tile's own pixels (v->rgba is built after the heights). `card_ground` picks the plain floor under a card
+  from the pixels cut away from it. A prop with `"ground": "wall"` hangs on a room's wall, which keeps its
+  shape (`make_torches.py`: map 23's bowls and flames). Rules for rooms stay behind `v->room`, so the
+  outdoor maps don't move. After a merge that touches the scene builder or labels, render every room and
+  compare with the renders from before it, run `scene.py check 01`, and compare map 01's
+  `DWM_HD2D_SCENE_DUMP`: it must be byte for byte the same. Water, swirls and clouds always differ.
+  `DWM_RENDER_JOBS=N` limits `scene.py proof`'s renders at once.
+  12-22 round 20 (`upright_walls`): a back wall starts under the outside's black (`outside_top`); the side
+  walls end where it stands (`wall_cut`: no horns, no black blocks); a beam goes on over bookcases against
+  it; a front wall one tile deep stands 4 rows forward with floor behind it, a thicker one is a quarter
+  high where furniture is right behind it. A sky that is a pattern goes on round a room (`sky_x`: 47).
+  12-22 round 20 labels (materials.txt's head lists them): `low.counter`, `dais.down`, `inset.glow`, `flat.steps`;
+  per tileset `ground=TILE` (the floor under its cards), `front=N` (low walls from tile row N on), `place=sky` (open
+  air: no water label allowed, `scene.py check` W3).
+  12-22 outdoors: 04 (the farm) and 02 are platforms on a treetop: every blue place is sky, never water (the user).
+  Their clouds are the game's own cloud pixels, softened, drawn first (`v->bank`, `bank_fs`; `bank_[]` is their tone:
+  0.92 washed 04 out, 0.83 was grey); 01 keeps the old puffs. The forest (53, 61-64; `v->hangs`): trunks cut to the
+  drawing on open ground, crowns over them, the drawing's tan laid as dark warm shade between the trunks, the sun's
+  shadow tinted the same. The user approved both looks, shade and clouds
+  included: `local/scenes/diff/approved_1222_final/`; show them any later change. 44 / 4b: one sheet of lava or swamp
+  (`moat`, N_MOAT). Top faces with a flag in bits 11-12 of the mesh's normal code: N_SKY 3, N_MOAT 2.
+  12-22 round 20, later (materials.txt tokens; tiles.py keeps each in its own slot): `forward=N` (a front wall stands N rows
+  forward: 54 / 55), `climb` (a strip up a cliff goes on over it: 60, 65-67), `shade=warm` (33's sand), `shaft=N` (18: the
+  well's wall from row N stands upright, `raise_shaft`; who climbs its rope rises with it, `hd2d_lift_at`), `flat.sunk` (4d's
+  low ground). `Hd2dScene.red_floor` is a red room's own warm shade, read from its floor. `sky_h` (3e): a sky that changes down
+  the picture, mirrored above the picture's top. `UprightRun.twin` (12): a wall drawn twice is the upper room's rail and the
+  lower room's wall. A room card wider than it is tall casts its shadow from under it. New generated props: `make_bark.py`
+  (07), `make_beds_05.py`, `gargoyle_49`. Cut masks are git-ignored: when a worktree adds or changes one, copy it over by
+  hand (compare with `cmp`; `cp -n` keeps the old one: 1b's table was cut wrong) before `tiles.py header`.
+  `place=sea` (46: the user says its blue is water): the map's water goes on all round it (`Hd2dScene.sea`, N_SKY quads).
+  `land.sh "MESSAGE" SNAP [NEXT_TIP]` commits a checked merge, keeps its renders as the next baseline and merges the next tip.
+  Merges of HD-2D work: helpers in `local/hd2d-work` (`full_checks.sh NAME BASE`: hashes, map 01's dump, every room and
+  dungeon against `local/scenes/diff/BASE_*`, a sheet of pairs). `DWM_THOR_EXE=PATH` makes `scene.py proof` use a frozen
+  copy of the program. Pictures for the user go on their private "HD-2D proofs" page (`gallery.py` builds it).
+  12-22 rounds 21-22 (materials.txt tokens): `inset.seat` (47, 4d: a throne in a wall that figures sit on), `flat.hole` (50, 5a,
+  5f: a round hole, whole on the floor), room token `glowing` (48, 49: its flames light the floor). `make_town.py`:
+  32's little town, one prop. `HD2D_PROP_SHADE` (13): a prop's face in shade. `DWM_NO_PEOPLE=1` leaves the figures out of a test
+  render. Shadows on cream floors are a warm brown (`cream_floor` in hd2d_scene.c, how warm in `v->dusk`). Test runs (`--shot`,
+  `--shot-every`, `--press`, `--poke`, `--flag-test`) print any error and exit 1, never a box; still give them a `timeout`.
+  12-22 round 21: `raise_upper` (map 12): a wall drawn twice with stairs beside it makes the room behind it an upper
+  floor. Everything is built on one level; `v->lift` (each cell's floor) is added when drawn (`chunk_up` in the shaders,
+  `hd2d_floor_at` for figures, cards, camera and battles). A shaft's open dark counts as the room's outside (18).
 - HD-2D props (a throne) are modelled in Big Baba Asset Studio (`C:\big-baba-asset-studio`, the
   user's private repo, branch `dwm-art`; commit only when asked): `tiles.py art TS ANCHOR W H NAME`
   makes the picture (`local/models`, game graphics: never commit), the studio exports
@@ -422,6 +470,33 @@
   (`electron-builder --win nsis --x64`, then the installer with `/S /allusers`: the user approves
   the admin prompt). That is their only install (the AppData copy was removed on request): never
   install with `/currentuser`, it makes a second copy. `dwm-art` alone (1.4.x) would drop 1.5.2's work.
+  Generated props (12-22, round 19): `make_torches.py` (map 23's bowls, `"ground": "wall"`: hung on a
+  room's wall, which keeps its shape) and `make_roofs.py` (map 3f's house and church, 45 degree roofs).
+  A textured face's rgb is how it is lit (hd2d.h HD2D_PROP_FLAME / _GLOW / _WALL); a flame's or a cross's
+  outline is a hand mask of its tiles (cutmasks/2d-02.txt, 24-00.txt; "alone": its card never runs on
+  into another thing's). Keys `---` are not the prop's (ground, trees); cards and insets all inside its
+  tiles are dropped. A prop over 40 high on a map seen whole is seen through a 10 degree lens from
+  further back, all of it in the picture (`fit_props`, `TALL_FOV_DEG`; a battle there blends to its own 24).
+  `"ground": "plain"` (`make_boulders.py`: map 33's balls) lays the plainest floor near it under the prop, never
+  what is in front, and takes the floor's colour off the edge of the wall beside it.
+  `"none"` (`make_roots.py`: map 08's root wall, bent round the throne, and its floor) leaves nothing in its
+  tiles but the mesh, the map's own floor there gets no sides (`v->bare`), and the 10 degree lens stays close;
+  `"cut": true` with no mask cuts the background by its colour; `"tops": N` lets figures
+  stand on it up to height N (a seat, not its back). `make_pots.py`: map 02's stall (one prop with its mat, the
+  picture lying flat under it) and map 04's jar.
+  Battles keep every battler whole (12-22, `place_battle`, `clear_sight` in hd2d_scene.c): lines from each one to the
+  battle's camera against the props' meshes and the cards. A thing too big to leave out (`big_prop`) moves the battle
+  to the nearest place it hides least; small ones in the way are left out until `restore_field`; what a big one still
+  hides is drawn over it (`depth_z`). `DWM_ARENA_TRACE=1` prints it.
+  On 4e's pillar (`battle.ledge`, round 20) `place_on_ledge` takes both lines to its top, closer together, at that
+  height (`v->battle_y`: the cards, the camera and the party's boxes read it); nothing is levelled there either.
+  In a room (`battle.whole`, round 20) nothing is levelled: `place_battle` looks for the spot where both lines stand on
+  floor (`room_cost`), a dais is stood on, a pool under a battler becomes the floor beside it (`pave_feet`), a wall
+  leant into or a low step before the feet is drawn over (depth_z). Only a room with no such spot (37) is levelled where
+  the battle was (`clear_arena`). Islands (02, 04) move a battle off the sky and the hanging leaves (`off_island`); a
+  small thing drawn flat under a battler outdoors goes (`pave_thing`: a tile the map has four times at most). A
+  platform in a moat (44, 4b) counts as a room: one block of floor under a battler past its edge. An
+  island's crumble chunks are closed 20 deep, not to its cliffs' feet (`chunk_floor`, hd2d_gl.c).
 - Sprite sheets: `tiles.py sheetdump` writes every map dump and the monsters to `tools/tiles/sheets/`
   (game graphics, in .gitignore: never commit or upload). The studio's File > Open Sprite Sheet
   (src/sheet.js) boxes a section: the model keeps the sheet path and `rect`, and a map section's

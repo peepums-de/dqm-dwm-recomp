@@ -1,0 +1,10 @@
+# The lava / swamp is the level under 0, not the clearing over it: ground above 0 lies further forward than
+# the picture draws it and would lose the map's front rows (the path's end).
+fix c0-19 r0-15 ground swamp level=-16
+fix c8-11 r2-15 ground stone level=0
+fix c6-13 r4-11 ground stone level=0
+fix c4-15 r6-9 ground stone level=0
+fix c4-5 r10-11 face cliff level=0
+fix c14-15 r10-11 face cliff level=0
+fix c6-7 r12-13 face cliff level=0
+fix c12-13 r12-13 face cliff level=0

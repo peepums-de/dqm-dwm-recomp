@@ -1,0 +1,10 @@
+# Maps 44 (24:18): a stone clearing 16 px over a lava field, a bridge to it.
+family lava-clearing tilesets 24:18 view oblique
+020-047             ground  stone
+048-04d             ground  bridge-deck
+006-009,016-017,019 ground  under-rock      # the rock itself: card= in materials.txt
+00c-00f,01a-01d     ground  lava
+000-001,010-011,018 ground  under-flame     # the flame itself: card= in materials.txt
+004-005,014-015     face    cliff
+002-003,012-013     face    bridge-front
+00a-00b             face    bridge-back-rail

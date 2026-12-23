@@ -1,0 +1,6 @@
+# Map 4b (23:0d): the same clearing over a swamp, no bridge.
+family swamp-clearing tilesets 23:0d view oblique
+014-027             ground  stone
+005,009-00e         ground  swamp
+004,006-008         ground  under-spike     # the spike itself: card= in materials.txt
+000-003             face    cliff

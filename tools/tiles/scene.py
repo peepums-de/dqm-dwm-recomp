@@ -8,7 +8,9 @@
 #   python tools/tiles/scene.py check MM        the port's own build (DWM_HD2D_SCENE_DUMP) against the scene:
 #                                               S1 walkable flat, S2 ground never a face, S5/R3 one object
 #                                               one piece, R2 nothing far above the map's top level, S9
-#                                               every tile labelled. Exit 1 on a failure
+#                                               every tile labelled, W3 (tilesets with place=sky in
+#                                               materials.txt) no water anywhere and nothing solid where
+#                                               the picture is open sky. Exit 1 on a failure
 #   python tools/tiles/scene.py proof MM [--user]  local/proofs/MM_X_Y.png per screen (agent sheet: original,
 #                                               overlay, game camera, side, top, the checks; --user: original,
 #                                               game camera, side view, notes)
@@ -28,12 +30,13 @@ CATALOG = os.path.join(HERE, "catalog")
 SCENES = os.path.join(HERE, "scenes")
 OUT = os.path.join(ROOT, "local", "scenes")
 PROOFS = os.path.join(ROOT, "local", "proofs")
-EXE = os.path.join(ROOT, "build-win", "dwm-thor.exe")
+EXE = os.environ.get("DWM_THOR_EXE") or os.path.join(ROOT, "build-win", "dwm-thor.exe")   # (a frozen copy: proofs while the build moves on)
 ROM = os.path.join(ROOT, "local", "dwm.gbc")
 K_VOID, K_FLOOR, K_WALL, K_WATER, K_LEAVES, K_BANK, K_BUSH, K_SKY = range(8)
 WALK = (K_FLOOR, K_BANK, K_BUSH, K_WATER)
 # a tile's role as the port reads it (Hd2dLevels.roles)
-ROLE_CHARS = {"ground": "g", "face": "f", "top": "t", "void": "v", "liquid": "q", "edge": "e", "canopy": "c", "backdrop": "b",
+ROLE_CHARS = {"ground": "g", "face": "f", "top": "t", "void": "v", "liquid": "q", "edge": "e", "canopy": "c", "backdrop": "b", "backwall": "w",
+              "fringe": "r", "box": "x",
               "bush": "c", "stairs": "g", "object": "f"}
 
 
@@ -149,7 +152,7 @@ def host(c):
     if not c or not c["role"]: return None
     if c["role"] == "decal": return c["params"].get("on", "face")
     if c["role"] in ("edge", "object"): return "face"
-    if c["role"] in ("stairs", "bush"): return "ground"
+    if c["role"] in ("stairs", "bush", "box"): return "ground"
     return c["role"]
 
 
@@ -205,6 +208,7 @@ def build(m, quiet=False):
                 elif group[o] != group[c] + dh: cycles.append((c, o, group[c] + dh - group[o]))
         low = min(group.values())
         for c, h in group.items(): height[c] = h - low
+    if not drop: height = {c: 0 for c in range(n)}   # nothing over anything: one level (02's island)
     levels = sorted(set(height.values()), reverse=True)
     # a fix may place something at a height no platform has (level=-400: the far treetops): a level of its own
     for f in load_fixes(m):
@@ -480,12 +484,74 @@ def scene_dump(m):
     return W, H, cls, lift, plane, height
 
 
+def dump_file(m, env, ext):
+    st = states(m)
+    if not st: sys.exit("no states in local/scenes/states for map %02x" % m)
+    path = os.path.join(OUT, "%02x.%s" % (m, ext))
+    if os.path.exists(path): os.remove(path)
+    render(st[0], os.path.join(OUT, "dump_%02x.png" % m), size="320x180", env_extra={env: path}, frame=3).wait(timeout=180)
+    return open(path, "rb").read()
+
+
+def sky_fails(m):
+    """W3 (the user, 12-22: 04's blue was a gap in the leaves, "thats not a pond"): in a place in the air
+    (materials.txt place=sky) nothing is water, and what the game draws as open sky is open: its sky
+    tiles, and in the leaves round an island (role fringe) the pixels joined to them by their colour
+    number. None where the map's tileset is no such place."""
+    d = dump_of(m)
+    mats = tiles.load_table().get(d.tileset, {})
+    if mats.get(-5) != "sky": return None
+    fails, tw, th = [], d.w // 8, d.h // 8
+    for k in sorted(k for k, v in mats.items() if k >= 0 and v == "water"): fails.append(("W3", 0, 0, "tile %03x is labelled water in a place in the sky" % k))
+    b = dump_file(m, "DWM_HD2D_HEIGHT_DUMP", "hgt")
+    W, H = struct.unpack("<2H", b[:4])
+    kinds = b[4 + 3 * W * H:4 + 3 * W * H + tw * th]
+    for i, k in enumerate(kinds):
+        if k == K_WATER: fails.append(("W3", i % tw, i // tw, "built as water"))
+
+    def label(c, r):
+        a = d.at(c, r)
+        return mats.get(((a[1] >> 3) & 1) << 8 | a[0]) if a else None
+    if d.tileset not in load_catalogs():
+        for i, k in enumerate(kinds):
+            if label(i % tw, i // tw) == "sky" and k != K_SKY: fails.append(("W3", i % tw, i // tw, "sky tile built solid (kind %d)" % k))
+        return fails
+    s = build(m, quiet=True)
+    cls = scene_dump(m)[2]
+    mat = open(os.path.join(OUT, "%02x.scn" % m), "rb").read()[-W * H:]   # (the dump's last part: each pixel's material)
+    wet = collections.Counter((i % W // 8, i // W // 8) for i in range(W * H) if mat[i] == 128)
+    fails += [("W3", c, r, "%d pixels of water" % n) for (c, r), n in sorted(wet.items())]
+    num, air, st = bytearray(W * H), bytearray(W * H), []
+    for r in range(th):
+        for c in range(tw):
+            a = d.at(c, r)
+            if not a: continue
+            p = d.tile_pixels(a[0], (a[1] >> 3) & 1)
+            sky = label(c, r) == "sky"
+            for q in range(64):
+                i = (r * 8 + q // 8) * W + c * 8 + q % 8
+                num[i] = p[q]
+                if sky: air[i] = 1; st.append(i)
+    while st:
+        i = st.pop(); x = i % W
+        for n in ([i - 1] if x else []) + ([i + 1] if x < W - 1 else []) + ([i - W] if i >= W else []) + ([i + W] if i < W * (H - 1) else []):
+            if not air[n] and num[n] == num[i] and s["roles"][n // W // 8][n % W // 8] == "r": air[n] = 1; st.append(n)
+    bad = collections.Counter((i % W // 8, i // W // 8) for i in range(W * H) if air[i] and cls[i] != 3)
+    return fails + [("W3", c, r, "%d of its open sky pixels are solid" % n) for (c, r), n in sorted(bad.items(), key=lambda q: (q[0][1], q[0][0]))]
+
+
 def check(m, quiet=False):
+    w3 = sky_fails(m)
+    if w3 is not None and dump_of(m).tileset not in load_catalogs():   # (not built from roles: W3 is all there is to check)
+        if not quiet:
+            print("map %02x: W3 %s (not built from roles: no other check)" % (m, "%d FAIL" % len(w3) if w3 else "ok"))
+            for f in w3[:40]: print("  %s c%d r%d: %s" % f)
+        return w3, {"W3": len(w3)}, {}
     s = build(m, quiet=True)
     W, H, cls, lift, plane, height = scene_dump(m)
     tw, th = s["w"], s["h"]
     assert W == tw * 8 and H == th * 8, "the dump and the scene differ in size"
-    fails = []   # (code, c, r, message)
+    fails = list(w3 or [])   # (code, c, r, message)
     G, FACE, TOP, VOID, LIQ = 0, 1, 2, 3, 4
     # S9 every tile labelled
     for r in range(th):
@@ -543,7 +609,7 @@ def check(m, quiet=False):
             while rr < th and s["roles"][rr][c] in "ct": rr += 1
             if rr < th and s["roles"][rr][c] in "pn": continue
             if m_ > top + 160: fails.append(("R2", c, r, "%d px, %d above the top level" % (m_, m_ - top)))
-    summary = {code: sum(1 for f in fails if f[0] == code) for code in ("S1", "S2", "S9", "R2", "R3")}
+    summary = {code: sum(1 for f in fails if f[0] == code) for code in ("S1", "S2", "S9", "R2", "R3") + (("W3",) if w3 is not None else ())}
     walk = {k: "%d%%" % (100 * kept[k] // area[k]) for k in sorted(area)}
     if not quiet:
         print("map %02x: %s; walkable kept flat per level: %s" % (m, ", ".join("%s %s" % (k, "ok" if v == 0 else "%d FAIL" % v) for k, v in summary.items()), walk))
@@ -577,7 +643,7 @@ def proof(m, user=False, notes=()):
             outs[k] = out
             jobs.append(render(st, out, view=view, data=os.path.join(OUT, "data", "%s_%s" % (name, k))))
         made.append((name, sx, sy, outs))
-        while len(jobs) >= 6: jobs.pop(0).wait(timeout=300)
+        while len(jobs) >= int(os.environ.get("DWM_RENDER_JOBS", "6")): jobs.pop(0).wait(timeout=300)
     for j in jobs: j.wait(timeout=300)
     for name, sx, sy, outs in made:
         box = (sx * TW * 8 * S, sy * TH * 8 * S, (sx + 1) * TW * 8 * S, (sy + 1) * TH * 8 * S)

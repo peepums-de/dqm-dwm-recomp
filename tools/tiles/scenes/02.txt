@@ -1,0 +1,5 @@
+# Map 02 (the meadow beside the great tree): fixes to catalog/sky-island.txt.
+# Meadow tiles the game drew inside the leaves: leaves here (the ones under them hung from them).
+fix c2 r22-23 fringe leaves
+fix c43 r24 fringe leaves
+fix c45 r24 fringe leaves

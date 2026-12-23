@@ -83,7 +83,7 @@ static long shot_every;           // --shot-every N:PREFIX: PREFIX_<frame>.png e
 static const char *shot_every_prefix;
 static bool turbo_arg;            // --turbo: turbo A held from the start (tests)      // --flag-test N: flag mode at display frame N, a report at N + 10, the list open after
 static const char *shot_path;
-static bool shot_done;
+static bool shot_done, shot_failed;
 #ifdef __ANDROID__
 #include <jni.h>
 void android_poll_login(void);   // the panel's login, handed to rc_client on this thread
@@ -1082,7 +1082,7 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
       for (int k = 0; k < 3; k++) {
         float u, vv;
         // under the monster: just in front of its feet, on the ground
-        if (!v->ally_on[k] || !project(v->ally_x[k], 0, v->ally_z[k] + 2, &u, &vv)) continue;
+        if (!v->ally_on[k] || !project(v->ally_x[k], v->battle_y + (v->flat ? 0 : hd2d_floor_at(v, v->ally_x[k], v->ally_z[k])), v->ally_z[k] + 2, &u, &vv)) continue;
         float bx = u * w - 7 * 8 * b / 2, by = vv * h + 2 * b;
         int c = 1 + 6 * k;
         ui_piece(ren, 0, 0, 1, 1, bx, by, b);                       // corners and edges
@@ -2985,7 +2985,8 @@ static bool read_to_png(SDL_Renderer *ren, const char *path) {
 
 // --shot: the picture as shown
 static void save_shot(SDL_Renderer *ren) {
-  read_to_png(ren, shot_path);
+  shot_failed = !read_to_png(ren, shot_path);
+  if (shot_failed) fprintf(stderr, "dwm-thor: could not write %s\n", shot_path);
   shot_done = true;
 }
 
@@ -4089,7 +4090,40 @@ static void find_data_dir(const char *given) {
   SDL_CreateDirectory(data_dir);
 }
 
+// a test run (12-22): a command line with one of the test switches. Its errors go to stderr with exit code 1,
+// never to a box; and with --shot or --shot-every no window is ever seen. The switches are looked for
+// before anything else is read, so an error in an earlier argument is one too
+static bool test_run, test_shots;
+
+static void find_test_switches(int argc, char **argv) {
+  static const char *const names[] = {"--shot", "--shot-every", "--press", "--poke", "--flag-test"};
+  for (int i = 1; i < argc; i++)
+    for (int k = 0; k < 5; k++)
+      if (!strcmp(argv[i], names[k])) test_run = true, test_shots |= k < 2;
+}
+
+static SDL_AssertState SDLCALL assert_to_stderr(const SDL_AssertData *d, void *user) {
+  (void)user;
+  fprintf(stderr, "dwm-thor: SDL assertion: %s (%s:%d)\n", d->condition, d->filename, d->linenum);
+  fflush(stderr);
+  _Exit(1);
+}
+
+#ifdef _WIN32
+__declspec(dllimport) unsigned __stdcall SetErrorMode(unsigned mode);
+#endif
+
+// the other boxes a test run could bring up: SDL's assertions, Windows' own for a crash
+static void no_boxes(void) {
+  SDL_SetAssertionHandler(assert_to_stderr, NULL);
+#ifdef _WIN32
+  SetErrorMode(0x0001 | 0x0002 | 0x8000);   // SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX
+  _set_error_mode(_OUT_TO_STDERR);
+#endif
+}
+
 static void fatal(SDL_Window *win, const char *msg) {
+  if (test_run) { fprintf(stderr, "dwm-thor: %s\n", msg); fflush(stderr); return; }
   SDL_Log("%s", msg);
   SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dragon Warrior Monsters", msg, win);
 }
@@ -4099,6 +4133,9 @@ int main(int argc, char **argv) {
   int hooks_arg = -1, hd2d_arg = -1, win_w = FB_W * 5, win_h = FB_H * 5;
   bool no_resume = false, start_arg = false;
   const char *state_arg = NULL;
+  char rom_path[1100], err[1200] = "";   // (err: the first thing wrong with the arguments, in a test run)
+  find_test_switches(argc, argv);
+  if (test_run) no_boxes();
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
     if (!strcmp(a, "--data") && v) { data_arg = v; i++; }
@@ -4126,7 +4163,8 @@ int main(int argc, char **argv) {
             if (!strcmp(t, names[k])) b |= (uint8_t)(1 << k);
         test_press[test_presses].frame = atol(buf), test_press[test_presses].buttons = b;
         test_press[test_presses++].hold = p2 ? atol(p2) : 6;
-      }
+        if (!b && !err[0]) snprintf(err, sizeof err, "--press %s: no such button", v);
+      } else if (!err[0]) snprintf(err, sizeof err, "--press %s: not FRAME:BUTTONS[:HOLD]", v);
       i++;
     }
     else if (!strcmp(a, "--poke") && v && test_pokes < 256) {
@@ -4135,6 +4173,7 @@ int main(int argc, char **argv) {
       unsigned ad, va;
       if (sscanf(v, "%ld:%x=%x", &fr, &ad, &va) == 3)
         test_poke[test_pokes].frame = fr, test_poke[test_pokes].addr = (uint16_t)ad, test_poke[test_pokes++].val = (uint8_t)va;
+      else if (!err[0]) snprintf(err, sizeof err, "--poke %s: not FRAME:ADDR=VAL", v);
       i++;
     }
     else if (!strcmp(a, "--flag-test") && v) { flag_test = atol(v); i++; }
@@ -4142,12 +4181,37 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--turbo")) turbo_arg = true;
     else if (!strcmp(a, "--shot") && v) { shot_frame = atol(v); shot_path = strchr(v, ':') ? strchr(v, ':') + 1 : v; i++; }
     else if (!strcmp(a, "--ra-login") && i + 2 < argc) { ra_user = argv[i + 1]; ra_pass = argv[i + 2]; i += 2; }
+    else if (test_run && a[0] == '-') {
+      if (!err[0])
+        snprintf(err, sizeof err, !strcmp(a, "--press") && v ? "%s: more than 64 of them" : !strcmp(a, "--poke") && v ? "%s: more than 256 of them"
+                                  : "%s: no such switch, or nothing after it", a);
+      if (v && (!strcmp(a, "--press") || !strcmp(a, "--poke"))) i++;
+    }
     else if (a[0] != '-') rom_arg = a;
+  }
+  if (test_run) {
+    // everything that can be wrong is looked at here, before SDL opens anything
+    if (!err[0] && shot_path && (shot_frame < 0 || shot_path[-1] != ':' || !shot_path[0])) snprintf(err, sizeof err, "--shot: not FRAME:PATH");
+    if (!err[0] && shot_every_prefix && (shot_every < 1 || shot_every_prefix[-1] != ':' || !shot_every_prefix[0]))
+      snprintf(err, sizeof err, "--shot-every: not N:PREFIX");
+    if (!err[0] && (win_w < 1 || win_h < 1)) snprintf(err, sizeof err, "--size: not WxH");
+    const char *const files[2] = {state_arg, import_sav};
+    for (int k = 0; k < 2; k++) {
+      FILE *f = files[k] && !err[0] ? fopen(files[k], "rb") : NULL;
+      if (f) fclose(f);
+      else if (files[k] && !err[0]) snprintf(err, sizeof err, "No %s at %s", k ? "save" : "state", files[k]);
+    }
+    if (!err[0]) {
+      if (rom_arg) snprintf(rom_path, sizeof rom_path, "%s", rom_arg);
+      else find_data_dir(data_arg), path_in_data(rom_path, sizeof rom_path, "dwm.gbc");
+      load_rom(rom_path, err, sizeof err);
+    }
+    if (err[0]) { fatal(NULL, err); return 1; }
   }
 
   SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
   // a test run (--shot, --shot-every) makes no sound: it plays the game far too fast, unseen
-  if (shot_path || shot_every) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+  if (test_shots) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
     SDL_Log("SDL_Init: %s", SDL_GetError());
     return 1;
@@ -4172,7 +4236,6 @@ int main(int argc, char **argv) {
 #endif
   // test pictures (--shot, --shot-every) in a hidden window: nothing comes up over the desktop or
   // takes the keyboard while they run
-  bool test_shots = shot_path || shot_every;
   SDL_Window *win = SDL_CreateWindow("Dragon Warrior Monsters", win_w, win_h,
                                      SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY
                                      | (test_shots ? SDL_WINDOW_HIDDEN : 0)
@@ -4195,10 +4258,9 @@ int main(int argc, char **argv) {
   SDL_SetRenderVSync(ren, 1);
   SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
 
-  char rom_path[1100], err[256];
   if (rom_arg) snprintf(rom_path, sizeof rom_path, "%s", rom_arg);
   else path_in_data(rom_path, sizeof rom_path, "dwm.gbc");
-  if (!load_rom(rom_path, err, sizeof err)) {
+  if (!test_run && !load_rom(rom_path, err, sizeof err)) {   // (a test run has it already)
     fatal(win, err);
     SDL_Quit();
     return 1;
@@ -4228,8 +4290,15 @@ int main(int argc, char **argv) {
   if (state_arg) {
     size_t n;
     uint8_t *s = read_file(state_arg, &n);
-    if (!s || !apply_state(s, n, true)) note("Could not load", state_arg);
+    bool ok = s && apply_state(s, n, true);
     SDL_free(s);
+    if (!ok && test_run) {
+      snprintf(err, sizeof err, "Not a state this app loads: %s", state_arg);
+      fatal(win, err);
+      SDL_Quit();
+      return 1;
+    }
+    if (!ok) note("Could not load", state_arg);
   } else if (!start_wanted && settings.resume && !no_resume && load_state("resume.state")) note("Resumed where you left off", NULL);
   hooks_start();
   if (start_wanted) start_open();
@@ -4514,7 +4583,7 @@ int main(int argc, char **argv) {
   SDL_DestroyRenderer(ren);
   SDL_DestroyWindow(win);
   SDL_Quit();
-  return 0;
+  return shot_failed;
 }
 
 // --- the Android panel's side (PanelPresentation.java, RetroAchievementsActivity.java) -------------

@@ -13,3 +13,23 @@
 2026-12-18  The trunk's edge (bark with no platform over or under it) is one tall upright pillar, as the
             Game Boy shows it: no steps, no lean ("tree, not a mountain")                    roles p/n, apply_tree; R2 exempt; proof
 2026-12-18  Mist, signs and plaques: mist never washes over a sign, plaque, banner or plank         proof
+2026-12-22  The farm (04) is a platform on top of a tree's foliage: the blue among the leaves is SKY seen
+            through a gap ("thats not a pond"), a hole with no water, no raised square; the leaves are the treetop
+            at and below the platform's edge and never hide the opening. Know the place before calling blue water
+                                                                                          no `water=` on sky maps; brief; proof
+2026-12-22  Forest rows (53, 61-64): the base of the trees is clipped to the drawing, narrow trunks on open ground,
+            leaves overhanging ("right now it reads like a large block that has a tree drawing on it")   proof
+2026-12-22  Forest rows (53, 61-64): "forest looks good": the shapes stay. The brownish tan dither between the trunks
+            is shade between the trees ("to convey the density"): dark, warm, deepest between and behind the trunks and in
+            the seams of the crowns, fading out into the clearing, which stays bright; crown fronts no darker    v->hangs; brief; proof
+2026-12-22  "everything looks good" of the forest close-up (62) and the farm (04): the tree shapes and the farm's layout are
+            approved. Only the forest's shade and a softer cloud below the farm are still to come; any other change
+            to these looks is shown to the user first                      compare with local/scenes/diff/approved_1222
+2026-12-22  "everything looks good." of the forest's darker shade, its warm shadow edge and the farm's soft clouds: both
+            looks are approved as they are; any change to them is shown to the user first      local/scenes/diff/approved_1222_final
+2026-12-22  "Keep the lower eggs" (a card): 3c's eggs as they are after round 20, no orange on the sand or the pool's
+            edge; any change is shown to the user first                       local/scenes/diff/approved_1222_rooms
+2026-12-22  "Water" (a card: is the blue round 46's red throne room sky or water?): the building stands in water all the
+            way round, out to the view's edges, no black beyond it            materials.txt place=sea; proof
+2026-12-23  "Now" (a card: which water everywhere in the game: Now, Middle, Bright?): the water stays dark and realistic as
+            it is; its colour against the Game Boy's brighter blue is not a defect             proof; the brighter trial was dropped
