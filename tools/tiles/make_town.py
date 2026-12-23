@@ -15,7 +15,7 @@ TALL = 1.4                   # an upright row's height: seen from 56 degrees abo
 # the pieces, front ones first: columns (first, last + 1), rows, the foot's row, how far behind it it starts,
 # how deep (0: a sheet; cubes' black tops filled in the cross and the spires), and how far the roof leans back (rows above this one, half a pixel a row)
 PIECES = [((0, 6), (0, 4), 16, 0, 0, 0), ((0, 6), (4, 16), 16, 0, 1, 0), ((6, 19), (9, 16), 16, 0, 2, 0), ((19, 32), (12, 16), 16, 1, 0, 0),
-          ((5, 17), (0, 11), 16, 2, 0, 0), ((15, 32), (0, 11), 11, 0, 3, 6)]
+          ((5, 17), (0, 11), 16, 2, 0, 0), ((15, 32), (0, 11), 14, 0, 3, 6)]
 d = Dump(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../local/tiles/map_32.bin"))
 
 
@@ -46,7 +46,8 @@ def main():
             z1 = foot - behind - (max(0, roof - y) + 1) // 2
             for z in range(z1 - max(1, deep), z1): vox[x, foot - 1 - y, z] = (x, y)
         propmesh.voxels(out, vox, lit=propmesh.FIGURE)
-        tris += [[v[0], round(YARD + v[1] * TALL, 3), v[2] if deep else round(foot - behind - (foot - behind - v[2]) * 0.2, 3)] + v[3:] for v in out]
+        tall = 1 if roof else TALL   # (the hall lower and forward: it hid half the warp's swirl behind it; 12-23, round 23)
+        tris += [[v[0], round(YARD + v[1] * tall, 3), v[2] if deep else round(foot - behind - (foot - behind - v[2]) * 0.2, 3)] + v[3:] for v in out]
     # (the paper under it, level with the yard)
     propmesh.quad(tris, [(0, YARD, 0), (0, YARD, H), (W, YARD, H), (W, YARD, 0)], [(0.5, 0.5)] * 4, (0, 1, 0))
     left = {(x, y) for x in range(W) for y in range(H)} - bare - used

@@ -33,3 +33,12 @@
             way round, out to the view's edges, no black beyond it            materials.txt place=sea; proof
 2026-12-23  "Now" (a card: which water everywhere in the game: Now, Middle, Bright?): the water stays dark and realistic as
             it is; its colour against the Game Boy's brighter blue is not a defect             proof; the brighter trial was dropped
+2026-12-23  "1. on steps. 2. moves to the top 4. hidden 5. one wide ledge. 6. steep spikes 7. all around" (the proofs
+            page's questions; 3 was answered "3B" earlier: legs hidden by the wall, faint through it):
+            1A the arena's crowd stands on steps               make_arena.py TIERED; proof
+            2A the message window moves to the top when it would cover the player       app.c message_on_top; proof
+            4A the party's cards are hidden while a scene plays                         app.c; proof
+            5A a battle on 4c's / 4e's ice pillars stands on one wide ledge             battle.ledge; proof
+            6B dungeon floors 0b, 0c, 0f: steep spike mountains, as picture 6B; broad ones were turned down. A reviewer's
+               wish for calmer mountains is not a defect        local/proofs/page23/Qpeaks_A_0b.png; build_heap
+            7A lava and swamp go on all round the platforms (44, 4b)                    materials.txt place=round; proof

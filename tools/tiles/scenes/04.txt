@@ -1,0 +1,4 @@
+# The farm's two openings (screen 2,0's third version): holes in flat meadow, so the leaves round them lie at
+# its level. Hung from its edge they tore into strips over the sky.
+fix c50-51 r8-11 shore leaves ver=2_0_v2
+fix c54-55 r8-11 shore leaves ver=2_0_v2

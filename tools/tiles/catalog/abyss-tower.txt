@@ -1,6 +1,7 @@
 # Map 4e (25:11): a tiled platform on hanging rock, a long ladder to a ledge.
 family abyss-tower tilesets 25:11 view oblique
 05d-05f,070-073     ground  platform
+077-07a             ground  swirl
 055-05c,062-06f     ground  ledge
 000-008             ground  rim             # flat round the platform (no parapet hides the player)
 060-061             decal   ladder on=face shape=ladder

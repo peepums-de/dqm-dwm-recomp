@@ -62,11 +62,19 @@ def gargoyle():
     foot; the torch a little further back, its flame in no shade. (LOW: its whole height's shadow lay over
     half the room)"""
     tris, BACK, WALL_Z = [], 57, 40
-    for r0, r1, z, lit in ((0, 32, 64, LOW), (32, 48, 62, GLOW), (48, 64, 64, LOW)):
+    # (its stone goes on up into the dark as the columns beside it do, the plain rows over the head again: it ended in
+    # a bare purple block; from 40 up it fades, its shadow the lowest 24; 12-23, round 23)
+    for y in range(64, 96):
+        row = 7 - (y - 64) % 8
+        propmesh.quad(tris, [(0, y, 64), (16, y, 64), (16, y + 1, 64), (0, y + 1, 64)], [(0, row + 1), (16, row + 1), (16, row), (0, row)], (0, 0, 1), FADE)
+        for x, u, n in ((0, 0.5, -1), (16, 15.5, 1)):
+            propmesh.quad(tris, [(x, y, BACK), (x, y, 64), (x, y + 1, 64), (x, y + 1, BACK)], [(u, row + 0.5)] * 4, (n, 0, 0), FADE)
+    for r0, r1, z, lit in ((0, 24, 64, FADE), (24, 32, 64, LOW), (32, 48, 62, GLOW), (48, 64, 64, LOW)):
         propmesh.quad(tris, [(0, 64 - r1, z), (16, 64 - r1, z), (16, 64 - r0, z), (0, 64 - r0, z)], [(0, r1), (16, r1), (16, r0), (0, r0)], (0, 0, 1), lit)
         for r in range(r0, r1):
             for x, u, n in ((0, 0.5, -1), (16, 15.5, 1)):
-                propmesh.quad(tris, [(x, 63 - r, BACK), (x, 63 - r, z), (x, 64 - r, z), (x, 64 - r, BACK)], [(u, r + 0.5)] * 4, (n, 0, 0), LOW)
+                propmesh.quad(tris, [(x, 63 - r, BACK), (x, 63 - r, z), (x, 64 - r, z), (x, 64 - r, BACK)], [(u, r + 0.5)] * 4, (n, 0, 0), FADE if r < 24 else LOW)
+        if r0 in (0, 24): continue
         # (a block's top: its first row)
         propmesh.quad(tris, [(0, 64 - r0, BACK), (0, 64 - r0, z), (16, 64 - r0, z), (16, 64 - r0, BACK)], [(0, r0 + 0.5), (0, r0 + 0.5), (16, r0 + 0.5), (16, r0 + 0.5)], (0, 1, 0), LOW)
     # the dark wall it stands out of, to the column beside it (the sun shone through between them)

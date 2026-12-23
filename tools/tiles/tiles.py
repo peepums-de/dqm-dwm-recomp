@@ -6,6 +6,7 @@
 # dais.down: a stage's steps down to the floor in front of it. inset.glow: a lit sign, in its own colours.
 # inset.seat: a throne's seat the game walks on, one upright picture with its wings (47, 4d; round 21, 12-22).
 # flat.hole: a warp's hole by the front wall, which stays low there so all of it shows (50, 5a; round 21).
+# sky.face: the outer face of a room's wall that hangs over the open sky, drawn below its top (47; round 23, 12-23).
 # flat.sunk: the lowest ground, sunk 6 px below the terraces that rise out of it (4d; round 20, 12-22).
 # flat.steps: a flight of steps drawn on the floor, stood up.
 # dais: the stepped sides, front and stairs of a low platform (its top, between them, needs no label):
@@ -33,6 +34,10 @@
 #
 # (shaft=N on a tileset's line: a shaft goes up out of the room, what is drawn over tile row N is its
 # wall, upright, and who climbs the rope there rises with it: 18's well.)
+# (head=N: the field's camera looks N pixels further up the map, room for a figure taller than the wall behind it: 48.)
+# (shade=none: rock faces and what stands behind keep the drawing's own colours, no shade on them: 4c's blue on black.)
+# (haze=TILES: a glow far behind, drawn in dither, is one soft glow: the dome behind 4c's statue.)
+# (side=leaves: the leaves down a ledge's right side lie along its edge, 02's; round 23, 12-23.)
 # (shade=warm on a tileset's line: the shade on its ground is warm, not the sky's grey: 33's sand.)
 # (front=N on a tileset's line: from tile row N on down its walls are low, 8 pixels: the walls between
 # the player and the picture's bottom edge hid what lies right behind them, 33's skeleton; round 20)
@@ -43,9 +48,19 @@
 # (forward=N on a room's line: its inner walls stand only N rows further forward, not their height, 16: the
 # floor's last tile row comes again there, and in 54 and 55 that was half a row of conveyors; round 20)
 # (glowing on a room's line: the floor the game draws round its flames, lit by them, stays there: 48's yellow, 49's orange.)
+# (gate=face, drum or peak on a gate floor's line: its walls are drawn in blocks whose tile numbers say which part
+# each one is: the picture's upright front on a wall as high as it, a round column or two peaks a block;
+# hd2d_scene.c gate_walls, round 23)
 # (climb on a room's line: a wall that comes out of the back wall's middle climbs to its top: 60's strip of
 # grass; brick ones, 41's, keep their step; round 20)
 # (place=sea: its water goes on all round the map, out to the edges of the view: 46, the user)
+# (place=round: the lava or swamp round a platform goes on all round the map: 44, 4b; round 23, 12-23.)
+# (air=L,R,TILES on a room's line, with place=sky: open sky between columns. L and R: the left and right half of a
+# bare column's shaft; TILES: all the tiles that show it, with clouds or without. What lies past the shaft's edges in
+# them is the air: its clouds are drawn behind the whole place, as an island's are, 45's palace; 12-23, round 23)
+# (empty=N,.. on a tileset's line: screens of the map, 4 a row, that nobody comes to and the game fills with one
+# picture: the dark outside is there. 2f's upper two were brick from edge to edge, and its back walls went on up them; 12-23, round 23)
+# (short on a room's line: its back walls are only two tiles tall and stand upright all the same, 09's; 12-23, round 23)
 # (place=sky on a tileset's line: a place in the open air, no water anywhere: scene.py check W3)
 # materials.txt: one line per tileset (bank:entry of the compressed tiles the map's record names),
 # then MATERIAL=TILES groups; a tile is BTT in hex, B the video memory bank, TT the tile number,
@@ -63,8 +78,9 @@ MATERIALS = ["water", "leaves", "bush", "mound", "stand", "low", "inset", "flat"
 # (each tile's own ground), outline (what the darkest colour's outline encloses)
 CUTS = {"colour": 1, "pattern": 2, "ref": 3, "edge": 4, "whole": 5, "under": 6, "outline": 7}
 CODE = {"water": 1, "leaves": 2, "bush": 3, "mound": 4, "stand": 5, "low": 6, "inset": 7, "flat": 8, "sky": 9, "post": 10, "face": 11, "ladder": 12, "cloud": 13, "card": 14, "dais": 15}
-VARIANTS = {"low.counter": "low", "dais.down": "dais", "inset.glow": "inset", "flat.steps": "flat", "flat.sunk": "flat", "flat.glow": "flat", "flat.hole": "flat", "inset.seat": "inset"}   # (bits 13-15: 1, or as here)
+VARIANTS = {"low.counter": "low", "dais.down": "dais", "inset.glow": "inset", "flat.steps": "flat", "flat.sunk": "flat", "flat.glow": "flat", "flat.hole": "flat", "inset.seat": "inset", "sky.face": "sky"}   # (bits 13-15: 1, or as here)
 VARIANT_NO = {"flat.sunk": 2, "flat.glow": 3, "flat.hole": 4, "inset.seat": 2}
+GATE = {"face": 1, "drum": 2, "peak": 3}
 OUTLINE = {"water": (0, 255, 255), "leaves": (255, 255, 0), "bush": (120, 255, 0), "mound": (255, 0, 255), "stand": (255, 128, 0), "low": (0, 128, 255), "inset": (255, 0, 96), "flat": (160, 96, 255), "sky": (120, 180, 255), "post": (255, 160, 64), "face": (200, 120, 60), "ladder": (230, 200, 80), "cloud": (255, 255, 255), "card": (0, 255, 128), "dais": (255, 200, 0)}
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -126,6 +142,7 @@ def fmt_line(ts, groups, maps=None):
 LEVELS = os.path.join(HERE, "levels")
 
 
+LEVEL_VERSIONS = {}   # map: {'keys': role by tile number, 'screens': {(x, y): sig}, 'versions': [(name, x, y, sig, grid, roles)]}
 LEVEL_VIEWS = {}   # map: its levels file's view (tree: one trunk with platforms on it), set by load_levels
 
 
@@ -135,13 +152,25 @@ def load_levels():
     out = []
     for path in sorted(glob.glob(os.path.join(LEVELS, "*.txt"))):
         m, heights, grid, roles, part = None, {}, [], [], None
+        more = {"keys": "", "screens": {}, "versions": []}
         for line in open(path):
             line = line.rstrip("\n")
-            if part is not None and line.strip() and not line.startswith(("grid", "roles")):
+            if part is not None and line.strip() and not line.startswith(("grid", "roles", "version ", "screen ", "keys ")):
                 part.append(line.strip())
                 continue
-            if line.startswith("grid"): part = grid; continue
-            if line.startswith("roles"): part = roles; continue
+            # (the other versions of its screens, after the map's own grids: scene.py write_levels)
+            if line.startswith("version "):
+                _, name, h = line.split()
+                more["versions"].append((name, *(int(k) for k in name.split("_")[:2]), h, [], []))
+                continue
+            if line.startswith("screen "):
+                _, name, h = line.split()
+                more["screens"][tuple(int(k) for k in name.split("_"))] = h
+                part = None
+                continue
+            if line.startswith("keys "): more["keys"] += line.split()[1]; part = None; continue
+            if line.startswith("grid"): part = more["versions"][-1][4] if more["versions"] else grid; continue
+            if line.startswith("roles"): part = more["versions"][-1][5] if more["versions"] else roles; continue
             line = line.split("#")[0].split()
             if not line: continue
             if line[0] == "map": m = int(line[1], 16)
@@ -149,8 +178,10 @@ def load_levels():
             elif line[0] == "view": LEVEL_VIEWS[m] = line[1]
         assert m is not None and grid and all(len(r) == len(grid[0]) for r in grid), path
         assert not roles or (len(roles) == len(grid) and all(len(r) == len(grid[0]) for r in roles)), path
-        for r in grid:
+        for r in grid + [r for v in more["versions"] for r in v[4]]:
             for ch in r: assert ch in ".?" or ch in heights, (path, ch)
+        for v in more["versions"]: assert all(len(g) == 16 and all(len(r) == 20 for r in g) for g in v[4:]), (path, v[0])
+        LEVEL_VERSIONS[m] = more
         # a map whose family has no catalog yet (every tile '?', no levels) stays on the rules: embedded,
         # it would send the map down the levels path flat (12-18: every room drawn flat)
         if not heights and all(set(r) <= set("?.") for r in grid): continue
@@ -181,13 +212,24 @@ def load_table(path=os.path.join(HERE, "materials.txt")):
             if g == "oblique": mats[-1] = "oblique"; continue
             if g == "room": mats[-2] = "room"; continue
             if g == "climb": mats[-7] = True; continue
+            if g == "short": mats[-14] = True; continue
             if g == "glowing": mats[-11] = True; continue
+            if g.startswith("gate="): mats[-15] = GATE[g[5:]]; continue
             if g.startswith("place="): mats[-5] = g[6:]; continue   # (scene.py check W3)
             if g.startswith("front="): mats[-4] = int(g[6:]); continue
             if g.startswith("shaft="): mats[-9] = int(g[6:]); continue
+            if g.startswith("empty="): mats[-13] = sum(1 << int(n) for n in g[6:].split(",")); continue
+            if g.startswith("air="): mats[-12] = [k for r in g[4:].split(",") for a, _, b in [r.partition("-")] for k in range(int(a, 16), int(b or a, 16) + 1)]; continue
             if g == "shade=warm": mats[-8] = "warm"; continue
+            if g == "shade=none": mats[-22] = "none"; continue
+            if g.startswith("head="): mats[-21] = int(g[5:]); continue
+            if g == "side=leaves": mats[-20] = "side"; continue
             if g.startswith("forward="): mats[-6] = int(g[8:]); continue
             if g.startswith("ground="): mats[-3] = int(g[7:], 16); continue
+            if g.startswith("haze="):
+                ends = [r.partition("-") for r in g[5:].split(",")]
+                mats[-23] = [k for a, _, b in ends for k in range(int(a, 16), int(b or a, 16) + 1)]
+                continue
             if g.startswith("wall="):
                 ends = [r.partition("-") for r in g[5:].split(",")]
                 mats[-10] = [k for a, _, b in ends for k in range(int(a, 16), int(b or a, 16) + 1)]
@@ -267,22 +309,47 @@ def header():
     front = [(ts, table[ts][-4]) for ts in sorted(table) if -4 in table[ts]]
     out += ["// Tilesets whose walls are low from a tile row on down (front=N), so what lies behind them shows.",
             "static const uint8_t hd2d_front_tilesets[][3] = {"] + ["  {0x%s, 0x%s, %d}," % (*ts.split(":"), n) for ts, n in front] + (["  {0, 0, 0},"] if not front else []) + ["};", ""]
+    head = [(ts, table[ts][-21]) for ts in sorted(table) if -21 in table[ts]]
+    out += ["// Tilesets seen a little further up the map (head=N, pixels).",
+            "static const uint8_t hd2d_head_tilesets[][3] = {"] + ["  {0x%s, 0x%s, %d}," % (*ts.split(":"), n) for ts, n in head] + (["  {0, 0, 0},"] if not head else []) + ["};", ""]
+    plain = [ts for ts in sorted(table) if -22 in table[ts]]
+    out += ["// Tilesets whose faces keep the drawing's own colours (shade=none).",
+            "static const uint8_t hd2d_plain_tilesets[][2] = {"] + ["  {0x%s, 0x%s}," % tuple(ts.split(":")) for ts in plain] + (["  {0, 0},"] if not plain else []) + ["};", ""]
+    side = [ts for ts in sorted(table) if -20 in table[ts]]
+    out += ["// Tilesets whose leaves down a ledge's right side lie along it (side=leaves).",
+            "static const uint8_t hd2d_side_tilesets[][2] = {"] + ["  {0x%s, 0x%s}," % tuple(ts.split(":")) for ts in side] + (["  {0, 0},"] if not side else []) + ["};", ""]
     warm = [ts for ts in sorted(table) if -8 in table[ts]]
     out += ["// Tilesets whose shade on the ground is warm (shade=warm).",
             "static const uint8_t hd2d_warm_tilesets[][2] = {"] + ["  {0x%s, 0x%s}," % tuple(ts.split(":")) for ts in warm] + (["  {0, 0},"] if not warm else []) + ["};", ""]
     sea = [ts for ts in sorted(table) if table[ts].get(-5) == "sea"]
     out += ["// Tilesets whose water goes on all round the map (place=sea).",
             "static const uint8_t hd2d_sea_tilesets[][2] = {"] + ["  {0x%s, 0x%s}," % tuple(ts.split(":")) for ts in sea] + (["  {0, 0},"] if not sea else []) + ["};", ""]
+    round_ = [ts for ts in sorted(table) if table[ts].get(-5) == "round"]
+    out += ["// Tilesets whose sheet of low ground (Hd2dScene.moat) goes on all round the map (place=round).",
+            "static const uint8_t hd2d_round_tilesets[][2] = {"] + ["  {0x%s, 0x%s}," % tuple(ts.split(":")) for ts in round_] + (["  {0, 0},"] if not round_ else []) + ["};", ""]
     shaft = [(ts, table[ts][-9]) for ts in sorted(table) if -9 in table[ts]]
     out += ["// Tilesets with a shaft going up out of the room (shaft=N): the map's rows over tile row N are its wall.",
             "static const uint8_t hd2d_shaft_tilesets[][3] = {"] + ["  {0x%s, 0x%s, %d}," % (*ts.split(":"), n) for ts, n in shaft] + (["  {0, 0, 0},"] if not shaft else []) + ["};", ""]
+    empty = [(ts, table[ts][-13]) for ts in sorted(table) if -13 in table[ts]]
+    out += ["// Tilesets whose map has screens nobody comes to (empty=N,..): a bit each.",
+            "static const struct { uint8_t bank, entry; uint16_t screens; } hd2d_empty_screens[] = {"] + ["  {0x%s, 0x%s, 0x%04x}," % (*ts.split(":"), n) for ts, n in empty] + (["  {0, 0, 0},"] if not empty else []) + ["};", ""]
+    air = [(ts, k) for ts in sorted(table) for k in table[ts].get(-12, [])]
+    out += ["// Rooms open to the sky between their columns (air=L,R,TILES): the bare shaft's left and right half first, then every",
+            "// tile that shows it (hd2d_scene.c air_at).",
+            "static const struct { uint8_t bank, entry; uint16_t tile; } hd2d_air_tiles[] = {"] + ["  {0x%s, 0x%s, 0x%03x}," % (*ts.split(":"), k) for ts, k in air] + (["  {0, 0, 0},"] if not air else []) + ["};", ""]
     fwd = [(ts, table[ts][-6]) for ts in sorted(table) if -6 in table[ts]]
     out += ["// Room tilesets whose inner walls stand this many rows further forward (forward=N), not their height",
             "// (hd2d_scene.c upright_walls).",
             "static const uint8_t hd2d_forward_tilesets[][3] = {"] + ["  {0x%s, 0x%s, %d}," % (*ts.split(":"), n) for ts, n in fwd] + (["  {0, 0, 0},"] if not fwd else []) + ["};", ""]
+    gate = [ts for ts in sorted(table) if -15 in table[ts]]
+    out += ["// Gate floors' tilesets and what their walls are (gate=; hd2d_scene.c gate_walls): 1 face, 2 drum, 3 peak.",
+            "static const uint8_t hd2d_gate_tilesets[][3] = {"] + ["  {0x%s, 0x%s, %d}," % (*ts.split(":"), table[ts][-15]) for ts in gate] + (["  {0, 0, 0},"] if not gate else []) + ["};", ""]
     glowing = [ts for ts in sorted(table) if -11 in table[ts]]
     out += ["// Room tilesets whose flames light the floor behind them as drawn (glowing; build_colours).",
             "static const uint8_t hd2d_glowing_tilesets[][2] = {"] + ["  {0x%s, 0x%s}," % tuple(ts.split(":")) for ts in glowing] + (["  {0, 0},"] if not glowing else []) + ["};", ""]
+    short = [ts for ts in sorted(table) if -14 in table[ts]]
+    out += ["// Room tilesets whose back walls are two tiles tall (short; upright_walls).",
+            "static const uint8_t hd2d_short_tilesets[][2] = {"] + ["  {0x%s, 0x%s}," % tuple(ts.split(":")) for ts in short] + (["  {0, 0},"] if not short else []) + ["};", ""]
     climb = [ts for ts in sorted(table) if -7 in table[ts]]
     out += ["// Room tilesets where a wall out of the back wall's middle climbs to its top (climb; upright_walls).",
             "static const uint8_t hd2d_climb_tilesets[][2] = {"] + ["  {0x%s, 0x%s}," % tuple(ts.split(":")) for ts in climb] + (["  {0, 0},"] if not climb else []) + ["};", ""]
@@ -293,6 +360,9 @@ def header():
     over = [(ts, k) for ts in sorted(table) for k in table[ts].get(-10, [])]
     out += ["// Card tiles drawn over a wall, whose foot is under them (materials.txt wall=TILES, hd2d_scene.c wall_under).",
             "static const struct { uint8_t bank, entry; uint16_t tile; } hd2d_wall_tiles[] = {"] + ["  {0x%s, 0x%s, 0x%03x}," % (*ts.split(":"), k) for ts, k in over] + (["  {0, 0, 0},"] if not over else []) + ["};", ""]
+    haze = [(ts, k) for ts in sorted(table) for k in table[ts].get(-23, [])]
+    out += ["// A far glow's tiles, their dither one soft glow (materials.txt haze=TILES, hd2d_scene.c soften_haze).",
+            "static const struct { uint8_t bank, entry; uint16_t tile; } hd2d_haze_tiles[] = {"] + ["  {0x%s, 0x%s, 0x%03x}," % (*ts.split(":"), k) for ts, k in haze] + (["  {0, 0, 0},"] if not haze else []) + ["};", ""]
     lv = load_levels()
     out += ["// Levels files (tools/tiles/levels/MM.txt, written by tools/tiles/scene.py build): per tile of a fixed",
             "// map, the level (A-Z) it belongs to or '.' (sky) or '?' (the rules); level[]: each letter's height in",
@@ -309,7 +379,35 @@ def header():
         else: out.append("   NULL")
         out[-1] += "},"
     if not lv: out.append("  {0, 0, 0, 0, {0}, NULL, NULL},")
-    out += ["};", ""]
+    out += ["};", "",
+            "// The screens of those maps by what is on them (sig: a hash a 16 x 16 block, hd2d_scene.c block_sig): the map's",
+            "// first picture (grid NULL) and each other version, with its own 20 x 16 grid and roles. keys: a role per",
+            "// tile number, for a block that is in none of these.",
+            "typedef struct { uint8_t map, x, y; uint16_t sig[80]; const char *grid, *roles; } Hd2dLevelsScreen;",
+            "static const Hd2dLevelsScreen hd2d_levels_screens[] = {"]
+    sig = lambda h: "{%s}" % ", ".join("0x" + h[i:i + 4] for i in range(0, 320, 4))
+    for m, *_ in lv:
+        for (x, y), h in sorted(LEVEL_VERSIONS[m]["screens"].items()): out.append("  {0x%02x, %d, %d, %s, NULL, NULL}," % (m, x, y, sig(h)))
+        for name, x, y, h, g, r in LEVEL_VERSIONS[m]["versions"]:
+            out.append("  {0x%02x, %d, %d, %s,   // %s" % (m, x, y, sig(h), name))
+            out += ['   "%s"' % row for row in g]
+            out[-1] += ","
+            out += ['   "%s"' % row for row in r]
+            out[-1] += "},"
+    out += ["  {0, 0, 0, {0}, NULL, NULL},", "};", "",
+            "static const struct { uint8_t map; const char *role; } hd2d_levels_keys[] = {"]
+    for m, *_ in lv:
+        k = LEVEL_VERSIONS[m]["keys"]
+        if k: assert len(k) == 512; out += ["  {0x%02x," % m] + ['   "%s"' % k[i:i + 64].replace("?", ".") for i in range(0, 512, 64)]; out[-1] += "},"
+    out += ["  {0, NULL},", "};", ""]
+    fars, ftiles = load_far(), []
+    out += ["// Far scenery (tools/tiles/far.txt): a strip of w x h tiles (palette << 9 | bank 1 << 8 | tile number, from",
+            "// first in hd2d_far_tiles) upright behind a high place; top: the map's tile row its first stands at.",
+            "static const struct { uint8_t bank, entry, w, h, loop; int8_t top; float tone; uint16_t first; } hd2d_far[] = {"]
+    for f in fars:
+        out.append("  {0x%s, 0x%s, %d, %d, %d, %d, %.3ff, %d}," % (*f["ts"].split(":"), len(f["rows"][0]), len(f["rows"]), f["loop"], f["top"], f["tone"], len(ftiles)))
+        for r in f["rows"]: ftiles += r
+    out += ["};", "static const uint16_t hd2d_far_tiles[] = {"] + ["  " + ", ".join("0x%03x" % v for v in ftiles[i:i + 16]) + "," for i in range(0, len(ftiles), 16)] + ["};", ""]
     import cuts
     out += ["// Card masks (tools/tiles/cutmasks/*.txt, tools/tiles/cuts.py mask): a card tile's cut by hand, a",
             "// row a byte, the leftmost pixel in the top bit (1 the thing, 0 the room behind it); glow: the",
@@ -351,7 +449,7 @@ def header():
             "// mask: the background as trimmed in the studio, a bit per pixel (1 cut), (w * 8 + 7) / 8 bytes a row,",
             "// the leftmost pixel in the top bit; NULL: the port's own rule (cut_background).",
             "// keys: all its tiles, w x h, top row first (0xffff: any), picked from a sheet in the studio; it",
-            "// stands only where every one matches. NULL: wherever its anchor is.",
+            "// stands only where every one matches. NULL: wherever its anchor is. 0xfffe: any, a seat of an arena's stands.",
             "// wall: it hangs on a room's wall (\"ground\": \"wall\"): the wall keeps its shape and picture.",
             "// tops: a figure walking there stands on its top (a throne's seat); not a house (\"tops\": false);",
             "// 2 or more: nothing higher than that (a throne's back).",
@@ -377,9 +475,9 @@ def header():
         if p.get("keys"):
             ks = [k for r in p["keys"] for k in r.split()]
             assert len(p["keys"]) == p["h"] and len(ks) == p["w"] * p["h"], name
-            assert int(ks[0], 16) == int(p["anchor"], 16), name
+            assert ks[0] == p["anchor"] or int(ks[0], 16) == int(p["anchor"], 16), name
             masks.append("static const uint16_t hd2d_prop_keys_%d[] = {   // %s" % (i, name))
-            vals = [0xffff if k == "---" else int(k, 16) for k in ks]
+            vals = [ANYKEY.get(k) or int(k, 16) for k in ks]
             for j in range(0, len(vals), 12): masks.append("  " + ", ".join("0x%04x" % v for v in vals[j:j + 12]) + ",")
             masks.append("};")
             p["_keys"] = "hd2d_prop_keys_%d" % i
@@ -388,7 +486,7 @@ def header():
             out.append("  {%s, 0x%06x}," % (", ".join(f(x) for x in v[:8]), v[8]))
         bank, entry = (int(x, 16) for x in p["tileset"].split(":"))
         prows.append("  {0x%02x, 0x%02x, 0x%03x, %d, %d, %d, %d, %d, %d, %d, %d, %s, %s},   // %s" % (
-            bank, entry, int(p["anchor"], 16), p["w"], p["h"], {"pave": 1, "plain": 2, "none": 3}.get(p.get("ground", "pave"), 0), bool(p.get("cut", True)), p.get("ground") == "wall", int(p.get("tops", True)),
+            bank, entry, ANYKEY.get(p["anchor"]) or int(p["anchor"], 16), p["w"], p["h"], {"pave": 1, "plain": 2, "none": 3, "beside": 4}.get(p.get("ground", "pave"), 0), bool(p.get("cut", True)), p.get("ground") == "wall", int(p.get("tops", True)),
             first, len(p["verts"]), p.get("_mask", "NULL"), p.get("_keys", "NULL"), name))
         first += len(p["verts"])
     if not props: out.append("  {0, 0, 0, 0, 0, 0, 0, 0, 0},")
@@ -398,6 +496,28 @@ def header():
     print("%d tilesets, %d tiles, %d models, %d props (%d triangles)" % (len(rows), len(data), len(models), len(props), first // 3))
 
 
+# a prop's keys: any tile, not the prop's; any tile, a seat of an arena's stands (hd2d_scene.c KEY_CROWD)
+ANYKEY = {"---": 0xffff, "***": 0xfffe}
+def load_far(path=os.path.join(HERE, "far.txt")):
+    """[{ts, top, loop, tone, rows: [[palette << 9 | key]]}] from far.txt"""
+    out, pal = [], 0
+    for line in open(path):
+        w = line.split("#")[0].split()
+        if not w: continue
+        if w[0] == "far":
+            p = dict(x.split("=") for x in w[2:])
+            out.append(dict(ts=w[1], top=int(p["top"]), loop=int(p.get("loop", 2)), tone=float(p.get("tone", 1)), rows=[]))
+            continue
+        row = []
+        for x in w:
+            k, _, q = x.partition("@")
+            pal = int(q) if q else pal
+            row.append(pal << 9 | int(k, 16))
+        out[-1]["rows"].append(row)
+    for f in out: assert f["rows"] and all(len(r) == len(f["rows"][0]) for r in f["rows"]) and len(f["rows"][0]) * len(f["rows"]) <= 32 * 16, f["ts"]
+    return out
+
+
 def load_props():
     """tools/tiles/models/*.dwm.json (Big Baba Asset Studio's export for the port): (name, prop)"""
     import json
@@ -405,7 +525,7 @@ def load_props():
     for path in sorted(glob.glob(os.path.join(HERE, "models", "*.dwm.json"))):
         p = json.load(open(path))
         assert p.get("format") == "dwm-prop" and len(p["verts"]) % 3 == 0, path
-        assert p["w"] * 8 <= 128 and p["h"] * 8 <= 128, path   # (hd2d_scene.c CUT_MAX)
+        assert p["w"] * 8 <= 160 and p["h"] * 8 <= 160, path   # (hd2d_scene.c CUT_MAX)
         props.append((os.path.basename(path)[:-len(".dwm.json")], p))
     return props
 

@@ -31,6 +31,7 @@ typedef struct {
   uint8_t vram[2][0x1000];      // the sprite tiles ($8000..$8fff, both banks)
   uint16_t ob_pal[32];          // the object palettes (the game's buffer)
   bool tall;                    // 8 x 16 sprites
+  int swirl;                    // the first tile of its warp swirls' picture, -1: none (world_swirl)
 } WorldGhost;
 
 // Forget the ghosts (a state loaded, a reset, a recording starting): the next step builds them
@@ -41,5 +42,10 @@ void world_reset(void);
 void world_step(GB *gb);
 // The ghosts drawn by the last step, for the view: how many, into *out.
 int world_ghosts(const WorldGhost **out);
+// A scene's actor isn't drawn again on the screens ahead (HD-2D; HD Enhanced stays as it was).
+extern bool world_actors_once;
+// The first sprite tile of the machine's warp swirls (object sprite $4d: the game spins a warp's swirl by
+// drawing its other frames over the floor's), -1 where its objects have none (12-23, round 23).
+int world_swirl(GB *gb);
 // Whether the last step's ghosts are of the map the machine is on now.
 bool world_current(GB *gb);

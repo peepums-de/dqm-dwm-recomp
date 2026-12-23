@@ -20,6 +20,7 @@ FOOT = 2.5                   # how far below its middle the egg's lowest point s
 CX, CZ = 8, 9                # the middle cube of every disc
 BLACK = (8, 0)
 # the two kinds in the room: the plain one, and one at the water's edge (another left column)
+# (and a hatched one, once the story has moved on: screen 0,0's versions 1 and 2; 12-23, round 23)
 KEYS = {"egg": ["048 049", "058 059"], "egg_water": ["04c 04d", "05c 05d"]}
 
 
@@ -54,6 +55,21 @@ def egg():
     return vox, rim
 
 
+# the hatched shell: the egg cut along the camera's line of sight by its drawn broken edge (the row under the
+# outline in columns 3-13), the picture laid on the same way: the dark opening is the drawing's. A hollow bowl
+# showed a black hole in an orange ring from the game camera (two reviewers saw craters)
+BROKEN = [6, 5, 6, 7, 7, 6, 4, 5, 6, 5, 6]
+
+
+def shell_egg():
+    """the hatched egg and its outline's shell, as egg() gives them"""
+    vox, _ = egg()
+    vox = {(x, y, z): at for (x, y, z), at in vox.items() if row(y, z - CZ) >= BROKEN[x - 3]}
+    cells = set(vox)
+    rim = {(x + a, y + b, z + c): (8, 14) for x, y, z in cells for a, b, c in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, -1))}
+    return vox, rim
+
+
 def main():
     tris, shell = [], []
     vox, rim = egg()
@@ -66,6 +82,12 @@ def main():
         edge = []
         if name == "egg_water": propmesh.quad(edge, [(0, 0.06, 0), (0, 0.06, 16), (1, 0.06, 16), (1, 0.06, 0)], [(8.5, 0.5)] * 4, (0, 1, 0))
         propmesh.write(name, "23:06", keys, tris + edge, "tools/tiles/make_eggs.py")
+    tris, shell = [], []
+    vox, rim = shell_egg()
+    propmesh.voxels(tris, vox, lit=propmesh.FIGURE)
+    propmesh.voxels(shell, rim, bottom=True, lit=propmesh.RIM)
+    for v in shell: v[1] = max(v[1], 0.1)
+    propmesh.write("egg_shell", "23:06", ["04a 04b", "05a 05b"], tris + shell, "tools/tiles/make_eggs.py")
 
 
 if __name__ == "__main__":

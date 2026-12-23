@@ -1,0 +1,655 @@
+# Which places of the game were looked at in HD-2D (coverage.py; don't edit: coverage.py mark)
+00_0_0_v0      reviewed  round 23 blind sweep: yes
+00_0_0_v1      reviewed  round 23 blind sweep: yes
+00_0_0_v2      reviewed  round 23 blind sweep: yes
+00_0_0_v3      reviewed  round 23 blind sweep: yes
+00_1_0_v0      reviewed  round 23 blind sweep: yes
+00_1_0_v1      reviewed  round 23 blind sweep: yes
+00_1_1_v0      reviewed  round 23 blind sweep: yes
+01_0_0_v0      reviewed  round 23 blind sweep: yes
+01_1_0_v0      reviewed  round 23 blind sweep: yes
+01_0_1_v0      reviewed  round 23 blind sweep: yes
+01_1_1_v0      reviewed  round 23 blind sweep: yes
+01_0_2_v0      reviewed  round 23 blind sweep: yes
+01_1_2_v0      reviewed  round 23 blind sweep: yes
+01_0_3_v0      reviewed  round 23 blind sweep: yes
+01_0_3_v2      reviewed  round 23 blind sweep: yes
+01_1_3_v0      reviewed  round 23 blind sweep: yes
+01_1_3_v1      reviewed  round 23 blind sweep: yes
+01_1_3_v2      reviewed  round 23 blind sweep: yes
+02_0_0_v0      reviewed  round 23 blind sweep: yes
+02_1_0_v0      reviewed  round 23 blind sweep: yes
+02_2_0_v0      reviewed  round 23 blind sweep: yes
+02_2_0_v1      reviewed  round 23 blind sweep: yes
+02_0_1_v0      reviewed  round 23 blind sweep: yes
+02_0_1_v1      reviewed  round 23 blind sweep: yes
+02_1_1_v0      reviewed  round 23 blind sweep: yes
+02_1_1_v1      reviewed  round 23 blind sweep: yes
+02_2_1_v0      reviewed  round 23 blind sweep: yes
+02_2_1_v1      reviewed  round 23 blind sweep: yes
+02_2_1_v3      reviewed  round 23 blind sweep: yes
+02_2_1_v5      reviewed  round 23 blind sweep: yes
+03_0_0_v0      reviewed  round 23 blind sweep: yes
+03_0_0_v1      reviewed  round 23 blind sweep: yes
+03_0_0_v2      reviewed  round 23 blind sweep: yes
+03_0_0_v3      reviewed  round 23 blind sweep: yes
+03_1_0_v0      reviewed  round 23 blind sweep: yes
+03_1_0_v1      reviewed  round 23 blind sweep: yes
+03_1_0_v3      reviewed  round 23 blind sweep: yes
+03_1_0_v4      reviewed  round 23 blind sweep: yes
+03_0_1_v0      reviewed  round 23 blind sweep: yes
+03_0_1_v1      reviewed  round 23, guard's doors and swirl, blind yes
+03_0_1_v2      reviewed  round 23, guard's doors and swirl, blind yes
+03_0_1_v3      reviewed  round 23, guard's doors and swirl, blind yes
+03_1_1_v0      reviewed  round 23 blind sweep: yes
+03_1_1_v1      reviewed  round 23, guard's doors and swirl, blind yes
+04_0_0_v0      reviewed  round 23 blind sweep: yes
+04_1_0_v0      reviewed  round 23 blind sweep: yes
+04_2_0_v0      reviewed  round 23 blind sweep: yes
+04_2_0_v2      reviewed  round 23 blind sweep: yes
+04_0_1_v0      reviewed  round 23 blind sweep: yes
+04_1_1_v0      reviewed  round 23 blind sweep: yes
+04_2_1_v0      reviewed  round 23 blind sweep: yes
+05_0_0_v0      reviewed  round 23 blind sweep: yes
+05_0_0_v1      reviewed  round 23 blind sweep: yes
+05_1_0_v0      reviewed  round 23 blind sweep: yes
+05_2_0_v0      reviewed  round 23 blind sweep: yes
+06_0_0_v0      reviewed  round 23 blind sweep: yes
+06_1_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+06_2_0_v0      reviewed  round 23 blind sweep: yes
+07_0_0_v0      reviewed  round 23 blind sweep: yes
+07_1_0_v0      reviewed  round 23 blind sweep: yes
+07_1_0_v1      reviewed  round 23 blind sweep: yes
+07_1_0_v2      reviewed  round 23 blind sweep: yes
+07_1_0_v4      reviewed  round 23 blind sweep: yes
+07_2_0_v0      reviewed  round 23 blind sweep: yes
+07_0_1_v0      reviewed  round 23 blind sweep: yes
+07_1_1_v0      reviewed  round 23 blind sweep: yes
+07_2_1_v0      reviewed  round 23 blind sweep: yes
+08_0_0_v0      reviewed  round 23 blind sweep: yes
+09_1_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+09_0_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+09_1_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+0a_0_0_v0      reviewed  round 23 blind sweep: yes
+0a_1_0_v0      reviewed  round 23 blind sweep: yes
+0c_0_0_v0      reviewed  round 23 blind sweep: yes
+0d_0_0_v0      reviewed  round 23 blind sweep: yes
+0f_0_0_v0      reviewed  round 23 blind sweep: yes
+10_0_0_v0      reviewed  round 23 blind sweep: yes
+10_0_0_v1      reviewed  round 23 blind sweep: yes
+12_0_0_v0      reviewed  round 23 blind sweep: yes
+12_0_1_v0      reviewed  round 23 blind sweep: yes
+13_0_0_v0      reviewed  round 23 blind sweep: yes
+16_0_0_v0      reviewed  round 23 blind sweep: yes
+16_0_0_v1      reviewed  round 23 blind sweep: yes
+17_0_0_v0      reviewed  round 23 blind sweep: yes
+17_0_0_v1      reviewed  round 23 blind sweep: yes
+18_0_0_v0      reviewed  round 23 blind sweep: yes
+18_0_1_v0      reviewed  round 23 blind sweep: yes
+18_0_1_v1      reviewed  round 23 blind sweep: yes
+19_0_0_v0      reviewed  round 23 blind sweep: yes
+1a_0_0_v0      reviewed  round 23 blind sweep: yes
+1b_0_0_v0      reviewed  round 23 blind sweep: yes
+1c_0_0_v0      reviewed  round 23 blind sweep: yes
+1d_0_0_v0      reviewed  round 23 blind sweep: yes
+1e_0_0_v0      reviewed  round 23 blind sweep: yes
+1f_0_0_v0      reviewed  round 23 blind sweep: yes
+23_0_0_v0      reviewed  round 23 blind sweep: yes
+24_0_0_v0      reviewed  round 23 blind sweep: yes
+25_0_0_v0      reviewed  round 23 blind sweep: yes
+26_0_0_v0      reviewed  round 23 blind sweep: yes
+27_0_0_v0      reviewed  round 23 blind sweep: yes
+28_0_0_v0      reviewed  round 23 blind sweep: yes
+29_0_0_v0      reviewed  round 23 blind sweep: yes
+2a_0_0_v0      reviewed  round 23 blind sweep: yes
+2b_0_0_v0      reviewed  round 23 blind sweep: yes
+2c_0_0_v0      reviewed  round 23 blind sweep: yes
+2d_0_0_v0      reviewed  round 23 blind sweep: yes
+2e_0_0_v0      reviewed  round 23 blind sweep: yes
+2f_0_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+2f_1_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+30_0_0_v0      reviewed  round 23 blind sweep: yes
+30_0_0_v1      reviewed  round 23 blind sweep: yes
+31_0_0_v0      reviewed  round 23 blind sweep: yes
+31_0_0_v1      reviewed  round 23 blind sweep: yes
+32_0_0_v0      reviewed  round 23 blind sweep: yes
+32_0_0_v1      reviewed  round 23 blind sweep: yes
+33_0_0_v0      reviewed  round 23 blind sweep: yes
+33_0_0_v1      reviewed  round 23 blind sweep: yes
+34_0_0_v0      reviewed  round 23 blind sweep: yes
+34_0_0_v1      reviewed  round 23 blind sweep: yes
+35_0_0_v0      reviewed  round 23 blind sweep: yes
+35_0_0_v1      reviewed  round 23 blind sweep: yes
+36_0_0_v0      reviewed  round 23 blind sweep: yes
+36_0_0_v1      reviewed  round 23 blind sweep: yes
+37_0_0_v0      reviewed  round 23 blind sweep: yes
+37_0_0_v1      reviewed  round 23 blind sweep: yes
+38_0_0_v0      reviewed  round 23 blind sweep: yes
+38_0_0_v1      reviewed  round 23 blind sweep: yes
+39_0_0_v0      reviewed  round 23 blind sweep: yes
+39_0_0_v1      reviewed  round 23 blind sweep: yes
+3a_0_0_v0      reviewed  round 23 blind sweep: yes
+3a_0_0_v1      reviewed  round 23 blind sweep: yes
+3b_0_0_v0      reviewed  round 23 blind sweep: yes
+3b_0_0_v1      reviewed  round 23 blind sweep: yes
+3c_0_0_v0      reviewed  round 23 blind sweep: yes
+3c_0_0_v1      reviewed  round 23 blind sweep: yes
+3c_0_0_v2      reviewed  round 23 blind sweep: yes
+3d_0_0_v0      reviewed  round 23 blind sweep: yes
+3e_0_0_v0      reviewed  round 23 blind sweep: yes
+3e_0_0_v1      reviewed  round 23, guard's doors and swirl, blind yes
+3f_0_0_v0      reviewed  round 23 blind sweep: yes
+3f_0_0_v1      reviewed  round 23 blind sweep: yes
+40_0_0_v0      reviewed  round 23 blind sweep: yes
+41_0_0_v0      reviewed  round 23 blind sweep: yes
+41_0_0_v3      reviewed  round 23 blind sweep: yes
+42_0_0_v0      reviewed  round 23 blind sweep: yes
+43_0_0_v0      reviewed  round 23 blind sweep: yes
+43_0_0_v1      reviewed  round 23 blind sweep: yes
+44_0_0_v0      reviewed  round 23 blind sweep: yes
+44_0_0_v1      reviewed  round 23 blind sweep: yes
+45_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+45_0_0_v1      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+46_0_0_v0      reviewed  round 23 blind sweep: yes
+46_0_0_v1      reviewed  round 23 blind sweep: yes
+47_0_0_v0      reviewed  round 23 blind sweep: yes
+47_0_0_v2      reviewed  round 23 blind sweep: yes
+48_0_0_v0      reviewed  round 23 blind sweep: yes
+48_0_0_v1      reviewed  round 23 blind sweep: yes
+49_0_0_v0      reviewed  round 23 blind sweep: yes
+49_0_0_v1      reviewed  round 23 blind sweep: yes
+4a_0_0_v0      reviewed  round 23 blind sweep: yes
+4a_0_0_v1      reviewed  round 23 blind sweep: yes
+4b_0_0_v0      reviewed  round 23 blind sweep: yes
+4b_0_0_v1      reviewed  round 23 blind sweep: yes
+4c_0_0_v0      reviewed  round 23 blind sweep: yes
+4c_0_0_v1      reviewed  round 23 blind sweep: yes
+4d_0_0_v0      reviewed  round 23 blind sweep: yes
+4d_0_0_v1      reviewed  round 23 blind sweep: yes
+4e_0_0_v0      reviewed  round 23 blind sweep: yes
+4e_0_0_v1      reviewed  round 23 blind sweep: yes
+4e_0_1_v0      reviewed  round 23 blind sweep: yes
+4f_0_0_v0      reviewed  round 23 blind sweep: yes
+4f_0_0_v1      reviewed  round 23 blind sweep: yes
+50_0_0_v0      reviewed  round 23 blind sweep: yes
+51_0_0_v0      reviewed  round 23 blind sweep: yes
+52_0_0_v0      reviewed  round 23 blind sweep: yes
+53_0_0_v0      reviewed  round 23 blind sweep: yes
+54_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+54_1_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+54_2_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+54_0_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+54_1_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+54_2_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+54_0_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+54_1_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+54_2_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+55_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+55_1_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+55_2_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+55_0_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+55_1_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+55_2_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+55_0_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+55_1_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+55_2_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+56_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+56_1_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+56_2_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+56_0_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+56_1_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+56_2_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+56_0_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+56_1_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+56_2_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+57_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+57_1_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+57_2_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+57_0_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+57_1_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+57_2_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+57_0_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+57_1_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+57_2_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+58_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+58_1_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+58_2_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+58_0_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+58_1_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+58_2_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+58_0_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+58_1_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+58_2_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+59_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+59_1_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+59_2_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+59_0_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+59_1_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+59_2_1_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+59_0_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+59_1_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+59_2_2_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+5a_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+5b_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+5c_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+5d_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+5d_0_0_v1      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+5e_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+60_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+61_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+62_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+63_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+64_0_0_v0      reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_00       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_01       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_02       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_03       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_04       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_05       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_06       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_07       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_08       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_09       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_0a       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_0b       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_0c       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_0d       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_0e       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+floor_0f       reviewed  round 23 blind sweep on 0be49f3+fcc3d39: yes
+battle_00      battle    seen in a test battle (12-22)
+battle_01      battle    round 23: three enemies and one, looked at
+battle_02      battle    seen in a test battle (12-22)
+battle_03      battle    round 23: three enemies and one, looked at
+battle_04      battle    seen in a test battle (12-22)
+battle_05      battle    round 23: three enemies and one, looked at
+battle_06      battle    round 23: three enemies and one, looked at
+battle_07      battle    round 23: three enemies and one, looked at
+battle_08      battle    seen in a test battle (12-22)
+battle_09      battle    round 23: three enemies and one, looked at
+battle_0a      battle    round 23: three enemies and one, looked at (the game never starts one here)
+battle_0c      battle    round 23: three enemies and one, looked at
+battle_0d      battle    round 23: three enemies and one, looked at
+battle_0f      battle    round 23: three enemies and one, looked at
+battle_10      battle    round 23: three enemies and one, looked at
+battle_12      battle    seen in a test battle (12-22)
+battle_13      battle    round 23: three enemies and one, looked at
+battle_16      battle    round 23: three enemies and one, looked at
+battle_17      battle    round 23: looked at: garbage graphics; an unused map, no warp or script leads here and no battle can start
+battle_18      battle    seen in a test battle (12-22)
+battle_19      battle    round 23: three enemies and one, looked at
+battle_1a      battle    round 23: three enemies and one, looked at
+battle_1b      battle    seen in a test battle (12-22)
+battle_1c      battle    round 23: three enemies and one, looked at
+battle_1d      battle    seen in a test battle (12-22)
+battle_1e      battle    round 23: three enemies and one, looked at
+battle_1f      battle    round 23: three enemies and one, looked at
+battle_23      battle    round 23: three enemies and one, looked at
+battle_24      battle    round 23: three enemies and one, looked at
+battle_25      battle    round 23: three enemies and one, looked at
+battle_26      battle    seen in a test battle (12-22)
+battle_27      battle    round 23: three enemies and one, looked at
+battle_28      battle    round 23: three enemies and one, looked at
+battle_29      battle    round 23: three enemies and one, looked at
+battle_2a      battle    round 23: three enemies and one, looked at
+battle_2b      battle    round 23: three enemies and one, looked at
+battle_2c      battle    round 23: three enemies and one, looked at
+battle_2d      battle    round 23: three enemies and one, looked at
+battle_2e      battle    round 23: three enemies and one, looked at (the game never starts one here)
+battle_2f      battle    round 23: three enemies and one, looked at
+battle_30      battle    round 23: three enemies and one, looked at
+battle_31      battle    round 23: three enemies and one, looked at
+battle_32      battle    seen in a test battle (12-22)
+battle_33      battle    seen in a test battle (12-22)
+battle_34      battle    round 23: three enemies and one, looked at
+battle_35      battle    seen in a test battle (12-22)
+battle_36      battle    seen in a test battle (12-22)
+battle_37      battle    seen in a test battle (12-22)
+battle_38      battle    round 23: three enemies and one, looked at
+battle_39      battle    round 23: three enemies and one, looked at
+battle_3a      battle    round 23: three enemies and one, looked at
+battle_3b      battle    round 23: three enemies and one, looked at
+battle_3c      battle    round 23: three enemies and one, looked at
+battle_3d      battle    round 23: three enemies and one, looked at
+battle_3e      battle    round 23: three enemies and one, looked at
+battle_3f      battle    seen in a test battle (12-22)
+battle_40      battle    round 23: three enemies and one, looked at
+battle_41      battle    round 23: three enemies and one, looked at
+battle_42      battle    round 23: three enemies and one, looked at
+battle_43      battle    seen in a test battle (12-22)
+battle_44      battle    seen in a test battle (12-22)
+battle_45      battle    round 23: three enemies and one, looked at
+battle_46      battle    seen in a test battle (12-22)
+battle_47      battle    round 23: three enemies and one, looked at
+battle_48      battle    seen in a test battle (12-22)
+battle_49      battle    seen in a test battle (12-22)
+battle_4a      battle    round 23: three enemies and one, looked at
+battle_4b      battle    seen in a test battle (12-22)
+battle_4c      battle    round 23: three enemies and one, looked at
+battle_4d      battle    seen in a test battle (12-22)
+battle_4e      battle    seen in a test battle (12-22)
+battle_4f      battle    seen in a test battle (12-22)
+battle_50      battle    round 23: three enemies and one, looked at
+battle_51      battle    round 23: three enemies and one, looked at
+battle_52      battle    round 23: three enemies and one, looked at
+battle_53      battle    seen in a test battle (12-22)
+battle_54      battle    seen in a test battle (12-22)
+battle_55      battle    round 23: three enemies and one, looked at
+battle_56      battle    round 23: three enemies and one, looked at
+battle_57      battle    round 23: three enemies and one, looked at
+battle_58      battle    round 23: three enemies and one, looked at
+battle_59      battle    round 23: three enemies and one, looked at
+battle_5a      battle    round 23: three enemies and one, looked at
+battle_5b      battle    round 23: three enemies and one, looked at
+battle_5c      battle    round 23: three enemies and one, looked at
+battle_5d      battle    round 23: three enemies and one, looked at
+battle_5e      battle    round 23: three enemies and one, looked at
+battle_60      battle    seen in a test battle (12-22)
+battle_61      battle    seen in a test battle (12-22)
+battle_62      battle    seen in a test battle (12-22)
+battle_63      battle    round 23: three enemies and one, looked at
+battle_64      battle    round 23: three enemies and one, looked at
+battle_floor_00 battle    round 23: three enemies and one, looked at
+battle_floor_01 battle    round 23: three enemies and one, looked at
+battle_floor_02 battle    round 23: three enemies and one, looked at
+battle_floor_03 battle    round 23: three enemies and one, looked at
+battle_floor_04 battle    round 23: three enemies and one, looked at
+battle_floor_05 battle    round 23: three enemies and one, looked at
+battle_floor_06 battle    round 23: three enemies and one, looked at
+battle_floor_07 battle    round 23: three enemies and one, looked at
+battle_floor_08 battle    round 23: three enemies and one, looked at
+battle_floor_09 battle    round 23: three enemies and one, looked at
+battle_floor_0a battle    round 23: three enemies and one, looked at
+battle_floor_0b battle    round 23: three enemies and one, looked at
+battle_floor_0c battle    round 23: three enemies and one, looked at
+battle_floor_0d battle    round 23: three enemies and one, looked at
+battle_floor_0e battle    round 23: three enemies and one, looked at
+battle_floor_0f battle    round 23: three enemies and one, looked at
+scene_intro    watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+scene_title    watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+scene_start_menu watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+scene_shake_day watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+scene_night_tree watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+scene_starry_night watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+scene_shake_night watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+scene_staff_roll watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+scene_to_be_continued watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_2f_00c  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_2f_00a  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_2f_0aa  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_2f_0ab  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_08_00j  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_08_00f  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_08_00e  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_08_00d  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_09_00d  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_09_00c  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_09_00b  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_01_00g  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_01_00f  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_01_00e  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_01_00d  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_00_00b  watched   round 23: the opening, replayed or run start to end, stills looked at
+script_00_00al watched   round 23: the opening, replayed or run start to end, stills looked at
+script_00_00am watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00an watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00ao watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00ap watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00ak watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_08   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_01_00b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_01_12   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_01_13   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_01_14   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_02_07   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_02_16   watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_04_00a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_04_02   watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_04_0c   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_04_0d   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_04_0f   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_04_24   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_04_29   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_04_2a   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_05_10a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_05_10b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_05_13   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_06_00   watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_06_01   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_06_06a  watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_06_06b  watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_06_06c  watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_06_06d  watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_06_06e  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_06_07a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_07_00   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_07_01   watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_07_03   watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_07_04   watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_07_05   watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_08_00h  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_08_00i  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_08_00g  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_09_00e  watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_09_00f  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_09_0b   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_0d_08   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_0d_09   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_12_11   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_10_04a  watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_10_04b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_10_05a  watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_10_05b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00o  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_1c_01   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_1c_05   watched   run to an end in HD-2D and read, ONE BRANCH ONLY: the rest needs other answers or story values (round 23)
+script_30_01a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_30_01b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00d  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_31_02a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_31_02b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00e  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_32_00   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_32_02   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00f  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_33_01a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_33_01b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00g  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_02a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_02b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_03   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_04   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_05   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_06   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_07   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_08   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_09   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_34_0a   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00h  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_35_03   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00i  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_36_08a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_36_08b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00j  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_37_00   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_37_01a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_37_01b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_37_02   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_37_03   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_37_04   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00k  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_00   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_01a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_01b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_02   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_03   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_04   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_05   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_06   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_07   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_08   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_09   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_0a   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_0b   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_0c   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_0d   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_0e   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_0f   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_38_10   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00l  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_39_03a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_39_03b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_39_04   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00n  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3a_00   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3a_01   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3a_02   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3a_03   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3a_04   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3a_05   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3a_06   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3a_07   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3a_08   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00p  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3b_01a  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3b_01b  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_00_00q  watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3c_01   watched   run to the end in HD-2D beside the Game Boy picture, strip read (round 23)
+script_3c_02   watched   round 23: played to the end, strip looked at
+script_3c_03   watched   round 23: played to the end, strip looked at
+script_3c_04   watched   round 23: played to the end, strip looked at
+script_3c_05   watched   round 23: played to the end, strip looked at
+script_3c_06   watched   round 23: played to the end, strip looked at
+script_3c_07   watched   round 23: played to the end, strip looked at
+script_3c_08a  watched   round 23: played to the end, strip looked at
+script_3c_08b  watched   round 23: played to the end, strip looked at
+script_3c_08c  watched   round 23: played to the end, strip looked at
+script_00_00m  watched   round 23: played to the end, strip looked at
+script_3d_01   watched   round 23: played to the end, strip looked at
+script_3d_02   watched   round 23: played to the end, strip looked at
+script_3d_03   watched   round 23: played to the end, strip looked at
+script_00_00r  watched   round 23: played to the end, strip looked at
+script_3e_01a  watched   round 23: played to the end, strip looked at
+script_3e_01b  watched   round 23: played to the end, strip looked at
+script_00_00s  watched   round 23: played to the end, strip looked at
+script_3f_01a  watched   round 23: played to the end, strip looked at
+script_3f_01b  watched   round 23: played to the end, strip looked at
+script_00_00t  watched   round 23: played to the end, strip looked at
+script_41_01   watched   round 23: played to the end, strip looked at
+script_41_02   watched   round 23: played to the end, strip looked at
+script_41_03   watched   round 23: played to the end, strip looked at
+script_00_00u  watched   round 23: played to the end, strip looked at
+script_42_11a  watched   round 23: played to the end, strip looked at
+script_42_11b  watched   round 23: played to the end, strip looked at
+script_00_00v  watched   round 23: played to the end, strip looked at
+script_43_02a  watched   round 23: played to the end, strip looked at
+script_43_02b  watched   round 23: played to the end, strip looked at
+script_00_00w  watched   round 23: played to the end, strip looked at
+script_44_01   watched   round 23: played to the end, strip looked at
+script_00_00x  watched   round 23: played to the end, strip looked at
+script_45_00   watched   round 23: played to the end, strip looked at
+script_00_00z  watched   round 23: played to the end, strip looked at
+script_46_01a  watched   round 23: played to the end, strip looked at
+script_46_01b  watched   round 23: played to the end, strip looked at
+script_00_00aa watched   round 23: played to the end, strip looked at
+script_47_01a  watched   round 23: played to the end, strip looked at
+script_47_01b  watched   round 23: played to the end, strip looked at
+script_47_02a  watched   round 23: played to the end, strip looked at
+script_47_02b  watched   round 23: played to the end, strip looked at
+script_00_00ab watched   round 23: played to the end, strip looked at
+script_00_00ac watched   round 23: played to the end, strip looked at
+script_48_01a  watched   round 23: played to the end, strip looked at
+script_48_01b  watched   round 23: played to the end, strip looked at
+script_00_00ad watched   round 23: played to the end, strip looked at
+script_49_01a  watched   round 23: played to the end, strip looked at
+script_49_01b  watched   round 23: played to the end, strip looked at
+script_00_00ae watched   round 23: played to the end, strip looked at
+script_4a_01a  watched   round 23: played to the end, strip looked at
+script_4a_01b  watched   round 23: played to the end, strip looked at
+script_00_00af watched   round 23: played to the end, strip looked at
+script_4b_01a  watched   round 23: played to the end, strip looked at
+script_4b_01b  watched   round 23: played to the end, strip looked at
+script_00_00ag watched   round 23: played to the end, strip looked at
+script_4c_01a  watched   round 23: played to the end, strip looked at
+script_4c_01b  watched   round 23: played to the end, strip looked at
+script_00_00ah watched   round 23: played to the end, strip looked at
+script_4d_01a  watched   round 23: played to the end, strip looked at
+script_4d_01b  watched   round 23: played to the end, strip looked at
+script_00_00ai watched   round 23: played to the end, strip looked at
+script_4e_01a  watched   round 23: played to the end, strip looked at
+script_4e_01b  watched   round 23: played to the end, strip looked at
+script_00_00aj watched   round 23: played to the end, strip looked at
+script_54_01   watched   round 23: played to the end, strip looked at
+script_5a_01   watched   round 23: played to the end, strip looked at
+script_5a_02   watched   round 23: played to the end, strip looked at
+script_5a_03   watched   round 23: played to the end, strip looked at
+script_5a_04   watched   round 23: played to the end, strip looked at
+script_5a_05   watched   round 23: played to the end, strip looked at
+script_5a_06   watched   round 23: played to the end, strip looked at
+script_5b_01   watched   round 23: played to the end, strip looked at
+script_5b_02   watched   round 23: played to the end, strip looked at
+script_5b_03   watched   round 23: played to the end, strip looked at
+script_5b_04   watched   round 23: played to the end, strip looked at
+script_5b_05   watched   round 23: played to the end, strip looked at
+script_5b_06   watched   round 23: played to the end, strip looked at
+script_5c_01   watched   round 23: played to the end, strip looked at
+script_5c_02   watched   round 23: played to the end, strip looked at
+script_5c_03   watched   round 23: played to the end, strip looked at
+script_5c_04   watched   round 23: played to the end, strip looked at
+script_5c_05   watched   round 23: played to the end, strip looked at
+script_5c_06   watched   round 23: played to the end, strip looked at
+script_5c_07   watched   round 23: played to the end, strip looked at
+script_5c_08   watched   round 23: played to the end, strip looked at
+script_5e_00a  watched   round 23: played to the end, strip looked at
+script_5e_00b  watched   round 23: played to the end, strip looked at
+script_70_01   watched   round 23: played to the end, strip looked at
+script_70_02a  watched   round 23: played to the end, strip looked at
+script_70_02b  watched   round 23: played to the end, strip looked at
+script_70_03   watched   round 23: played to the end, strip looked at
+script_70_04   watched   round 23: played to the end, strip looked at
+script_70_05   watched   round 23: played to the end, strip looked at
+script_70_06   watched   round 23: played to the end, strip looked at
+script_52_00d  watched   round 23: arena and coliseum, played to the end
+script_52_00c  watched   round 23: arena and coliseum, played to the end
+script_52_00b  watched   round 23: arena and coliseum, played to the end
+script_52_00a  watched   round 23: arena and coliseum, played to the end
+script_5d_00a  watched   round 23: arena and coliseum, played to the end
+script_5d_00b  watched   round 23: arena and coliseum, played to the end
+script_5d_00c  watched   round 23: arena and coliseum, played to the end
+script_5d_00d  watched   round 23: arena and coliseum, played to the end
+script_5d_00e  watched   round 23: arena and coliseum, played to the end
+script_5d_00f  watched   round 23: arena and coliseum, played to the end
+script_5d_00g  watched   round 23: arena and coliseum, played to the end
+script_5d_00h  watched   round 23: arena and coliseum, played to the end
+script_00_00aq watched   round 23: played to the end, strip looked at
+script_00_00a  watched   round 23: played to the end, strip looked at
+script_01_00c  watched   round 23: played to the end, strip looked at
+script_01_00a  watched   round 23: played to the end, strip looked at
+script_04_00b  watched   round 23: played to the end, strip looked at
+script_04_13a  watched   round 23: played to the end, strip looked at
+script_04_13b  watched   round 23: played to the end, strip looked at
+script_08_00c  watched   round 23: played to the end, strip looked at
+script_08_00a  watched   round 23: played to the end, strip looked at
+script_08_00b  watched   round 23: played to the end, strip looked at
+script_09_00a  watched   round 23: played to the end, strip looked at
+script_2f_00d  watched   round 23: played to the end, strip looked at
+script_2f_00e  watched   round 23: played to the end, strip looked at
+script_2f_00f  watched   round 23: played to the end, strip looked at
+script_2f_00g  watched   round 23: played to the end, strip looked at
+script_2f_00b  watched   round 23: played to the end, strip looked at
+script_2f_0d   watched   round 23: played to the end, strip looked at
+script_2f_0e   watched   round 23: played to the end, strip looked at
+script_00_00c  watched   round 23: played to the end, strip looked at
+script_00_00y  watched   round 23: played to the end, strip looked at
+script_01_10   watched   round 23: played to the end, strip looked at
+script_02_17   watched   round 23: played to the end, strip looked at
+script_04_1ba  watched   round 23: played to the end, strip looked at
+script_04_1bb  watched   round 23: played to the end, strip looked at
+script_06_06f  watched   round 23: played to the end, strip looked at
+script_06_06g  watched   round 23: played to the end, strip looked at
+script_06_06h  watched   round 23: played to the end, strip looked at
+script_06_07b  watched   round 23: played to the end, strip looked at
+script_06_07c  watched   round 23: played to the end, strip looked at
+script_06_07d  watched   round 23: played to the end, strip looked at
+script_06_07e  watched   round 23: played to the end, strip looked at
+script_5d_00i  watched   round 23: arena and coliseum, played to the end
+script_5d_00j  watched   round 23: arena and coliseum, played to the end

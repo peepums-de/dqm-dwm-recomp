@@ -73,6 +73,8 @@ static float flat_alpha = 1;       // HD Enhanced: how far the picture is from t
 static bool hd2d_failed;
 static struct { long frame, hold; uint8_t buttons; } test_press[64];   // --press (test runs)
 static int test_presses;
+static struct { long frame; int cmd; } test_cmd[16];   // --command FRAME:N (test runs): what the panel sends, CMD_*
+static int test_cmds;
 static struct { long frame; uint16_t addr; uint8_t val; } test_poke[256];   // --poke FRAME:ADDR=VAL (hex, tests)
 static int test_pokes;
 static long test_frames;            // game frames run since launch, for --press
@@ -84,6 +86,18 @@ static const char *shot_every_prefix;
 static bool turbo_arg;            // --turbo: turbo A held from the start (tests)      // --flag-test N: flag mode at display frame N, a report at N + 10, the list open after
 static const char *shot_path;
 static bool shot_done, shot_failed;
+// Test runs that behave as the real app does, hidden and silent (12-23): --pace HZ runs the loop as on
+// a display of that rate, by a clock that moves 1/HZ a picture (no waiting; HZ:real waits as well), so
+// some pictures have no new game frame and the water has the time it would have; --replay NAME plays a
+// recording of play (NAME.state and NAME.inputs, app/assist.h) and ends with it; --skip N runs its
+// first N game frames without pictures; --flicker FILE logs every picture (tools/check_flicker.py)
+static double pace_hz;
+static bool pace_real;
+static Uint64 pace_now;
+static const char *replay_name, *flicker_path;
+static uint8_t *replay_rec;
+static long replay_frames, replay_at, replay_skip;
+static Uint64 now_ns(void) { return pace_hz > 0 ? pace_now : SDL_GetTicksNS(); }
 #ifdef __ANDROID__
 #include <jni.h>
 void android_poll_login(void);   // the panel's login, handed to rc_client on this thread
@@ -189,6 +203,9 @@ static void save_sram(bool force) {
 // saved while one is parked (a message waiting for a button) would lose the call, so that frame's
 // end is saved instead.
 static uint8_t *good_state;
+// Is this a place to come back to? Not the start screen's pictures, and not the game's own title and
+// menu (game mode 0): leaving the app there would replace the place CONTINUE goes to with that menu.
+static bool resume_worth(void) { return settings.resume && !start_active() && !(rom_is_usa && gb.mem[0xc88a] == 0); }
 static void keep_good_state(void) {
   if (hook_c_busy()) return;
   if (!good_state) good_state = malloc(gb_state_size());
@@ -465,7 +482,25 @@ static void set_display(int d) {
   else note("HD-2D (work in progress)", NULL);
 }
 
+// Loading a state from the panel while the start screen is up leaves that screen, once the state is known
+// to be good: else the title's scene would be left standing as if it were the game.
+static int state_check(const char *name);
+static void start_close(void);
+static bool load_place(const char *name) {
+  if (start_active()) {
+    if (state_check(name) < 0) return false;
+    start_close();
+  }
+  return load_state(name);
+}
+
 static void run_command(int cmd) {
+  // the start screen's machine is its pictures', never a game to keep
+  if (start_active() && (cmd == CMD_SAVE_STATE || (cmd > CMD_SLOT_SAVE && cmd <= CMD_SLOT_SAVE + STATE_SLOTS))) {
+    note("Continue your game first,", "then save a state");
+    return;
+  }
+  if (start_active() && cmd == CMD_RESET) return;
   char name[32];
   snprintf(name, sizeof name, "state%d.state", state_slot);
   if (cmd >= CMD_SLOT_SAVE + 1 && cmd <= CMD_SLOT_SAVE + STATE_SLOTS) {
@@ -486,7 +521,7 @@ static void run_command(int cmd) {
     int n = cmd - CMD_SLOT_LOAD;
     if (n == 0) snprintf(slot, sizeof slot, "resume.state");
     else snprintf(slot, sizeof slot, "state%d.state", n);
-    bool ok = load_state(slot);
+    bool ok = load_place(slot);
     if (n == 0) snprintf(line, sizeof line, ok ? "Back where you left off" : "No resume point yet");
     else snprintf(line, sizeof line, ok ? "Loaded slot %d" : "Slot %d is empty", n);
     note(line, NULL);
@@ -499,7 +534,7 @@ static void run_command(int cmd) {
     note(ok ? "State saved" : "Could not save the state", NULL);
     break;
   }
-  case CMD_LOAD_STATE: note(load_state(name) ? "State loaded" : "No saved state yet", NULL); break;
+  case CMD_LOAD_STATE: note(load_place(name) ? "State loaded" : "No saved state yet", NULL); break;
   case CMD_RESET:
     save_sram(false);
     rec_stop();
@@ -557,7 +592,7 @@ static void run_command(int cmd) {
     if (suspended) break;
     rec_flush();
     save_sram(false);
-    if (settings.resume && !start_active() && save_state("resume.state")) save_thumb("resume.state");
+    if (resume_worth() && save_state("resume.state")) save_thumb("resume.state");
     suspended = true;
     break;
   case CMD_RESUME:
@@ -1046,6 +1081,7 @@ static bool draw_lcd_real(SDL_Renderer *ren, SDL_Texture *tex, const SDL_FRect *
 
 // --- HD-2D ------------------------------------------------------------------------------------------
 
+#include "watch.h"
 static Hd2dScene *hd2d_scene;
 static SDL_Texture *hd2d_ui_tex, *hd2d_fx_tex;
 enum { BATTLE_UI_ALPHA = 175 };   // how solid a battle's windows are over the 3D picture
@@ -1851,8 +1887,53 @@ static bool is_answer_panel(const UiPanel *q, const UiPanel *msg) {
 
 static SDL_Texture *msg_tex;   // the game's window layer as it is (the menu layer's copy has the message taken out)
 
+// the speaker's plate: its letters' size and its height, and how much of it stands over the window
+#define PLATE_OVER 0.68f
+static float plate_glyph(float us) { return 8 * fmaxf(1, roundf(us * 0.85f)); }
+static float plate_height(float us) { return plate_glyph(us) + 13 * us; }
+
 // Where the message window goes: wide across the bottom of the display; *us the display pixels a
 // game pixel there (a whole number, a little under the field's)
+// HD-2D: at the top instead while the player would be under it and the game has its own window at the top
+// (it puts it there when the player is low on its screen: at a map's bottom edge, where the camera stops, the
+// box hid whoever was speaking: the minister at the castle's door, the old man at the tree's foot). Settled as the
+// window opens and kept until it has gone, so it never jumps in the middle of a talk. 12-23, round 23
+// How many pieces of the people round the player (who a scene or a service is about: within reach) a box on the
+// display covers, or comes within m pixels of covering.
+static int people_under(const Hd2dScene *v, const SDL_FRect *r, int w, int h, float reach, float m) {
+  int n = 0;
+  for (int i = 0; i < v->sprites; i++) {
+    const Hd2dSprite *s = &v->sprite[i];
+    float x = s->x + s->w / 2, px, py;
+    if (s->flat || fabsf(x - v->player_x) > reach || fabsf(s->z - v->player_z) > reach) continue;
+    if (!hd2d_gl_project(x, s->rise + s->lift + s->h / 2, s->z, &px, &py)) continue;
+    n += px * w > r->x - m && px * w < r->x + r->w + m && py * h > r->y - m && py * h < r->y + r->h + m;
+  }
+  return n;
+}
+
+// (also where the game's window at the bottom of its square screen leaves someone in sight whom the wide box
+// would cover, and the top is clear: 08's old man before the throne)
+static bool message_on_top(const UiPanel *msg, int w, int h, SDL_FRect low, float high_y) {
+  float box_top = low.y;
+  static bool top;
+  static uint64_t seen;
+  const Hd2dScene *v = hd2d_scene;
+  if (gb.frame_count - seen > 8) {
+    float px, py;
+    top = msg->y0 <= 10 && v && !v->flat && v->battle <= 0 &&
+          hd2d_gl_project(v->player_x, (float)hd2d_lift_at(v, v->player_x, v->player_z), v->player_z + (float)hd2d_lift_at(v, v->player_x, v->player_z), &px, &py) &&
+          py * h > box_top - h * 0.03f;
+    SDL_FRect high = {low.x, high_y, low.w, low.h};
+    // (the top only where it covers fewer people: the coliseum's other party lost their heads to it; and not in
+    // the sky palace, whose view goes down for a message, nor over an arena's crowd)
+    if (!top && msg->y0 > 10 && v && !v->flat && v->battle <= 0 && !(v->sky_rows && v->bare) && !v->crowded)
+      top = people_under(v, &low, w, h, 40, 0) >= 2 && people_under(v, &high, w, h, 112, h * 0.05f) < people_under(v, &low, w, h, 112, 0);
+  }
+  seen = gb.frame_count;
+  return top;
+}
+
 static SDL_FRect message_box_rect(const UiPanel *msg, int w, int h, float *us_out) {
   int cx0 = (msg->x0 - 2) / 8, cx1 = (msg->x1 - 5) / 8, cy0 = (msg->y0 - 2) / 8, cy1 = (msg->y1 - 5) / 8;
   float s = h / (float)FB_H, us = s >= 2 ? roundf(s * 0.8f) : s;
@@ -1862,13 +1943,12 @@ static SDL_FRect message_box_rect(const UiPanel *msg, int w, int h, float *us_ou
   float padx = 14 * us, top = 10 * us, bottom = 8 * us;
   float bw = fminf(w - 2 * m, fmaxf(tw + 2 * padx, w * 0.72f)), bh = th + top + bottom;
   *us_out = us;
-  return (SDL_FRect){roundf((w - bw) / 2), roundf(h - m - bh), roundf(bw), roundf(bh)};
+  float y = h - m - bh;
+  // (as far down as its plate stands over it)
+  float high = m + plate_height(us) * PLATE_OVER;
+  if (message_on_top(msg, w, h, (SDL_FRect){(w - bw) / 2, y, bw, bh}, high)) y = high;
+  return (SDL_FRect){roundf((w - bw) / 2), roundf(y), roundf(bw), roundf(bh)};
 }
-
-// the speaker's plate: its letters' size and its height, and how much of it stands over the window
-#define PLATE_OVER 0.68f
-static float plate_glyph(float us) { return 8 * fmaxf(1, roundf(us * 0.85f)); }
-static float plate_height(float us) { return plate_glyph(us) + 13 * us; }
 
 // The message window (panel msg, and answer panels ans) drawn wide at the bottom of the display
 // (right: how far right the windows above it reach, which an answer window keeps clear of)
@@ -1930,6 +2010,7 @@ static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *ms
     int ax0 = (q->x0 - 2) / 8, ax1 = (q->x1 - 5) / 8, ay0 = (q->y0 - 2) / 8, ay1 = (q->y1 - 5) / 8;
     SDL_FRect src = {ax0 * 8.0f, ay0 * 8.0f, (ax1 - ax0 + 1) * 8.0f, (ay1 - ay0 + 1) * 8.0f};
     SDL_FRect dst = {box.x + box.w - 6 * us - src.w * us, box.y - 4 * us - src.h * us, src.w * us, src.h * us};
+    if (box.y < h * 0.3f) dst.y = box.y + box.h + 4 * us;    // (the box at the top: under it)
     SDL_FRect f = window_frame(q);
     float clear = right + 2 * us - (f.x - src.x) * us, most = w - 2 * us - (f.x - src.x + f.w) * us;
     if (dst.x < clear) dst.x = roundf(fmaxf(dst.x, fminf(clear, most)));
@@ -2188,6 +2269,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   if (has_strip) {
     // (over it from its first frame of opening to its last of closing)
     float above = has_msg || open > 0 ? message_box_rect(has_msg ? &msg : &moving, w, h, &msg_us).y : 0;
+    if (above < h * 0.3f) above = 0;    // (at the top: not in the strip's way)
     static SDL_Texture *strip_tex, *full_tex;
     int c0 = (strip.x0 + 2) / 8, c1 = (strip.x1 - 9) / 8, r0 = (strip.y0 + 1) / 8, r1 = (strip.y1 - 8) / 8;
     float ux;
@@ -2226,7 +2308,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   SDL_UpdateTexture(hd2d_ui_tex, NULL, px, FB_W * 4);
   SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
   SDL_FRect r = ui_place(game, h, menu);
-  if (has_msg || has_strip) {
+  if ((has_msg && message_box_rect(&msg, w, h, &msg_us).y >= h * 0.3f) || has_strip) {
     // the other windows (a shop's list) up out of the message window's and the strip's way
     int low = -1, high = FB_H;
     for (int k = 0; k < np; k++)
@@ -2246,6 +2328,22 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
         r.y = roundf(at - high * fit);
       }
     } else if (low >= 0 && over > 0) r.y -= roundf(over);
+    // HD-2D: at the display's left when they would stand over the people it is about (the farm's commands hid
+    // Pulio and the first monster he hands over). Settled as they open, kept until they have gone. 12-23, round 23
+    static bool aside_left;
+    static uint64_t with_windows;
+    if (low >= 0 && !menu && !v->flat && v->battle <= 0) {
+      int x0 = FB_W;
+      float k2 = r.w / FB_W;
+      for (int k = 0; k < np; k++) if (!pan[k].rule && pan[k].x0 < x0) x0 = pan[k].x0;
+      if (gb.frame_count - with_windows > 8) aside_left = false;
+      for (int k = 0; k < np && !aside_left; k++) {
+        SDL_FRect f = window_frame(&pan[k]), at = {r.x + f.x * k2, r.y + f.y * k2, f.w * k2, f.h * k2};
+        aside_left = !pan[k].rule && people_under(v, &at, w, h, 40, 0) >= 2;
+      }
+      with_windows = gb.frame_count;
+      if (aside_left) r.x = roundf(fminf(r.x, h * 0.035f - (x0 - 3) * k2));
+    }
   }
   ui_panels(ren, pan, np, &r);
   SDL_RenderTexture(ren, hd2d_ui_tex, NULL, &r);
@@ -2292,6 +2390,16 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
 // party itself: menu_party_view)
 static bool cards_shown(const Hd2dScene *v) {
   if (!settings.party_cards || v->battle > 0 || v->crumble > 0) return false;
+  // (a scene running, HD-2D: the King walked out behind them, and they came and went between its messages. A script
+  // of a few frames, as on entering a map, doesn't count; 12-23, round 23)
+  static uint64_t since, last;
+  uint64_t now = gb.frame_count;
+  if (rom && rom_is_usa && (ram1(0xd8d7) & 1) && !(ram1(0xc969) == 0 && ram1(0xc968) >= 0x54 && ram1(0xc968) <= 0x59)) {   // (54-59: a maze's belts are scripts too)
+    if (!since || now < last || now > last + 20) since = now;
+    last = now;
+  } else if (since && now >= last && now <= last + 20 && ((ram1(0xc8eb) & 0x20) || ram1(0xc88f))) last = now;   // its warp to another map: still the scene
+  else if (now < last || now > last + 20) since = 0;
+  if (!v->flat && since && now >= since + 8) return false;
   if (!v->ui_panels) return true;
   return settings.menus == MENUS_COMPACT && rom && rom_is_usa && field_menu_up(&gb) && !menu_party_view() &&
          !(settings.item_list && item_list_up(&gb));     // (the whole bag reaches over to the right)
@@ -2381,7 +2489,7 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   // what it costs, in the log every 600 frames of 3D: frames a second, CPU per frame
   static Uint64 since, build_ns, draw_ns, frames;
   Uint64 t0 = SDL_GetTicksNS();
-  hd2d_scene->time = SDL_GetTicks() / 1000.0f;
+  hd2d_scene->time = (float)((double)now_ns() / 1e9);
   // (the field menu draws its own party where the status bar was: not hidden then)
   hd2d_scene->hide_status = settings.party_cards && !(rom && rom_is_usa && field_menu_up(&gb));
   int built = hd2d_scene_build(hd2d_scene, &gb, gbc_colour);
@@ -2808,7 +2916,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   Uint64 t0 = SDL_GetTicksNS();
   if (!v->flat) v->colours_version++;
   v->flat = true;
-  v->time = SDL_GetTicks() / 1000.0f;
+  v->time = (float)((double)now_ns() / 1e9);
   v->hide_status = (settings.party_cards && !(rom && rom_is_usa && field_menu_up(&gb))) || flat_fit;
   if (!hd2d_scene_build(v, &gb, gbc_colour) || v->w <= 0 || v->h <= 0) return false;
   // the map's textures, when its colours changed
@@ -3182,7 +3290,12 @@ static void flag_frame(SDL_Renderer *ren, SDL_Texture *tex, uint8_t joy) {
 
 // START_PREP: the first time on this cartridge, what the app makes from it, shown as it happens;
 // START_RA: after the Visual Options, RetroAchievements' sign-in before the game starts
-enum { START_PREP, START_TITLE, START_MAIN, START_VISUAL, START_RA };
+// START_WARN: a new game while there is an old one; START_GO: the game's own title and menu run unseen
+enum { START_PREP, START_TITLE, START_MAIN, START_VISUAL, START_RA, START_WARN, START_GO };
+// the start menu's rows (VS MODE and BREEDING can't be chosen yet)
+enum { ITEM_CONTINUE, ITEM_NEW, ITEM_VS, ITEM_BREED, ITEM_SETTINGS, START_ITEMS };
+// what START_GO goes to: the opening; the game saved in the Journal; that one, to keep it, and then the opening
+enum { GO_NEW = 1, GO_JOURNAL, GO_KEEP };
 static struct {
   bool on;
   int phase, sel;
@@ -3199,6 +3312,8 @@ static struct {
   int due;                   // game frames due (the main loop's count)
   char source[32];           // what CONTINUE loads, "" for nothing
   uint8_t sram[0x8000];      // the cartridge save as it was, for NEW GAME
+  int go, slot;              // START_GO: GO_*; the free state slot an old game is kept in, 0 for none
+  long go_frames, go_wait;
   SDL_Texture *otex;         // the original machine's picture
 } start;
 
@@ -3216,6 +3331,49 @@ static void start_find_source(void) {
     if (k == 0 && !settings.resume) continue;
     if (!start.source[0] || info.modify_time > best) best = info.modify_time, snprintf(start.source, sizeof start.source, "%s", name);
   }
+}
+
+// Is there a game saved in the Journal (sSaveExists)?
+static bool start_journal(void) { return rom_is_usa && start.sram[2] != 0; }
+static bool start_can_continue(void) { return start.source[0] || start_journal(); }
+
+// a state file: 1 in the game, 0 on the title or the game's own menu, -1 none or not a state
+static int state_check(const char *name) {
+  char path[1100];
+  path_in_data(path, sizeof path, name);
+  size_t n;
+  uint8_t *buf = read_file(path, &n), *was = malloc(gb_state_size());
+  int in = -1;
+  if (buf && was) {
+    gb_state_save(&gb, was);
+    if (gb_state_load(&gb, buf, n)) in = !rom_is_usa || gb.mem[0xc88a] != 0 ? 1 : 0;
+    gb_state_load(&gb, was, gb_state_size());
+    gb.rom = rom;
+  }
+  SDL_free(buf);
+  free(was);
+  return in;
+}
+
+static int free_slot(void) {
+  for (int k = 1; k <= STATE_SLOTS; k++) {
+    char name[32], path[1100];
+    snprintf(name, sizeof name, "state%d.state", k);
+    path_in_data(path, sizeof path, name);
+    if (!SDL_GetPathInfo(path, NULL)) return k;
+  }
+  return 0;
+}
+
+static bool copy_in_data(const char *from, const char *to) {
+  char a[1100], b[1100];
+  path_in_data(a, sizeof a, from);
+  path_in_data(b, sizeof b, to);
+  size_t n;
+  uint8_t *buf = read_file(a, &n);
+  bool ok = buf && write_file_safely(b, buf, n);
+  SDL_free(buf);
+  return ok;
 }
 
 // The game's logo, from its own title screen (a machine run from power on to it, the first time; then
@@ -3303,8 +3461,8 @@ static void start_open(void) {
   start.on = true;
   start.phase = START_TITLE;
   start_find_source();
-  start.sel = start.source[0] ? 0 : 1;
   memcpy(start.sram, sram_last, sizeof start.sram);
+  start.sel = start_can_continue() ? ITEM_CONTINUE : ITEM_NEW;
   start.n = gb_state_size();
   if (!start.snap) start.snap = malloc(start.n), start.ma = malloc(start.n), start.mb = malloc(start.n);
   start.build = rom_is_usa && start.snap && start.ma && start.mb ? 0 : -1;
@@ -3360,10 +3518,122 @@ static void start_load(uint8_t *buf) {
   gb.rom = rom;
 }
 
+static void start_go(int go) {
+  start.phase = START_GO;
+  start.go = go;
+  start.go_frames = 0;
+  start.go_wait = (long)(SDL_GetTicksNS() / 1000 % 60);   // the game's random numbers: never the same start
+  rec_stop();
+  hook_c_abandon();
+  gb_reset(&gb);
+  gb_sram_set(&gb, start.sram, gb_sram_size(&gb));
+}
+
+static void start_play(void) {
+  start_close();
+  gb_sram_get(&gb, sram_last);
+  was_ram_enabled = gb.ram_enabled;
+  ra_reset();
+}
+
+// START_GO: the game's logos, title and menu with the buttons pressed for the player, nothing shown,
+// until the game itself is on (mode 1). If it doesn't get there the game starts at its own title.
+static void start_go_run(void) {
+  hook_active = false;
+  Uint64 until = SDL_GetTicksNS() + 12000000;
+  do {
+    long f = start.go_frames++;
+    bool menu = gb.mem[0xc88a] == 0 && gb.mem[0xc88b] == 1;       // wGameMode, wGameModeState
+    gb.joy = 0;
+    if (!menu) gb.joy = f % 16 < 4 ? JOY_START : 0;
+    else if (gb.mem[0xc850] == 0 && f % 16 < 4) {                 // wFadeMode
+      int want = start_journal() && start.go == GO_NEW ? 1 : 0;   // with no save NEW GAME is the only row
+      if (gb.mem[0xc8d2] != 1) gb.joy = start.go == GO_NEW ? 0 : JOY_A;   // the Journal's summary
+      else if ((gb.mem[0xc8da] & 0x7f) != want) gb.joy = JOY_DOWN;
+      else if (start.go_wait <= 0) gb.joy = JOY_A;
+    }
+    if (menu && start.go_wait > 0) start.go_wait--;
+    gb_run_frame(&gb);
+    if (gb.mem[0xc88a] == 1 && gb.mem[0xc88e] == 0) {             // wGameModeChangeRequest: the change is done
+      gb.joy = 0;
+      if (start.go == GO_KEEP) {
+        // a moment on, its picture is up: into the slot, then the new game
+        for (int i = 0; i < 90; i++) gb_run_frame(&gb);
+        char slot[32];
+        snprintf(slot, sizeof slot, "state%d.state", start.slot);
+        if (save_state(slot)) save_thumb(slot);
+        start_go(GO_NEW);
+      } else {
+        start_play();
+        if (start.go == GO_JOURNAL) note("Back at your last Journal entry", NULL);
+        else if (start.slot > 0) {
+          char line[64];
+          snprintf(line, sizeof line, "Your old game is in state slot %d", start.slot);
+          note(line, NULL);
+        }
+      }
+      return;
+    }
+    if (gb.hung || start.go_frames > 6000) {
+      SDL_Log("start: the game's menu was not passed (go %d)", start.go);
+      gb_reset(&gb);
+      gb_sram_set(&gb, start.sram, gb_sram_size(&gb));
+      start_play();
+      return;
+    }
+  } while (SDL_GetTicksNS() < until);
+}
+
+// NEW GAME. An old game is kept first: its resume point (or the Journal's game) in a free state slot,
+// where the panel's States page loads it, save and all; and always its files in old-games/DATE.
+static void start_new_game(void) {
+  int go = GO_NEW;
+  start.slot = 0;
+  if (start_can_continue()) {
+    char dir[64], to[128], path[1100];
+    SDL_Time now = 0;
+    SDL_DateTime dt = {0};
+    SDL_GetCurrentTime(&now);
+    SDL_TimeToDateTime(now, &dt, true);
+    path_in_data(path, sizeof path, "old-games");
+    SDL_CreateDirectory(path);
+    snprintf(dir, sizeof dir, "old-games/%04d%02d%02d-%02d%02d%02d", dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
+    path_in_data(path, sizeof path, dir);
+    SDL_CreateDirectory(path);
+    snprintf(to, sizeof to, "%s/dwm.sav", dir);
+    path_in_data(path, sizeof path, to);
+    bool ok = write_file_safely(path, start.sram, gb_sram_size(&gb));
+    static const char *const files[] = {"resume.state", "resume.thumb"};
+    for (int i = 0; i < 2; i++) {
+      path_in_data(path, sizeof path, files[i]);
+      if (!SDL_GetPathInfo(path, NULL)) continue;
+      snprintf(to, sizeof to, "%s/%s", dir, files[i]);
+      ok = copy_in_data(files[i], to) && ok;
+    }
+    if (!ok) {   // no room, say: then the old game stays as it is
+      note("Could not back up your old game", "The new game was not started");
+      start.phase = START_MAIN;
+      start.sel = ITEM_NEW;
+      return;
+    }
+    start.slot = free_slot();
+    if (start.slot && state_check("resume.state") == 1) {
+      snprintf(to, sizeof to, "state%d.state", start.slot);
+      if (copy_in_data("resume.state", to)) {
+        snprintf(to, sizeof to, "state%d.thumb", start.slot);
+        copy_in_data("resume.thumb", to);
+      } else start.slot = 0;
+    } else if (start.slot && start_journal()) go = GO_KEEP;
+    else start.slot = 0;
+  }
+  start_go(go);
+}
+
 // the previews' game frames: booting to the field, then each machine a frame of the walk
 static void start_run(void) {
   int frames = start.due;
   start.due = 0;
+  if (start.phase == START_GO) { start_go_run(); return; }
   if (start.build < 0) return;
   if (start.build < 3) {
     hook_active = false;
@@ -3755,6 +4025,7 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
   }
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
   float m = h * 0.04f;
+  if (start.phase == START_GO) return;   // black, a moment
   if (start.phase == START_PREP || start.phase == START_RA) { start_draw_page(ren, w, h, m); return; }
   if (start.phase != START_VISUAL) {
     // the farm, all of it, in HD Enhanced: the party walking and monsters about; the logo over it
@@ -3796,28 +4067,50 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
       }
       return;
     }
-    float g2 = h / 24.0f, g3 = h / 46.0f;
-    SDL_FRect p = {0, logo_bottom + h * 0.04f, 30 * g3 + 2 * g2, 0};
+    bool warn = start.phase == START_WARN;
+    float g2 = h / 27.0f, g3 = h / 46.0f, row = g2 * 1.75f;
+    int rows = warn ? 2 : START_ITEMS, lines = warn ? 6 : 2;
+    SDL_FRect p = {0, logo_bottom + h * 0.03f, 32 * g3 + 2 * g2, 0};
     p.x = roundf((w - p.w) / 2);
-    p.h = g2 * 1.2f + 3 * g2 * 2.1f + g3 * 1.6f * 3 + g3 * 3.5f;
+    p.h = g2 * 1.2f + rows * row + (warn ? g2 * 2 : 0) + g3 * 1.6f * lines + g3 * 3.2f;
     if (p.y + p.h > h - m) p.y = h - m - p.h;
     dq_window(ren, p, g3 / 6, g3);
     float x = p.x + g2, y = p.y + g2;
-    const char *items[3] = {"Continue", "New game", "Settings"};
-    const char *about[3] = {start.source[0] && strcmp(start.source, "resume.state") ? "From your newest saved state." : "Back where you left off.",
-                            "Choose how it looks, then start from the title screen and your cartridge save.",
-                            "Every option, also on the field menu: Select."};
-    for (int i = 0; i < 3; i++) {
-      bool can = i != 0 || start.source[0];
-      if (i == start.sel) round_rect(ren, (SDL_FRect){x - g2 * 0.5f, y - g2 * 0.35f, p.w - g2, g2 * 1.7f}, g3 * 0.6f, TH.lit);
-      ink(font_tex, can ? TH.ink : TH.quiet);
-      card_text(ren, items[i], x, y, g2, false);
-      y += g2 * 2.1f;
+    int cols = (int)((p.w - 2 * g2) / g3);
+    if (warn) {
+      ink(font_tex, TH.head);
+      card_text(ren, "Start a new game?", x, y, g2, false);
+      y += g2 * 1.9f;
+      char t[256];
+      if (start.slot) snprintf(t, sizeof t, "You have a game already. It is backed up first, in state slot %d. The first time the new game saves, it replaces your old save.", start.slot);
+      else snprintf(t, sizeof t, "You have a game already. All %d state slots are full, so its backup is only a file on this device. The first time the new game saves, it replaces your old save.", STATE_SLOTS);
+      ink(font_tex, TH.ink);
+      text_wrapped(ren, t, x, y, g3, g3 * 1.6f, cols);
+      y += g3 * 1.6f * lines + g2 * 0.4f;
+    }
+    static const char *const items[START_ITEMS] = {"Continue", "New game", "VS Mode", "Breeding", "Settings"};
+    static const char *const answers[2] = {"No, go back", "Yes, new game"};
+    for (int i = 0; i < rows; i++) {
+      const char *t = warn ? answers[i] : items[i];
+      bool soon = !warn && (i == ITEM_VS || i == ITEM_BREED);
+      bool can = warn || (!soon && (i != ITEM_CONTINUE || start_can_continue()));
+      if (i == start.sel) round_rect(ren, (SDL_FRect){x - g2 * 0.5f, y - g2 * 0.35f, p.w - g2, g2 * 1.65f}, g3 * 0.6f, TH.lit);
+      ink(font_tex, TH.ink);
+      if (!can) SDL_SetTextureAlphaMod(font_tex, 95);   // greyed out
+      card_text(ren, t, x, y, g2, false);
+      SDL_SetTextureAlphaMod(font_tex, can ? 255 : 150);
+      if (soon) card_text(ren, "coming soon", x + 9.5f * g2, y + g2 - g3, g3, false);
+      SDL_SetTextureAlphaMod(font_tex, 255);
+      y += row;
     }
     ink(font_tex, TH.quiet);
-    y += g2 * 0.4f;
-    text_wrapped(ren, start.sel == 0 && !start.source[0] ? "No saved place yet." : about[start.sel], x, y, g3, g3 * 1.6f,
-                 (int)((p.w - 2 * g2) / g3));
+    if (!warn) {
+      const char *about = start.sel == ITEM_NEW ? "From the opening. You choose how it looks first."
+                          : start.sel == ITEM_SETTINGS ? "Every option, also on the field menu: Select."
+                          : !start.source[0] ? "Your last Journal entry."
+                          : strcmp(start.source, "resume.state") ? "From your newest saved state." : "Back where you left off.";
+      text_wrapped(ren, about, x, y + g2 * 0.2f, g3, g3 * 1.6f, cols);
+    }
     card_text(ren, "A choose  B back", x, p.y + p.h - g2 * 0.6f - g3, g3, false);
     SDL_SetTextureColorMod(font_tex, 255, 255, 255);
     return;
@@ -3867,16 +4160,6 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
 
 static int start_look_sel(void) { return settings.hd2d == DISPLAY_ENHANCED ? 1 : settings.hd2d == DISPLAY_HD2D ? 2 : 0; }
 
-// power on, the cartridge save as it was before the pictures ran
-static void start_power_on(void) {
-  start_close();
-  gb_reset(&gb);
-  gb_sram_set(&gb, start.sram, gb_sram_size(&gb));
-  gb_sram_get(&gb, sram_last);
-  was_ram_enabled = gb.ram_enabled;
-  ra_reset();
-}
-
 // RetroAchievements' sign-in: on Android its own page (LoginActivity: the name and password go
 // straight to ra_login); elsewhere `--ra-login NAME PASSWORD` at launch
 static void ra_open_login(void) {
@@ -3897,28 +4180,44 @@ static void ra_open_login(void) {
 }
 
 static void start_input(uint8_t pressed) {
-  if (start.phase == START_PREP) return;   // it moves on by itself
+  if (start.phase == START_PREP || start.phase == START_GO) return;   // they move on by themselves
   if (start.phase == START_TITLE) {
     if (pressed) start.phase = START_MAIN;
     return;
   }
   if (start.phase == START_MAIN) {
     if (pressed & JOY_B) { start.phase = START_TITLE; return; }
-    if (pressed & JOY_UP) start.sel = (start.sel + 2) % 3;
-    if (pressed & JOY_DOWN) start.sel = (start.sel + 1) % 3;
+    int step = pressed & JOY_DOWN ? 1 : pressed & JOY_UP ? START_ITEMS - 1 : 0;
+    if (step) do start.sel = (start.sel + step) % START_ITEMS;
+      while (start.sel == ITEM_VS || start.sel == ITEM_BREED || (start.sel == ITEM_CONTINUE && !start_can_continue()));
     if (!(pressed & (JOY_A | JOY_START))) return;
-    if (start.sel == 0 && start.source[0]) {
+    if (start.sel == ITEM_CONTINUE) {
+      if (!start_can_continue()) return;
+      // a place left on the game's own menu is no place: the Journal's game then
+      if (start_journal() && (!start.source[0] || state_check(start.source) != 1)) { start_go(GO_JOURNAL); return; }
       char src[32];
       snprintf(src, sizeof src, "%s", start.source);
       start_close();
       if (load_state(src)) note(strcmp(src, "resume.state") ? "Loaded your newest saved state" : "Back where you left off", NULL);
-    } else if (start.sel == 1) {
-      start.phase = START_VISUAL;
-      start.sel = start_look_sel();
-    } else if (start.sel == 2) {
+    } else if (start.sel == ITEM_NEW) {
+      if (start_can_continue()) {
+        start.phase = START_WARN;
+        start.sel = 0;
+        start.slot = free_slot();
+      } else {
+        start.phase = START_VISUAL;
+        start.sel = start_look_sel();
+      }
+    } else if (start.sel == ITEM_SETTINGS) {
       spage.on = true;
       spage.sel = 0;
     }
+    return;
+  }
+  if (start.phase == START_WARN) {
+    if (pressed & (JOY_UP | JOY_DOWN)) start.sel ^= 1;
+    if ((pressed & JOY_B) || ((pressed & (JOY_A | JOY_START)) && start.sel == 0)) { start.phase = START_MAIN; start.sel = ITEM_NEW; return; }
+    if (pressed & (JOY_A | JOY_START)) start.phase = START_VISUAL, start.sel = start_look_sel();
     return;
   }
   if (start.phase == START_RA) {
@@ -3929,14 +4228,14 @@ static void start_input(uint8_t pressed) {
     if (!(pressed & (JOY_A | JOY_START))) return;
     if (start.sel == 1) {
       if (st == RA_LOGGED_IN) ra_logout();
-      else start_power_on();
-    } else if (st == RA_LOGGED_IN) start_power_on();
+      else start_new_game();
+    } else if (st == RA_LOGGED_IN) start_new_game();
     else if (st != RA_LOGGING_IN) ra_open_login();
     return;
   }
   if (pressed & JOY_UP) start.sel = (start.sel + 2) % 3;
   if (pressed & JOY_DOWN) start.sel = (start.sel + 1) % 3;
-  if (pressed & JOY_B) { start.phase = START_MAIN; start.sel = 1; return; }
+  if (pressed & JOY_B) { start.phase = START_MAIN; start.sel = ITEM_NEW; return; }
   if (pressed & (JOY_A | JOY_START)) {
     int d = start_looks[start.sel].display;
     if (settings.hd2d != d) set_display(d);
@@ -3983,6 +4282,59 @@ static void draw_game(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
     SDL_SetTextureScaleMode(tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
     SDL_RenderTexture(ren, tex, NULL, &dst);
   }
+}
+
+// --flicker FILE: a line of FILE a picture (what the scene did), and in FILE.bin per picture 32 x 18
+// patches of the picture (mean and brightest, a byte each: luma) and 32 x 18 of the Game Boy's own
+static void flicker_log(SDL_Renderer *ren) {
+  enum { GX = 32, GY = 18 };
+  static FILE *txt, *bin;
+  if (!txt) {
+    char p[1100];
+    snprintf(p, sizeof p, "%s.bin", flicker_path);
+    txt = fopen(flicker_path, "w"), bin = fopen(p, "wb");
+    if (!txt || !bin) { fprintf(stderr, "dwm-thor: could not write %s\n", flicker_path); shot_failed = shot_done = true; return; }
+    fprintf(txt, "game time shown mean max bloom over nan px pz fx fz fade heights colours map floor flags screen battle\n");
+    hd2d_gl_probe.on = true;
+  }
+  SDL_Surface *s = SDL_RenderReadPixels(ren, NULL);
+  SDL_Surface *c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGB24) : NULL;
+  if (!c) { SDL_DestroySurface(s); return; }
+  static float mean[GX * GY];
+  uint8_t top[GX * GY] = {0};
+  long n[GX * GY] = {0};
+  double sum[GX * GY] = {0}, all = 0;
+  int max = 0;
+  for (int y = 0; y < c->h; y++) {
+    const uint8_t *q = (const uint8_t *)c->pixels + (size_t)y * c->pitch;
+    int gy = y * GY / c->h;
+    for (int x = 0; x < c->w; x++, q += 3) {
+      int l = (q[0] * 77 + q[1] * 150 + q[2] * 29) >> 8, k = gy * GX + x * GX / c->w;
+      sum[k] += l, n[k]++;
+      if (l > top[k]) top[k] = (uint8_t)l;
+    }
+  }
+  for (int k = 0; k < GX * GY; k++) {
+    mean[k] = (float)(sum[k] / (double)(n[k] ? n[k] : 1)), all += mean[k];
+    if (top[k] > max) max = top[k];
+  }
+  static float gbm[GX * GY];
+  static uint8_t rgba[FB_W * FB_H * 4];
+  frame_to_rgba(gb.frame, rgba);
+  for (int k = 0; k < GX * GY; k++) {
+    double t = 0;
+    for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 5; x++) { const uint8_t *q = &rgba[((k / GX * 8 + y) * FB_W + k % GX * 5 + x) * 4]; t += q[0] * 77 + q[1] * 150 + q[2] * 29; }
+    gbm[k] = (float)(t / 40 / 256);
+  }
+  fwrite(mean, sizeof mean, 1, bin), fwrite(top, sizeof top, 1, bin), fwrite(gbm, sizeof gbm, 1, bin);
+  const Hd2dScene *v = hd2d_scene;
+  fprintf(txt, "%ld %.4f %d %.3f %d %.1f %d %d %.3f %.3f %.3f %.3f %.3f %u %u %02x %d %02x %d %.2f\n", test_frames, (double)now_ns() / 1e9, hd2d_shown,
+          all / (GX * GY), max, hd2d_gl_probe.bloom, hd2d_gl_probe.over, hd2d_gl_probe.nan, v ? v->player_x : 0, v ? v->player_z : 0, v ? v->focus_x : 0,
+          v ? v->focus_z : 0, v ? v->fade : 0, v ? v->heights_version : 0, v ? v->colours_version : 0, gb.mem[0xc968], gb.mem[0xc969], gb.mem[0xc8eb],
+          gb.mem[0xc925], v ? v->battle : 0);
+  SDL_DestroySurface(c);
+  SDL_DestroySurface(s);
 }
 
 static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
@@ -4035,6 +4387,7 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
       }
     }
   }
+  if (flicker_path) flicker_log(ren);
   if (shot_path && !shot_done && ++shown_frames >= shot_frame) save_shot(ren);
   SDL_RenderPresent(ren);
 }
@@ -4096,10 +4449,10 @@ static void find_data_dir(const char *given) {
 static bool test_run, test_shots;
 
 static void find_test_switches(int argc, char **argv) {
-  static const char *const names[] = {"--shot", "--shot-every", "--press", "--poke", "--flag-test"};
+  static const char *const names[] = {"--shot", "--shot-every", "--replay", "--flicker", "--pace", "--press", "--command", "--poke", "--flag-test", "--watch"};
   for (int i = 1; i < argc; i++)
-    for (int k = 0; k < 5; k++)
-      if (!strcmp(argv[i], names[k])) test_run = true, test_shots |= k < 2;
+    for (int k = 0; k < 9; k++)
+      if (!strcmp(argv[i], names[k])) test_run = true, test_shots |= k < 5;
 }
 
 static SDL_AssertState SDLCALL assert_to_stderr(const SDL_AssertData *d, void *user) {
@@ -4176,8 +4529,25 @@ int main(int argc, char **argv) {
       else if (!err[0]) snprintf(err, sizeof err, "--poke %s: not FRAME:ADDR=VAL", v);
       i++;
     }
+    else if (!strcmp(a, "--command") && v && strchr(v, ':') && test_cmds < 16) {
+      test_cmd[test_cmds].frame = atol(v), test_cmd[test_cmds++].cmd = atoi(strchr(v, ':') + 1);
+      i++;
+    }
     else if (!strcmp(a, "--flag-test") && v) { flag_test = atol(v); i++; }
+    else if (!strcmp(a, "--watch-max") && v) { watch.max = atol(v); i++; }   // (before --watch or after it)
+    else if (!strcmp(a, "--watch") && v) {                                   // a scripted scene from start to end (watch.h)
+      if (!watch_open(v) && !err[0]) snprintf(err, sizeof err, "--watch %s: not LOG:GROUP:SCRIPT:OPTIONS", v);
+      i++;
+    }
     else if (!strcmp(a, "--shot-every") && v) { shot_every = atol(v); shot_every_prefix = strchr(v, ':') ? strchr(v, ':') + 1 : v; i++; }
+    else if (!strcmp(a, "--replay") && v) { replay_name = v; i++; }
+    else if (!strcmp(a, "--skip") && v) { replay_skip = atol(v); i++; }
+    else if (!strcmp(a, "--flicker") && v) { flicker_path = v; i++; }
+    else if (!strcmp(a, "--pace") && v) {
+      pace_hz = atof(v), pace_real = strstr(v, ":real") != NULL;
+      if ((pace_hz < 20 || pace_hz > 1000) && !err[0]) snprintf(err, sizeof err, "--pace %s: not HZ[:real]", v);
+      i++;
+    }
     else if (!strcmp(a, "--turbo")) turbo_arg = true;
     else if (!strcmp(a, "--shot") && v) { shot_frame = atol(v); shot_path = strchr(v, ':') ? strchr(v, ':') + 1 : v; i++; }
     else if (!strcmp(a, "--ra-login") && i + 2 < argc) { ra_user = argv[i + 1]; ra_pass = argv[i + 2]; i += 2; }
@@ -4195,6 +4565,16 @@ int main(int argc, char **argv) {
     if (!err[0] && shot_every_prefix && (shot_every < 1 || shot_every_prefix[-1] != ':' || !shot_every_prefix[0]))
       snprintf(err, sizeof err, "--shot-every: not N:PREFIX");
     if (!err[0] && (win_w < 1 || win_h < 1)) snprintf(err, sizeof err, "--size: not WxH");
+    static char replay_state[1100];
+    if (replay_name) {
+      snprintf(replay_state, sizeof replay_state, "%s.inputs", replay_name);
+      size_t n = 0;
+      replay_rec = read_file(replay_state, &n);
+      if (!err[0] && (!replay_rec || n < REC_HEADER || memcmp(replay_rec, REC_MAGIC, 8))) snprintf(err, sizeof err, "Not a recording: %s", replay_state);
+      replay_frames = ((long)n - REC_HEADER) / 2;
+      snprintf(replay_state, sizeof replay_state, "%s.state", replay_name);
+      state_arg = replay_state;
+    }
     const char *const files[2] = {state_arg, import_sav};
     for (int k = 0; k < 2; k++) {
       FILE *f = files[k] && !err[0] ? fopen(files[k], "rb") : NULL;
@@ -4221,6 +4601,7 @@ int main(int argc, char **argv) {
   load_settings();
   if (hooks_arg >= 0) settings.hooks = hooks_arg;
   if (hd2d_arg >= 0) settings.hd2d = hd2d_arg;
+  if (test_shots) settings.record_play = false;
 
   bool start_wanted = start_arg || (settings.start_screen && !state_arg && !no_resume);
   // HD-2D draws with GL in the renderer's own context. On Android SDL's renderer is OpenGL ES
@@ -4305,14 +4686,15 @@ int main(int argc, char **argv) {
   if (!rom_is_usa) note("This is not the USA ROM:", "the converted routines stay off");
 
   ra_init(data_dir, "DWMThor/0.1.0");
-  ra_game_start(&gb, rom_md5);
+  if (!replay_rec) ra_game_start(&gb, rom_md5);   // (a replay is no play)
   if (ra_user && ra_pass) ra_login(ra_user, ra_pass);
 
   SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, AUDIO_RATE};
   SDL_AudioStream *audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
   if (audio) SDL_ResumeAudioStreamDevice(audio);
 
-  Uint64 t_prev = SDL_GetTicksNS();
+  pace_now = 1000000000ull;
+  Uint64 t_prev = now_ns();
   double due = 0, fps = 0;
   Uint64 fps_t = t_prev;
   int fps_frames = 0;
@@ -4327,7 +4709,7 @@ int main(int argc, char **argv) {
       case SDL_EVENT_WILL_ENTER_BACKGROUND:
         rec_flush();
         save_sram(false);
-        if (settings.resume && !start_active() && save_state("resume.state")) save_thumb("resume.state");
+        if (resume_worth() && save_state("resume.state")) save_thumb("resume.state");
         paused = true;
         break;
       case SDL_EVENT_DID_ENTER_FOREGROUND: paused = false; t_prev = SDL_GetTicksNS(); due = 0; break;
@@ -4413,9 +4795,12 @@ int main(int argc, char **argv) {
       joy &= (uint8_t)~joy_mask;
     }
     // test runs' presses (--press) as if from the pad (they come once a game frame: --shot runs one a loop)
+    for (int k = 0; k < test_cmds; k++)
+      if (test_cmd[k].cmd && test_frames >= test_cmd[k].frame) run_command(test_cmd[k].cmd), test_cmd[k].cmd = 0;
     for (int k = 0; k < test_presses; k++)
       if (test_frames >= test_press[k].frame && test_frames < test_press[k].frame + test_press[k].hold) joy |= test_press[k].buttons;
     game_buttons(&joy, x_button);
+    if (watch.on) joy = watch_joy(&gb, rom);
     quick_text = quick_text || k[SDL_SCANCODE_Q] || settings.instant_text;
     turbo = turbo || k[SDL_SCANCODE_S] || turbo_arg;
     ff_held = ff || k[SDL_SCANCODE_TAB];
@@ -4455,7 +4840,15 @@ int main(int argc, char **argv) {
     // run none and the next two, a visible hitch every few seconds or more. The game then runs
     // 0.45% fast, which the sound's rate adjustment below takes up. A refresh that came late still
     // catches up.
-    Uint64 now = SDL_GetTicksNS();
+    if (pace_hz > 0) {
+      static Uint64 real0, pics;
+      pace_now += (Uint64)(1e9 / pace_hz);
+      if (!real0) real0 = SDL_GetTicksNS();
+      Uint64 until = real0 + (Uint64)((double)++pics * 1e9 / pace_hz), at = SDL_GetTicksNS();
+      if (pace_real && at < until) SDL_DelayPrecise(until - at);
+      if (pace_real) pace_now = 1000000000ull + SDL_GetTicksNS() - real0;   // (late pictures come late, as they do)
+    }
+    Uint64 now = now_ns();
     double step = (double)(now - t_prev) * GB_FPS / 1e9;
     static double avg_step = 1;
     if (step < 4) avg_step += (step - avg_step) * 0.02;
@@ -4465,7 +4858,8 @@ int main(int argc, char **argv) {
     if (due > 3) due = 3;
     int frames = fast ? settings.ff_speed : (int)(due + 0.5);
     if (locked && !fast && frames == 0 && due > 0.25) frames = 1;
-    if (shot_path || shot_every) frames = 1;   // test pictures (--shot, --shot-every): one game frame a picture
+    if (test_frames < replay_skip) frames = (int)(replay_skip - test_frames < 600 ? replay_skip - test_frames : 600);
+    else if ((test_shots || shot_path || shot_every) && pace_hz <= 0) frames = 1;   // test pictures (--shot, --shot-every): one game frame a picture
     {
       // in the log every 600 refreshes: how many ran no game frame, one, two, three
       static int pace[4], pace_n;
@@ -4520,9 +4914,25 @@ int main(int argc, char **argv) {
       static uint8_t optn_prev;
       uint8_t pad = gb.joy;
       bool optn_open = false;
-      if (rom && rom_is_usa && optn_step(&gb, &optn, optn_prev, &gb.joy, &optn_open)) extra |= REC_OPTN;
+      if (!replay_rec && rom && rom_is_usa && optn_step(&gb, &optn, optn_prev, &gb.joy, &optn_open)) extra |= REC_OPTN;
       optn_prev = pad;
       if (optn_open) spage.on = true;
+      if (replay_rec) {
+        // a recording: the buttons and what the app did before the frame, as it wrote them (headless.c --replay)
+        if (replay_at >= replay_frames) { shot_done = true; break; }
+        const uint8_t *r = replay_rec + REC_HEADER + replay_at * 2;
+        static OptnState ro;
+        gb.joy = r[0], quick_text = (r[1] & REC_INSTANT_TEXT) != 0;
+        run = (r[1] & REC_RUN) != 0, glide = (r[1] & REC_GLIDE) != 0, whole = (r[1] & REC_WORLD) != 0;
+        if (r[1] & REC_MENU) field_menu_open(&gb);
+        if (r[1] & REC_SORT_MASK) {
+          static uint8_t rank[256];
+          panel_item_rank(&gb, rank);
+          bag_sort(&gb, ((r[1] & REC_SORT_MASK) >> REC_SORT_SHIFT) - 1, rank);
+        }
+        if (r[1] & REC_OPTN) optn_step(&gb, &ro, replay_at ? r[-2] : 0, &gb.joy, NULL);
+        replay_at++;
+      }
       rec_frame(pad, (quick_text ? REC_INSTANT_TEXT : 0) | (run ? REC_RUN : 0) | (glide ? REC_GLIDE : 0) | (whole ? REC_WORLD : 0) | extra);
       if (quick_text) instant_text_step(&gb);
       gb.run_armed = run;
@@ -4533,7 +4943,7 @@ int main(int argc, char **argv) {
       if (hooks_mode() == HOOK_ON) keep_good_state();
       if (hooks_restart_due && !hook_c_busy()) hooks_start();
       panel_track(&gb);
-      ra_frame();
+      if (!replay_rec) ra_frame();
       if (rewind_hist && rewind_buf && !hook_c_busy() && ++rewind_tick >= 3) {
         rewind_tick = 0;
         gb_state_save(&gb, rewind_buf);
@@ -4546,7 +4956,7 @@ int main(int argc, char **argv) {
     }
     if (frames) share_frame();
     // HD Enhanced between game frames: where this display frame falls between the last two
-    flat_alpha = fast || locked || shot_path || shot_every || start.on ? 1 : (float)fmin(fmax(0.5 + due, 0), 1);
+    flat_alpha = fast || locked || (test_shots && pace_hz <= 0) || start.on ? 1 : (float)fmin(fmax(0.5 + due, 0), 1);
     build_panel_page();
     take_toasts();
 
@@ -4570,13 +4980,14 @@ int main(int argc, char **argv) {
       fps_frames = 0;
       fps_t = now;
     }
-    present(ren, tex, fps);
+    if (test_frames >= replay_skip) present(ren, tex, fps);
+    if (watch.on && hd2d_scene && watch_look(&gb, rom, hd2d_scene, hd2d_shown)) running = false;
     if (shot_done) running = false;
   }
 
   save_sram(false);
   rec_stop();
-  if (settings.resume && !start_active() && save_state("resume.state")) save_thumb("resume.state");
+  if (resume_worth() && save_state("resume.state")) save_thumb("resume.state");
   if (hooks_mode() != HOOK_OFF) hooks_report(stdout, false);
   ra_game_end();
   SDL_DestroyTexture(tex);

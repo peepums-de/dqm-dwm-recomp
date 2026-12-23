@@ -16,9 +16,9 @@ KEYS = ["010 011 012 013 014 015 016 017", "020 021 022 023 024 025 026 027", "0
         "01c 01d 061 062 063 064 01e 01f", "02c 02d 055 056 057 058 02e 02f", "03c 03d 065 066 067 068 03e 03f"]
 WALL_H = 40                  # the curtains' height (hd2d_scene.c upright_walls)
 WALL_Z, BACK_Z = 40, 40      # the wall's front, the back's
-SEAT, SEAT_FRONT = 12, 53    # the seat's height, its front
+SEAT, SEAT_FRONT = 6, 53     # the seat's height, its front (12 until round 23: whoever sat on it hid the crest)
 LEDGE = 17                   # the pedestals' height
-TOP = 39                     # the crest's top, just under the wall's
+TOP = 52                     # the crest's top: over the wall, or the big slime on the seat hid it (39 until 12-23, round 23)
 RED, BLACK = (3.5, 0.5), (0.5, 0.5)
 tris = []
 

@@ -3,6 +3,10 @@
 #
 #   python tools/tiles/scene.py build MM        catalog + scenes/MM.txt fixes -> tools/tiles/levels/MM.txt
 #                                               (what the port builds from) and local/scenes/MM.json
+#                                               and each other version of its screens (ver_MM_X_Y_vN.bin, tools/
+#                                               tiles/coverage.py dump: a door open, a stall, a warp there):
+#                                               its own grids in the levels file, told by the screen's tiles
+#   MM can be a version (02_2_0_v1) for at, overlay, check and proof (state local/cov/MM_X_Y_vN.state).
 #   python tools/tiles/scene.py at MM C R       one tile: key, palette, role, level, and the line that decided it
 #   python tools/tiles/scene.py overlay MM      local/scenes/MM_overlay.png: tinted by level, roles marked
 #   python tools/tiles/scene.py check MM        the port's own build (DWM_HD2D_SCENE_DUMP) against the scene:
@@ -36,8 +40,8 @@ K_VOID, K_FLOOR, K_WALL, K_WATER, K_LEAVES, K_BANK, K_BUSH, K_SKY = range(8)
 WALK = (K_FLOOR, K_BANK, K_BUSH, K_WATER)
 # a tile's role as the port reads it (Hd2dLevels.roles)
 ROLE_CHARS = {"ground": "g", "face": "f", "top": "t", "void": "v", "liquid": "q", "edge": "e", "canopy": "c", "backdrop": "b", "backwall": "w",
-              "fringe": "r", "box": "x",
-              "bush": "c", "stairs": "g", "object": "f"}
+              "fringe": "r", "shore": "y", "box": "x",
+              "bush": "c", "stairs": "g", "object": "f", "slope": "s"}
 
 
 def keys_of(spec):
@@ -104,8 +108,38 @@ def load_fixes(m):
     return fixes
 
 
-def dump_of(m):
+VER = None   # a version of one screen, "X_Y_vN": what every step below reads instead of the map's first picture
+
+
+def dump_of(m, first=False):
+    if VER and not first: return Dump(os.path.join(ROOT, "local/tiles/ver_%02x_%s.bin" % (m, VER)))
     return Dump(os.path.join(ROOT, "local/tiles/map_%02x.bin" % m))
+
+
+def tag(m):
+    return "%02x_%s" % (m, VER) if VER else "%02x" % m
+
+
+def versions(m):
+    """["X_Y_vN"] whose picture isn't the map's own dump's"""
+    d, out = dump_of(m, True), []
+    for p in sorted(glob.glob(os.path.join(ROOT, "local", "tiles", "ver_%02x_*.bin" % m))):
+        v = os.path.basename(p)[7:-4]
+        x, y = (int(k) for k in v.split("_")[:2])
+        if Dump(p).screens[y * 4 + x][1:3] != d.screens[y * 4 + x][1:3]: out.append(v)
+    return out
+
+
+def screen_sig(s):
+    """what tells a screen's versions apart (hd2d_scene.c block_sig): 16 bits of an FNV-1a hash for each
+    16 x 16 block (its four tiles, then their attributes), in hex"""
+    out = ""
+    for b in range(80):
+        h = 0x811c9dc5
+        for part in s[1:3]:
+            for q in range(4): h = ((h ^ part[(b // 10 * 2 + q // 2) * TW + b % 10 * 2 + q % 2]) * 0x01000193) & 0xffffffff
+        out += "%04x" % ((h >> 16 ^ h) & 0xffff)
+    return out
 
 
 def classify(m):
@@ -142,9 +176,28 @@ def classify(m):
     for f in load_fixes(m):
         for y in range(f["r"][0], f["r"][1] + 1):
             for x in range(f["c"][0], f["c"][1] + 1):
-                if 0 <= y < th and 0 <= x < tw and t[y][x]:
+                if 0 <= y < th and 0 <= x < tw and t[y][x] and fix_holds(f, m, d, t[y][x], x, y, fam):
+                    if f["role"] == "keep": continue   # (only its level=: what the tile is stays the catalog's)
                     t[y][x].update(role=f["role"], what=f["what"], params=f["params"], why=f["src"])
     return d, fam, t, objs
+
+
+_first = {}
+
+
+def fix_holds(f, m, d, c, x, y, fam):
+    """a fix is written for the map's first picture: in another version it holds where the tile is the
+    same, has no role of its own or one of the same kind (a warp's swirl on the floor). ver=X_Y_vN: that
+    version only (12-23, round 23)"""
+    if "ver" in f["params"]: return f["params"]["ver"] == VER
+    if not VER: return True
+    if m not in _first: _first[m] = dump_of(m, True)
+    a, b = _first[m].at(x, y), d.at(x, y)
+    if a == b: return True
+    if not a or not c["role"]: return bool(a)
+    key, pal = ((a[1] >> 3) & 1) << 8 | a[0], a[1] & 7
+    was = [l["role"] for l in fam["lines"] if key in l["keys"] and l["pal"] in (pal, None)] if fam else []
+    return bool(was) and was[0] == c["role"]
 
 
 def host(c):
@@ -152,11 +205,71 @@ def host(c):
     if not c or not c["role"]: return None
     if c["role"] == "decal": return c["params"].get("on", "face")
     if c["role"] in ("edge", "object"): return "face"
-    if c["role"] in ("stairs", "bush", "box"): return "ground"
+    if c["role"] in ("stairs", "bush", "box", "slope"): return "ground"
     return c["role"]
 
 
 def build(m, quiet=False):
+    """the map's levels file: its first picture, then the grids of each other version's screen"""
+    global VER
+    keep, VER = VER, None
+    first = build_one(m, quiet)
+    letters = dict(first["levels"])       # (a version's own heights get letters after the map's)
+    parts, out = [], first
+    d0 = dump_of(m)
+    for v in versions(m) if first["family"] else []:
+        VER = v
+        s = build_one(m, quiet)
+        for h in s["levels"].values():
+            if h not in letters.values(): letters[chr(65 + len(letters))] = h
+        to = {k: next(q for q in letters if letters[q] == h) for k, h in s["levels"].items()}
+        s["grid"] = ["".join(to.get(c, c) for c in row) for row in s["grid"]]
+        s["levels"] = letters
+        json.dump(s, open(os.path.join(OUT, tag(m) + ".json"), "w"))
+        x, y = (int(k) for k in v.split("_")[:2])
+        cut = lambda rows: [r[x * TW:x * TW + TW] for r in rows[y * TH:y * TH + TH]]
+        parts.append((v, x, y, screen_sig(dump_of(m).screens[y * 4 + x]), cut(s["grid"]), cut(s["roles"])))
+        other = sorted({(c // TW, r // TH) for r in range(s["h"]) for c in range(s["w"]) if (c // TW, r // TH) != (x, y)
+                        and (s["grid"][r][c], s["roles"][r][c]) != (first["grid"][r][c], first["roles"][r][c])})
+        if other and not quiet: print("  %s would change screens %s too: they keep the first version's grids" % (v, other))
+        if v == keep: out = s
+    VER = None
+    write_levels(m, first, letters, d0, parts)
+    VER = keep
+    return out
+
+
+def write_levels(m, s, letters, d, parts):
+    fam = load_catalogs().get(d.tileset)
+    os.makedirs(tiles.LEVELS, exist_ok=True)
+    with open(os.path.join(tiles.LEVELS, "%02x.txt" % m), "w") as f:
+        f.write("# map %02x, tileset %s: written by tools/tiles/scene.py build from tools/tiles/catalog/%s.txt and\n"
+                "# tools/tiles/scenes/%02x.txt. Don't edit: fix the catalog or the scene file and build again.\n" % (
+                    m, d.tileset, fam["name"] if fam else "?", m))
+        f.write("map %02x\n" % m)
+        if fam and fam["view"] != "room": f.write("view %s\n" % fam["view"])
+        for k in letters: f.write("level %s %d\n" % (k, letters[k]))
+        f.write("grid\n" + "".join(r + "\n" for r in s["grid"]))
+        f.write("roles\n" + "".join(r + "\n" for r in s["roles"]))
+        # what tells the screens apart, and a role a tile number for a screen that is none of them: never
+        # open sky where the catalog has another reading
+        for i, scr in enumerate(d.screens):
+            if scr: f.write("screen %d_%d %s\n" % (i % 4, i // 4, screen_sig(scr)))
+        keys = ["?"] * 512
+        for l in (fam["lines"] if fam else []):
+            ch = "l" if l["what"].startswith("ladder") else "h" if l["params"].get("on") == "ground" else "d" if l["role"] == "decal" else \
+                 "k" if l["params"].get("rim") else "m" if l["what"] == "mist" else ROLE_CHARS.get(l["role"], "?")
+            for k in l["keys"]:
+                if keys[k] in "?v": keys[k] = ch
+        for st in (fam["stamps"] if fam else []):
+            for k in (k for row in st["cells"] for k in row if k is not None):
+                if keys[k] == "?": keys[k] = "h" if st["params"].get("on") == "ground" else "d"
+        for i in range(0, 512, 64): f.write("keys %s\n" % "".join(keys[i:i + 64]))
+        for v, x, y, h, grid, roles in parts:
+            f.write("version %s %s\ngrid\n" % (v, h) + "".join(r + "\n" for r in grid) + "roles\n" + "".join(r + "\n" for r in roles))
+
+
+def build_one(m, quiet=False):
     d, fam, t, objs = classify(m)
     th, tw = len(t), len(t[0])
     H = lambda x, y: host(t[y][x]) if 0 <= x < tw and 0 <= y < th else None
@@ -198,6 +311,22 @@ def build(m, quiet=False):
         adj[a].append((b, -dh))
         adj[b].append((a, dh))
     height, cycles = {}, []
+    if VER and drop:
+        # another version of one screen (12-23, round 23): the platforms the first picture has keep their
+        # heights; a new one hangs from the nearest of them (a ladder's word first, then the least drop:
+        # 01's landing took the 96 px of trunk over its far end for its height, not the 32 under the deck)
+        was, wd = json.load(open(os.path.join(OUT, "%02x.json" % m))), dump_of(m, True)
+        pin = collections.defaultdict(collections.Counter)
+        for y in range(th):
+            for x in range(tw):
+                if comp[y][x] >= 0 and was["comp"][y][x] >= 0 and wd.at(x, y) == d.at(x, y): pin[comp[y][x]][was["levels"][was["grid"][y][x]]] += 1
+        for c, k in pin.items(): height[c] = k.most_common(1)[0][0]
+        while True:
+            near = [(max(votes[p].values()) < 100, dh, p) for p, dh in drop.items() if (p[0] in height) != (p[1] in height)]
+            if not near: break
+            _, dh, (a, b) = min(near)
+            if a in height: height[b] = height[a] - dh
+            else: height[a] = height[b] + dh
     for start in range(n):
         if start in height or start not in adj: continue
         group, q = {start: 0}, [start]
@@ -278,7 +407,8 @@ def build(m, quiet=False):
         if "level" in f["params"]:
             for y in range(f["r"][0], f["r"][1] + 1):
                 lv = f["params"]["level"]
-                for x in range(f["c"][0], f["c"][1] + 1): grid[y][x] = letter[int(lv)] if lv.lstrip("-").isdigit() else lv
+                for x in range(f["c"][0], f["c"][1] + 1):
+                    if t[y][x] and t[y][x]["why"] == f["src"]: grid[y][x] = letter[int(lv)] if lv.lstrip("-").isdigit() else lv
     roles = [["?"] * tw for _ in range(th)]
     for y in range(th):
         for x in range(tw):
@@ -291,22 +421,11 @@ def build(m, quiet=False):
                 else: ch = "d"
             elif r == "face" and c["what"] == "mist": ch = "m"
             elif r == "face" and c["params"].get("rim"): ch = "k"   # a platform's own front edge
+            elif r in ("ground", "face") and c["params"].get("brink"): ch = {"ground": "j", "face": "i"}[r]
             else: ch = ROLE_CHARS.get(r, "?")
             # the trunk's edge (bark with no platform over or under it): one upright pillar (p, n mist)
             if fam and fam["view"] == "tree" and (x, y) in pillar: ch = {"f": "p", "m": "n"}.get(ch, ch)
             roles[y][x] = ch
-    os.makedirs(tiles.LEVELS, exist_ok=True)
-    with open(os.path.join(tiles.LEVELS, "%02x.txt" % m), "w") as f:
-        f.write("# map %02x, tileset %s: written by tools/tiles/scene.py build from tools/tiles/catalog/%s.txt and\n"
-                "# tools/tiles/scenes/%02x.txt. Don't edit: fix the catalog or the scene file and build again.\n" % (
-                    m, d.tileset, fam["name"] if fam else "?", m))
-        f.write("map %02x\n" % m)
-        if fam and fam["view"] != "room": f.write("view %s\n" % fam["view"])
-        for h in levels: f.write("level %s %d\n" % (letter[h], h))
-        f.write("grid\n")
-        for row in grid: f.write("".join(row) + "\n")
-        f.write("roles\n")
-        for row in roles: f.write("".join(row) + "\n")
     os.makedirs(OUT, exist_ok=True)
     scene = {"map": m, "tileset": d.tileset, "family": fam["name"] if fam else None, "w": tw, "h": th,
              "levels": {letter[h]: h for h in levels}, "grid": ["".join(r) for r in grid], "roles": ["".join(r) for r in roles],
@@ -314,11 +433,11 @@ def build(m, quiet=False):
              "drops": {"%d>%d" % k: v for k, v in drop.items()}, "conflicts": conflicts, "cycles": cycles,
              "tiles": [[{k: c[k] for k in ("key", "pal", "kind", "role", "what", "why", "obj")} if c else None for c in row] for row in t],
              "comp": comp, "objects": objs}
-    json.dump(scene, open(os.path.join(OUT, "%02x.json" % m), "w"))
+    json.dump(scene, open(os.path.join(OUT, tag(m) + ".json"), "w"))
     if not quiet:
         unl = collections.Counter("%03x@%d" % (c["key"], c["pal"]) for row in t for c in row if c and not c["role"])
-        print("map %02x (%s, %s): %d platforms, levels %s, %d objects, %d unlabelled keys%s" % (
-            m, d.tileset, fam["name"] if fam else "no catalog", n, levels, len(objs), len(unl),
+        print("map %s (%s, %s): %d platforms, levels %s, %d objects, %d unlabelled keys%s" % (
+            tag(m), d.tileset, fam["name"] if fam else "no catalog", n, levels, len(objs), len(unl),
             (": " + " ".join(k for k, _ in unl.most_common(12))) if unl else ""))
         for k, v in conflicts.items(): print("  drop disagreement %s: %s (px: votes; ladders count 100)" % (k, v))
         for c in cycles: print("  cycle %d-%d off by %d px" % c)
@@ -329,7 +448,7 @@ def build(m, quiet=False):
 
 
 def load_scene(m):
-    p = os.path.join(OUT, "%02x.json" % m)
+    p = os.path.join(OUT, tag(m) + ".json")
     return json.load(open(p)) if os.path.exists(p) else build(m, quiet=True)
 
 
@@ -411,6 +530,9 @@ def overlay(m, S=3, fails=()):
 
 
 def states(m):
+    if VER:
+        name = "%02x_%s.state" % (m, VER)
+        return [p for p in (os.path.join(ROOT, "local", "cov", name), os.path.join(OUT, "states", "map_" + name)) if os.path.exists(p)][:1]
     return sorted(p for p in glob.glob(os.path.join(OUT, "states", "map_%02x_*.state" % m)) if not p.endswith("_w.state"))
 
 
@@ -469,9 +591,9 @@ def render(state, out, view=None, data=None, size="1280x720", env_extra=None, fr
 def scene_dump(m):
     st = states(m)
     if not st: sys.exit("no states in local/scenes/states for map %02x" % m)
-    path = os.path.join(OUT, "%02x.scn" % m)
+    path = os.path.join(OUT, tag(m) + ".scn")
     if os.path.exists(path): os.remove(path)
-    p = render(st[0], os.path.join(OUT, "dump_%02x.png" % m), size="320x180", env_extra={"DWM_HD2D_SCENE_DUMP": path}, frame=3)
+    p = render(st[0], os.path.join(OUT, "dump_%s.png" % tag(m)), size="320x180", env_extra={"DWM_HD2D_SCENE_DUMP": path}, frame=3)
     p.wait(timeout=180)
     b = open(path, "rb").read()
     assert b[:7] == b"DWMSCN1"
@@ -487,9 +609,9 @@ def scene_dump(m):
 def dump_file(m, env, ext):
     st = states(m)
     if not st: sys.exit("no states in local/scenes/states for map %02x" % m)
-    path = os.path.join(OUT, "%02x.%s" % (m, ext))
+    path = os.path.join(OUT, "%s.%s" % (tag(m), ext))
     if os.path.exists(path): os.remove(path)
-    render(st[0], os.path.join(OUT, "dump_%02x.png" % m), size="320x180", env_extra={env: path}, frame=3).wait(timeout=180)
+    render(st[0], os.path.join(OUT, "dump_%s.png" % tag(m)), size="320x180", env_extra={env: path}, frame=3).wait(timeout=180)
     return open(path, "rb").read()
 
 
@@ -516,9 +638,9 @@ def sky_fails(m):
         for i, k in enumerate(kinds):
             if label(i % tw, i // tw) == "sky" and k != K_SKY: fails.append(("W3", i % tw, i // tw, "sky tile built solid (kind %d)" % k))
         return fails
-    s = build(m, quiet=True)
+    s = build_one(m, quiet=True) if not VER else build(m, quiet=True)
     cls = scene_dump(m)[2]
-    mat = open(os.path.join(OUT, "%02x.scn" % m), "rb").read()[-W * H:]   # (the dump's last part: each pixel's material)
+    mat = open(os.path.join(OUT, tag(m) + ".scn"), "rb").read()[-W * H:]   # (the dump's last part: each pixel's material)
     wet = collections.Counter((i % W // 8, i // W // 8) for i in range(W * H) if mat[i] == 128)
     fails += [("W3", c, r, "%d pixels of water" % n) for (c, r), n in sorted(wet.items())]
     num, air, st = bytearray(W * H), bytearray(W * H), []
@@ -547,7 +669,10 @@ def check(m, quiet=False):
             print("map %02x: W3 %s (not built from roles: no other check)" % (m, "%d FAIL" % len(w3) if w3 else "ok"))
             for f in w3[:40]: print("  %s c%d r%d: %s" % f)
         return w3, {"W3": len(w3)}, {}
-    s = build(m, quiet=True)
+    if dump_of(m).tileset not in load_catalogs():   # (nor any label a check reads: 5e, all white; round 23)
+        if not quiet: print("map %02x: nothing to check (not built from roles, no open sky)" % m)
+        return [], {}, {}
+    s = build_one(m, quiet=True) if not VER else build(m, quiet=True)
     W, H, cls, lift, plane, height = scene_dump(m)
     tw, th = s["w"], s["h"]
     assert W == tw * 8 and H == th * 8, "the dump and the scene differ in size"
@@ -633,6 +758,7 @@ def proof(m, user=False, notes=()):
     jobs = []
     for st in states(m):
         name = os.path.basename(st)[:-6]          # map_MM_X_Y
+        if not name.startswith("map_"): name = "map_" + name
         sx, sy = (int(v) for v in name.split("_")[2:4])
         shots = {"game": None, "side": "15,70,2.2", "top": "89,0,1.4"}
         if user: shots = {"game": None, "side": "15,70,2.2"}
@@ -666,7 +792,7 @@ def proof(m, user=False, notes=()):
             sheet.paste(p, (X + (PW - p.size[0]) // 2, Y + 22))
             dr.text((X, Y + 4), title, fill=(230, 230, 230))
         y = rows * (PH + 30) + 12
-        lines = ["map %02x screen %d,%d" % (m, sx, sy)]
+        lines = ["map %s screen %d,%d" % (tag(m), sx, sy)]
         if not user:
             lines.append("checks: " + "  ".join("%s %s" % (k, "ok" if v == 0 else v if isinstance(v, str) else "%d FAIL" % v) for k, v in summary.items()) +
                          "   walkable kept flat: " + " ".join("%s %s" % kv for kv in walk.items()))
@@ -787,12 +913,13 @@ def sheets(m, S=5):
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if len(sys.argv) > 2 and "_" in sys.argv[2]: sys.argv[2], VER = sys.argv[2].split("_", 1)   # a version: 02_2_0_v1
     if cmd == "build": build(int(sys.argv[2], 16))
     elif cmd == "at": at(int(sys.argv[2], 16), int(sys.argv[3]), int(sys.argv[4]))
     elif cmd == "overlay":
         m = int(sys.argv[2], 16)
         os.makedirs(OUT, exist_ok=True)
-        p = os.path.join(OUT, "%02x_overlay.png" % m)
+        p = os.path.join(OUT, tag(m) + "_overlay.png")
         overlay(m).save(p)
         print(p)
     elif cmd == "check": sys.exit(1 if check(int(sys.argv[2], 16))[0] else 0)

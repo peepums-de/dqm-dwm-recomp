@@ -24,6 +24,7 @@ enum {
   HD2D_SPRITES_MAX = 400,                   // the field's 40 and the other screens' people (hd2d/world.h)
   HD2D_ATLAS_W = 256, HD2D_ATLAS_H = 256,
   HD2D_FOLIAGE_MAX = 1024,
+  HD2D_HEAPS_MAX = (HD2D_MAX_W / 16) * (HD2D_MAX_H / 16),
   HD2D_SIDE_PATS = 48,                      // the pieces of front a room's side walls show
   HD2D_FLAT_SPRITES_MAX = 640,              // HD Enhanced: the field's 40 and every ghost screen's
   HD2D_FLAT_ATLAS_W = 256, HD2D_FLAT_ATLAS_H = 320,
@@ -74,7 +75,10 @@ typedef struct {
   // 0: the card stands up. Else it lies flat on the ground, which is flat - 1 high: a warp's swirl,
   // drawn over the floor's own swirl (tiles of material flat); z is then its bottom row, lift 0
   float flat;
+  bool behind;                  // right behind a wall: its legs are behind the wall, showing faintly through it
 } Hd2dSprite;
+
+enum { HD2D_HEAP_DRUM = 2, HD2D_HEAP_PEAK = 3 };
 
 typedef struct {
   // HD Enhanced (set by the caller): the map flat, as the Game Boy draws it, the whole of it at
@@ -112,7 +116,7 @@ typedef struct {
   // the front face of the solid row behind it, its picture in foliage_rgba; the ground there is
   // paved with the ground in front
   int fronts;
-  struct { int16_t x0, x1, z; } front[16];
+  struct { int16_t x0, x1, z; bool out; } front[16];   // out: a wall's outer face over the open sky (sky.face)
   // standing furniture (materials.h HD2D_TM_STAND: a bookshelf, a chest of drawers, a pillar): a
   // column of its tiles, x0..x1, rows z - h .. z, is one picture drawn upright on the front face of a
   // box h tall and a tile deep at its foot (its picture in foliage_rgba); its top shows the
@@ -136,6 +140,12 @@ typedef struct {
   struct { int16_t x, z, w, h, id; } prop[256];
   uint32_t props_version;
   bool bare;                    // the map's ground is a hollow in a prop's picture (08's roots): nothing under or round it, no sides
+  // a gate floor's walls that are things standing in rows (materials.txt gate=, 12-23, round 23): a 16 x 16
+  // block each (its top-left), a round column (form HD2D_HEAP_DRUM: its top's picture at tx, tz, its shaft's
+  // at fx, fz) or two peaks of a mountain (HD2D_HEAP_PEAK), their pictures in foliage_rgba; inner: more of the
+  // same in front of it and to both sides, only its top shows. props_version changes when they do
+  int heaps;
+  struct { int16_t x, z, tx, tz, fx, fz; uint8_t form, kind, tall; bool inner; } heap[HD2D_HEAPS_MAX];
   // dirt mounds (an orange-brown blob in a walkable block) rise as domes you walk through: each a
   // 16 x 16 block (its top-left), mound_h its pixels' heights (16ths of a pixel); their pictures
   // are in foliage_rgba too (a figure standing in one has its feet in it). mounds_version changes
@@ -145,7 +155,11 @@ typedef struct {
   uint8_t mound_h[HD2D_FOLIAGE_MAX][256];
   uint32_t mounds_version;
   float focus_x, focus_z;       // where the camera looks (map pixels), eased after the player
-  float player_x, player_z;     // the player's feet: the focus of the depth of field
+  float talk;                   // 0 to 1: a message is up in 45's palace, whose view goes down for it (hd2d_gl.c; 12-23, round 23)
+  float player_x, player_z;     // the player's feet
+  float sharp_z;                // the row the depth of field is sharp at: the player's, a scene's middle in a script
+  bool crowded;                 // an arena with its crowd (52, 5d): the message window stays below, clear of the people
+  float glow;                   // how much of the bloom and the sun's glare (0 or 1: all of it)
   bool dark;                    // dimmer, warmer light
   float fade;                   // the game's fade: below 0 towards black, above 0 towards white (-1..1)
   // HD Enhanced: the map and figures take the colours the palette registers have (a fade or a
@@ -218,6 +232,12 @@ typedef struct {
   // moat: how deep the ground round an oblique map's platform lies (44's lava, 4b's swamp: one sheet,
   // step 7 where the picture doesn't draw it: the block at hang_x, hang_z again); 0: none
   int moat;
+  // (round: the sheet goes on all round the map, materials.txt place=round: tiles of it picked at random, from the
+  // corners in lava, and now and then the block at spike, -1 none; the paths that leave the map with it; round 23)
+  bool round;
+  bool plain;    // its faces keep the drawing's own colours in the shade (materials.txt shade=none: 4c; round 23)
+  int head;      // how much further up the map the field's camera looks (materials.txt head=N: 48's boss; round 23)
+  int16_t lava[24][2], spike[2];
   uint8_t dusk[HD2D_MAX_W * HD2D_MAX_H];   // the shade between its trees on the ground, 255 deepest; in a room: how warm the shade on its cream floor is
   bool hangs;
   int hang_x, hang_z;
@@ -237,6 +257,13 @@ typedef struct {
   uint8_t bank[HD2D_MAX_W * HD2D_MAX_H];
   float bank_rgb[3];            // their colour, a tone under white
   int bank_version;             // counts up with each one made
+  bool endless;                 // the whole map is one floor tile over and over (5e, all white): the floor goes on out of sight (round 23)
+  // far scenery (tools/tiles/far.txt: 4a's plain and mountains, 3a's clouds and trees): a strip of the game's own
+  // tiles, far_w x far_h pixels (far_w 0: none), upright behind it all over and over to both sides; its first row
+  // stands at the map's row far_top, its last far_loop rows go on below it (hd2d_gl.c, far_fs; round 23)
+  int far_w, far_h, far_top, far_loop;
+  uint32_t far_rgba[256 * 128];
+  int far_version;              // counts up with each one made
   float time;                   // seconds, for water and leaves
   // flag mode: a 16 x 16 block lit up (its top-left in map pixels); the camera and the depth of
   // field go to it instead of the player
@@ -305,9 +332,11 @@ bool hd2d_scene_tiles_dump(const Hd2dScene *v, GB *gb, const char *path);
 // all of it; HD2D_PROP_OPEN a wall that throws no shadow into its room (08's roots); HD2D_PROP_FADE a wall that goes
 // up into the dark, all of it from 40 to 88 high, and throws no longer a shadow than the walls (49's columns);
 // HD2D_PROP_LOW a wall whose shadow is cast by its lowest 24 only (3f's house); HD2D_PROP_SHADE one as _OPEN, its
-// front in the shade (the back of 08's throne); else as furniture. n: how many vertices; NULL for an id there is none of.
+// front in the shade (the back of 08's throne); HD2D_PROP_CLOTH as furniture, its u, v a pixel of the ground's
+// picture (rgba), where an arena's stands have the pattern of their seats (hd2d_scene.c crowd_colours); HD2D_PROP_GROUND the same, lit as the floor beside it (52's sand under its front wall); HD2D_PROP_DEEP a wall that goes down into the clouds (45's columns under its floor); else as furniture. n: how many vertices; NULL for an id there is none of.
 enum { HD2D_PROP_FLAME = 1, HD2D_PROP_GLOW = 2, HD2D_PROP_WALL = 3, HD2D_PROP_FIGURE = 4, HD2D_PROP_RIM = 5, HD2D_PROP_WARM = 6,
-       HD2D_PROP_NO_SHADOW = 9, HD2D_PROP_OPEN = 10, HD2D_PROP_FADE = 11, HD2D_PROP_LOW = 12, HD2D_PROP_SHADE = 13 };   // as HD2D_PROP_FIGURE, casting none (4f's candelabra: dashes on its dark stone; 12-22 round 20)
+       HD2D_PROP_NO_SHADOW = 9, HD2D_PROP_OPEN = 10, HD2D_PROP_FADE = 11, HD2D_PROP_LOW = 12, HD2D_PROP_SHADE = 13, HD2D_PROP_CLOTH = 14, HD2D_PROP_GROUND = 15,
+       HD2D_PROP_ROCK = 16 /* as _FIGURE, lighter on the side to the sun: Hd2dScene.heap */, HD2D_PROP_DEEP = 17 };   // as HD2D_PROP_FIGURE, casting none (4f's candelabra: dashes on its dark stone; 12-22 round 20)
 typedef struct { float x, y, z, u, v, nx, ny, nz; uint32_t rgb; } Hd2dPropVert;
 const Hd2dPropVert *hd2d_prop_mesh(int id, int *n);
 bool hd2d_prop_stood_on(int id);   // whether a figure stands on it (its json's "tops")
@@ -322,6 +351,8 @@ float hd2d_floor_view(const Hd2dScene *v, float z);
 bool hd2d_gl_ready(void);
 // Draws the scene into the bound framebuffer's rectangle (x, y, w, h in pixels, y from the top of a
 // framebuffer fb_h tall) and puts back the GL state SDL's renderer relies on.
+typedef struct { bool on; float bloom; int over, nan; } Hd2dProbe;   // tests (app.c --flicker)
+extern Hd2dProbe hd2d_gl_probe;
 bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h);
 // Where a point of the plane (map pixels, y up) was on the last picture drawn: 0..1 across and
 // down the rectangle. False before anything was drawn or behind the camera.

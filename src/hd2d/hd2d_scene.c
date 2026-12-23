@@ -18,6 +18,7 @@
 #include "hd2d/world.h"
 #include "hooks/hooks.h"
 #include <math.h>
+#include <time.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,14 @@ enum {
 // a tile's kind
 // K_BANK: the dry part of a solid block that is mostly shore (a bank going down to the water);
 // K_BUSH: a walkable clump of leaves (the player walks through it), lower than a tree
+// (a trace's clock: Android has timespec_get from version 10 only)
+static void trace_clock(struct timespec *t) {
+#ifdef __ANDROID__
+  clock_gettime(CLOCK_MONOTONIC, t);
+#else
+  timespec_get(t, TIME_UTC);
+#endif
+}
 enum { K_VOID, K_FLOOR, K_WALL, K_WATER, K_LEAVES, K_BANK, K_BUSH, K_SKY };
 
 typedef struct {
@@ -258,6 +267,16 @@ static bool load_map(GB *gb) {
   gb_state_load(gb, saved, n);
   free(saved);
   fill_missing_screens();
+  // (screens nobody comes to, materials.txt empty=: the dark outside, the tile in the corner of the first of the others)
+  for (size_t k = 0; cache.table && cache.bank && k < sizeof hd2d_empty_screens / sizeof hd2d_empty_screens[0]; k++)
+    for (int i = 0; i < 16 && hd2d_empty_screens[k].bank == cache.bank && hd2d_empty_screens[k].entry == cache.entry; i++)
+      if (hd2d_empty_screens[k].screens >> i & 1 && cache.s[i].ok) {
+        int from = 0;
+        while (from < 15 && (hd2d_empty_screens[k].screens >> from & 1 || !cache.s[from].ok)) from++;
+        const Screen *o = &cache.s[from];
+        memset(cache.s[i].tile, o->tile[0][0], sizeof cache.s[i].tile), memset(cache.s[i].attr, o->attr[0][0], sizeof cache.s[i].attr);
+        memcpy(cache.s[i].pal, o->pal, sizeof o->pal);
+      }
   cache.version++;
   return true;
 }
@@ -369,7 +388,7 @@ static uint16_t map_colour(GB *gb, uint8_t lcdc, int x, int y) {
 // in from them (the same colour inside its outline stays; its foot stands on the ground, not an
 // edge the background comes in from). The picture: map pixels x0, y0, w x h (at most CUT_MAX
 // square); cut: w x h, true where cut away.
-enum { CUT_MAX = 128 };
+enum { CUT_MAX = 160 };   // (a whole screen: the arenas, 52 and 5d; round 23)
 static void cut_background(GB *gb, uint8_t lcdc, int x0, int y0, int w, int h, bool *cut) {
   static uint16_t c[CUT_MAX * CUT_MAX];
   static int stack[CUT_MAX * CUT_MAX];
@@ -408,11 +427,13 @@ static bool anchor_at(int tx, int ty, uint16_t anchor) {
   return s->ok && (((s->attr[ty % TH][tx % TW] >> 3) & 1) << 8 | s->tile[ty % TH][tx % TW]) == anchor;
 }
 
-// all of a w x h piece's tiles from (tx, ty), top row first (0xffff: any tile, or none)
+// all of a w x h piece's tiles from (tx, ty), top row first (0xffff: any tile, or none; KEY_CROWD: any
+// tile, but the piece's: a seat of the arena's stands, whoever sits there or nobody; 12-23, round 23)
+enum { KEY_ANY = 0xffff, KEY_CROWD = 0xfffe };
 static bool keys_at(int tx, int ty, int w, int h, const uint16_t *keys) {
   for (int j = 0; j < h; j++)
     for (int i = 0; i < w; i++)
-      if (keys[j * w + i] != 0xffff && !anchor_at(tx + i, ty + j, keys[j * w + i])) return false;
+      if (keys[j * w + i] < KEY_CROWD && !anchor_at(tx + i, ty + j, keys[j * w + i])) return false;
   return true;
 }
 
@@ -480,7 +501,7 @@ static void prop_tops(Hd2dScene *v) {
           float wc = ((bx - ax) * (pz - az) - (px - ax) * (bz - az)) / d;
           if (wb < 0 || wc < 0 || wb + wc > 1) continue;
           float y = a->y + (b->y - a->y) * wb + (c->y - a->y) * wc;
-          int hy = (int)lroundf(fminf(fmaxf(y, 0), 120)), most = hd2d_props[v->prop[k].id].tops;
+          int hy = (int)lroundf(fminf(fmaxf(y, 0), 120)), most = hd2d_props[v->prop[k].id].tops & 63;
           if (most > 1 && hy > most) continue;   // (its seat: never up on its back)
           if (hy > prop_top[z * W + x]) prop_top[z * W + x] = (uint8_t)hy;
         }
@@ -533,7 +554,7 @@ static void shape_props(Hd2dScene *v, GB *gb, uint8_t lcdc) {
     if (!pd->count || pd->bank != cache.bank || pd->entry != cache.entry || pd->w * 8 > CUT_MAX || pd->h * 8 > CUT_MAX) continue;
     for (int ty = 0; ty + pd->h <= THm; ty++)
       for (int tx = 0; tx + pd->w <= TWm; tx++) {
-        if (!anchor_at(tx, ty, pd->anchor) || v->props >= (int)(sizeof v->prop / sizeof v->prop[0])) continue;
+        if ((pd->anchor < KEY_CROWD && !anchor_at(tx, ty, pd->anchor)) || v->props >= (int)(sizeof v->prop / sizeof v->prop[0])) continue;
         if (pd->keys && !keys_at(tx, ty, pd->w, pd->h, pd->keys)) continue;
         int x0 = tx * 8, y0 = ty * 8, w = pd->w * 8, h = pd->h * 8;
         // the background: as trimmed in the studio, or the port's own rule
@@ -571,6 +592,13 @@ static void shape_props(Hd2dScene *v, GB *gb, uint8_t lcdc) {
           for (int y = cz0; y < cz1 && own; y += 8)
             for (int x = cx0; x < cx1 && own; x += 8) own = prop_owns(pd, (x - x0) / 8, (y - y0) / 8);
           if (own) v->card[c] = v->card[--v->cards];
+          else c++;
+        }
+        // (nor a counter's front read into a row of its tiles: 2f's stools before the table; 12-23, round 23)
+        for (int c = 0; c < v->fronts;) {
+          int fx = v->front[c].x0 > x0 ? v->front[c].x0 : x0, fz = v->front[c].z;
+          bool own = fx < v->front[c].x1 && fx < x0 + w && fz >= y0 && fz < y0 + h && prop_owns(pd, (fx - x0) / 8, (fz - y0) / 8);
+          if (own) v->front[c] = v->front[--v->fronts];
           else c++;
         }
         // (nor a door set in its wall: the prop has it)
@@ -630,10 +658,73 @@ static void apply_tree(Hd2dScene *v, const Hd2dLevels *L, uint8_t *cls, int16_t 
 static void seed_levels(const Hd2dScene *v, const uint8_t *cls, int map, const char *path);
 
 // the map's levels file (tools/tiles/levels/MM.txt, materials.h hd2d_levels), if it has one
+//
+// Its grids are by position, made from one picture of each screen; a screen has others (a stall put up, a
+// door open, a warp: the story picks one, coverage.py). What is really there is told by the screen's own
+// tiles: the version with the most blocks the same gives its grids, and a block that is not that
+// version's takes its tile numbers' roles (12-23, round 23: 02's stall and 04's bridge were built as the
+// open sky the first picture has there).
+static uint8_t shore[(HD2D_MAX_W / 8) * (HD2D_MAX_H / 8)];   // levels_of: a leaf tile that lies flat (role s; an r everywhere else)
+
+static uint16_t block_sig(const Screen *s, int b) {
+  uint32_t h = 0x811c9dc5u;
+  for (int p = 0; p < 2; p++)
+    for (int q = 0; q < 4; q++) h = (h ^ (p ? s->attr : s->tile)[b / 10 * 2 + q / 2][b % 10 * 2 + q % 2]) * 0x01000193u;
+  return (uint16_t)(h >> 16 ^ h);
+}
+
 static const Hd2dLevels *levels_of(int map, int tw, int th) {
-  for (size_t i = 0; i < sizeof hd2d_levels / sizeof *hd2d_levels; i++)
-    if (hd2d_levels[i].grid && hd2d_levels[i].map == map && hd2d_levels[i].w == tw && hd2d_levels[i].h == th) return &hd2d_levels[i];
-  return NULL;
+  static Hd2dLevels cur;
+  static char grid[(HD2D_MAX_W / 8) * (HD2D_MAX_H / 8) + 1], roles[sizeof grid];
+  const Hd2dLevels *L = NULL;
+  for (size_t i = 0; i < sizeof hd2d_levels / sizeof *hd2d_levels && !L; i++)
+    if (hd2d_levels[i].grid && hd2d_levels[i].map == map && hd2d_levels[i].w == tw && hd2d_levels[i].h == th) L = &hd2d_levels[i];
+  if (!L || !L->roles) return L;
+  const char *by_key = NULL;
+  for (size_t i = 0; i < sizeof hd2d_levels_keys / sizeof *hd2d_levels_keys && !by_key; i++)
+    if (hd2d_levels_keys[i].role && hd2d_levels_keys[i].map == map) by_key = hd2d_levels_keys[i].role;
+  memcpy(grid, L->grid, (size_t)(tw * th)), memcpy(roles, L->roles, (size_t)(tw * th));
+  for (int sy = 0; sy < cache.sh; sy++)
+    for (int sx = 0; sx < cache.sw; sx++) {
+      const Screen *s = &cache.s[sy * 4 + sx];
+      if (!s->ok) continue;
+      const Hd2dLevelsScreen *hit = NULL;
+      int most = -1;
+      for (size_t i = 0; i < sizeof hd2d_levels_screens / sizeof *hd2d_levels_screens; i++) {
+        const Hd2dLevelsScreen *e = &hd2d_levels_screens[i];
+        if (e->map != map || e->x != sx || e->y != sy) continue;
+        int n = 0;
+        for (int b = 0; b < 80; b++) n += e->sig[b] == block_sig(s, b);
+        if (n > most) most = n, hit = e;
+      }
+      if (most < 0) continue;   // (a screen the map hasn't, filled from the others)
+      if (getenv("DWM_LEVELS_TRACE")) fprintf(stderr, "levels: map %02x screen %d,%d %s, %d of 80 blocks the same\n", map, sx, sy, hit->grid ? "another version" : "first version", most);
+#define AT(x, y) ((sy * TH + (y)) * tw + sx * TW + (x))
+      for (int i = 0; i < TH * TW && hit->grid; i++)
+        grid[AT(i % TW, i / TW)] = hit->grid[i], roles[AT(i % TW, i / TW)] = hit->roles[i];
+      for (int k = 0; k < TH * TW && most < 80; k++) {
+        int x = k % TW, y = k / TW, i = AT(x, y);
+        if (hit->sig[y / 2 * 10 + x / 2] == block_sig(s, y / 2 * 10 + x / 2)) continue;
+        char r = by_key ? by_key[((s->attr[y][x] >> 3) & 1) << 8 | s->tile[y][x]] : '.';
+        if (r == '.') r = s->tile[y][x] >= cache.threshold ? 'g' : roles[i] == 'v' ? 'f' : roles[i];   // (never open sky by itself)
+        if (r == roles[i] && grid[i] != '?') continue;
+        roles[i] = r;
+        if (r == 'v') { grid[i] = '.'; continue; }
+        char near = 0;   // the level of the nearest tile that has one
+        for (int d = 0; d < tw + th && !near; d++) {
+          const int nx[4] = {-d, d, 0, 0}, ny[4] = {0, 0, d, -d};
+          for (int q = 0; q < 4 && !near; q++) {
+            int gx = sx * TW + x + nx[q], gy = sy * TH + y + ny[q];
+            if (gx >= 0 && gy >= 0 && gx < tw && gy < th && grid[gy * tw + gx] >= 'A' && grid[gy * tw + gx] <= 'Z') near = grid[gy * tw + gx];
+          }
+        }
+        grid[i] = near ? near : '?';
+      }
+#undef AT
+    }
+  for (int i = 0; i < tw * th; i++) shore[i] = roles[i] == 'y', roles[i] = shore[i] ? 'r' : roles[i];
+  cur = *L, cur.grid = grid, cur.roles = roles;
+  return &cur;
 }
 
 enum { C_GROUND, C_FACE, C_TOP, C_SKY, C_WATER };
@@ -853,6 +944,7 @@ static void hang_fringe(Hd2dScene *v, const Hd2dLevels *L, uint8_t *cls, int16_t
       int i = r * W + x;
       if (cls[i] == C_GROUND) from = r, edge[i] = FLAT;
       else if (cls[i] == C_SKY) from = UNSET;
+      else if (shore[(r / 8) * TWm + x / 8]) from = r, edge[i] = FLAT;
       else if (FRINGE(i)) edge[i] = (int16_t)from;
       else from = UNSET;
     }
@@ -864,6 +956,29 @@ static void hang_fringe(Hd2dScene *v, const Hd2dLevels *L, uint8_t *cls, int16_t
       else if (flat) edge[i] = FLAT;
     }
   }
+  // leaves down a ledge's right side (the left sides, seen past the hanging leaves, are whole), the ground going on beside them 24 rows or more past the edge over them, lie along
+  // it, those under its front corner hang from there: hung from the edge over them they stood far behind, and the
+  // ground ended in a straight bare cut (02's right side; 12-23, round 23)
+  bool along = false;   // (materials.txt side=leaves)
+  for (size_t k = 0; cache.table && cache.bank && k < sizeof hd2d_side_tilesets / sizeof hd2d_side_tilesets[0]; k++)
+    along |= hd2d_side_tilesets[k][0] == cache.bank && hd2d_side_tilesets[k][1] == cache.entry;
+  for (int x = 0; x < W && along; x++)
+    for (int r = 1; r < H; r++) {
+      int from = edge[r * W + x], last = -1, e = r;
+      if (from == FLAT || from == UNSET || from != r - 1) continue;
+      for (; e < H && edge[e * W + x] == from; e++) {
+        bool beside = false;
+        for (int d = 1; d <= 16 && !beside && x >= d; d++) {
+          int q = e * W + x - d;
+          if (cls[q] == C_GROUND) beside = true;
+          else if (!FRINGE(q) && cls[q] != C_SKY) break;
+        }
+        if (beside) last = e;
+      }
+      if (last - from >= 24)
+        for (int q = r; q < e; q++) edge[q * W + x] = q <= last ? FLAT : (int16_t)last;
+      r = e - 1;
+    }
   static int16_t near[HD2D_MAX_W];
   for (int r = 0; r < H; r++) {
     for (int x = 0; x < W; x++) {
@@ -946,6 +1061,24 @@ static void hang_fringe(Hd2dScene *v, const Hd2dLevels *L, uint8_t *cls, int16_t
 #undef FRINGE
 }
 
+// ground and rock beside the open air (roles j and i, 4a's brinks): their pixels of the air's colour that join the
+// air are air too, or the platforms had square green tiles round them over what lies behind (round 23)
+static void brink_air(const Hd2dLevels *L, int W, int H, uint8_t *cls) {
+  static int st[HD2D_MAX_W * HD2D_MAX_H];
+  int sp = 0;
+  for (int i = 0; i < W * H; i++) if (cls[i] == C_SKY) st[sp++] = i;
+  while (sp > 0) {
+    int i = st[--sp], x = i % W, r = i / W;
+    const int nb[4] = {x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, r > 0 ? i - W : -1, r < H - 1 ? i + W : -1};
+    for (int q = 0; q < 4; q++) {
+      int j = nb[q];
+      if (j < 0 || cls[j] == C_SKY || !airy[j]) continue;
+      char c = L->roles[(j / W / 8) * (W / 8) + j % W / 8];
+      if (c == 'j' || c == 'i') cls[j] = C_SKY, st[sp++] = j;
+    }
+  }
+}
+
 static void apply_levels(Hd2dScene *v, const Hd2dLevels *L, uint8_t *cls, int16_t *plane, uint8_t *orphan) {
   int W = v->w, H = v->h, TWm = W / 8;
   static int16_t top[HD2D_MAX_W][26], bot[HD2D_MAX_W][26];
@@ -958,6 +1091,8 @@ static void apply_levels(Hd2dScene *v, const Hd2dLevels *L, uint8_t *cls, int16_
         int i = r * W + x;
         switch (L->roles[(r / 8) * TWm + x / 8]) {
         case 'g': case 'h': cls[i] = C_GROUND; break;
+        case 's': case 'j': cls[i] = C_GROUND; break;   // (s a slope, below; j, i beside the open air: brink_air)
+        case 'i': cls[i] = C_FACE; break;
         case 'q': cls[i] = C_WATER; break;
         case 'f': case 'd': case 'l': case 'm': case 'k': case 'p': case 'n': case 'w': cls[i] = C_FACE; break;
         case 'e': if (cls[i] != C_SKY) cls[i] = C_FACE; break;
@@ -968,6 +1103,7 @@ static void apply_levels(Hd2dScene *v, const Hd2dLevels *L, uint8_t *cls, int16_
         default: break;
         }
       }
+  if (L->roles) brink_air(L, W, H, cls);
   for (int x = 0; x < W; x++)
     for (int k = 0; k < 26; k++) top[x][k] = bot[x][k] = -1;
   for (int r = 0; r < H; r++)
@@ -1010,6 +1146,22 @@ static void apply_levels(Hd2dScene *v, const Hd2dLevels *L, uint8_t *cls, int16_
         int h = up < even ? up : even;
         v->lift[i] = (int16_t)h, plane[i] = (int16_t)(r + h);
       }
+    }
+  // a slope (role s, 4a's path): evenly from the level of the ground over it to that of the ground under it
+  for (int x = 0; x < W && L->roles; x++)
+    for (int r = 0; r < H; r++) {
+      int r1 = r;
+#define SLOPE(q) (L->roles[((q) / 8) * TWm + x / 8] == 's')
+      while (r1 < H && SLOPE(r1)) r1++;
+      if (r1 == r) continue;
+      int here = v->lift[r * W + x], a = r > 0 && cls[(r - 1) * W + x] == C_GROUND ? v->lift[(r - 1) * W + x] : here;
+      int b = r1 < H && cls[r1 * W + x] == C_GROUND ? v->lift[r1 * W + x] : here;
+      for (int q = r; q < r1; q++) {
+        int h = a + (int)lroundf((float)((b - a) * (q - r + 1)) / (float)(r1 - r + 1));
+        v->lift[q * W + x] = (int16_t)h, plane[q * W + x] = (int16_t)(q + h);
+      }
+      r = r1;
+#undef SLOPE
     }
   if (L->tree && L->roles) apply_tree(v, L, cls, plane);
   // a wall never leans out over the floor at its foot: going up a column from a ground pixel, no face
@@ -1153,7 +1305,7 @@ static void build_oblique(Hd2dScene *v, int map, const uint8_t *dark, const uint
   const Hd2dLevels *levels = map >= 0 ? levels_of(map, TWm, H / 8) : NULL;
   cur_levels = levels;
   if (levels && !mode) mode = 1;
-  v->oblique = mode > 0, v->moat = 0;
+  v->oblique = mode > 0, v->moat = 0, v->round = false;
   if (!v->oblique) return;
   static uint8_t cls[HD2D_MAX_W * HD2D_MAX_H];
   static int comp[HD2D_MAX_W * HD2D_MAX_H], comp_level[HD2D_MAX_W * HD2D_MAX_H / 4], stack[HD2D_MAX_W * HD2D_MAX_H];
@@ -1325,7 +1477,8 @@ static void build_oblique(Hd2dScene *v, int map, const uint8_t *dark, const uint
   for (int x = 0; x < W; x++) {
     int i = (H - 1) * W + x;
     char rl = role_at(x / 8, H / 8 - 1);
-    v->trunk[x] = cls[i] == C_FACE && (!rl || strchr("fpmnelkw", rl)) && !(lowest < 0 && v->lift[i] >= lowest);
+    v->trunk[x] = cls[i] == C_FACE && (!rl || strchr("fpmnelkwi", rl)) && !(lowest < 0 && !tree_levels && v->lift[i] >= lowest);   // (the great tree does go on under its lowest landing: 01_1_3_v2, round 23)
+    if (v->far_w && cls[i] == C_GROUND) v->trunk[x] = 1;   // (4a's lowest path: rock under it too, the mountain goes on down)
   }
   for (int i = 0; i < W * H; i++) v->under[i] = HD2D_UNDER_NONE;
   for (int r = 0; r < H; r++)
@@ -1490,6 +1643,11 @@ static void build_oblique(Hd2dScene *v, int map, const uint8_t *dark, const uint
       // side, going on up past the picture; 12-18 round 8: grey murk over the crown)
       if (hz != HD2D_VOID && pr < 0 && !edge_trunk[x]) v->height[z * W + x] = HD2D_VOID;
     }
+  // (over far scenery, 4a: what is filled in behind a column's last ground shows the picture again too low, a
+  // second strip of path behind the path; round 23)
+  for (int x = 0; x < W && v->far_w; x++)
+    for (int z = 0; z < H; z++)
+      if (v->under[z * W + x] == HD2D_UNDER_NONE && (z == 0 || v->height[(z - 1) * W + x] == HD2D_VOID)) v->height[z * W + x] = HD2D_VOID;
   // an island's leaves reaching past the ground over them hang from a row of leaves at its height
   // (step 5: a sheet, no sides; hd2d_gl.c; round 20)
   if (v->leaf_x >= 0 && lobed && cur_levels)
@@ -1550,15 +1708,51 @@ static void build_oblique(Hd2dScene *v, int map, const uint8_t *dark, const uint
         if (all && n > best) best = n, v->hang_x = bx, v->hang_z = bz;
       }
     if (best < 0) v->moat = 0;
+    for (size_t k = 0; cache.table && cache.bank && best >= 0 && k < sizeof hd2d_round_tilesets / sizeof hd2d_round_tilesets[0]; k++)
+      v->round |= hd2d_round_tilesets[k][0] == cache.bank && hd2d_round_tilesets[k][1] == cache.entry;
+    if (v->round) {
+      // the sheet's tiles that stand alone, as often as the picture has them; one always beside the same other (a
+      // spike's quarter, the shore under a cliff) is part of something
+      static int16_t at[HD2D_MAX_W * HD2D_MAX_H / 64];
+      int n = 0, THm = H / 8, count = 0;
+      v->spike[0] = v->spike[1] = -1;
+      for (int t = 0; t < TWm * THm; t++) {
+        int tx = t % TWm, ty = t / TWm, key = tile_key(tx, ty), same = 0, right = -1, left = -1;
+        bool all = key >= 0, r1 = true, l1 = true;
+        for (int k = 0; k < 64 && all; k++) all = SHEET(ty * 8 + k / 8, tx * 8 + k % 8);
+        if (!all) continue;
+        for (int q = 0; q < TWm * THm; q++) {
+          if (tile_key(q % TWm, q / TWm) != key) continue;
+          int r = q % TWm + 1 < TWm ? tile_key(q % TWm + 1, q / TWm) : -1, l = q % TWm ? tile_key(q % TWm - 1, q / TWm) : -1;
+          if (same++ == 0) right = r, left = l;
+          r1 &= r == right && r >= 0, l1 &= l == left && l >= 0;
+        }
+        if (same < 2) continue;
+        if (!r1 && !l1) at[n++] = (int16_t)t;
+        else if (r1 && tx % 2 == 0 && ty % 2 == 0 && ty + 1 < THm) {
+          bool block = true;
+          for (int k = 0; k < 256 && block; k++) block = SHEET(ty * 8 + k / 16, tx * 8 + k % 16);
+          // (the one whose lower half is one thing too)
+          if (block && ++count == 1) v->spike[0] = (int16_t)(tx * 8), v->spike[1] = (int16_t)(ty * 8);
+        }
+      }
+      for (int k = 0; k < 24 && n; k++) {
+        int t = at[(k * n + n / 2) / 24];
+        v->lava[k][0] = (int16_t)(t % TWm * 8), v->lava[k][1] = (int16_t)(t / TWm * 8);
+      }
+      if (!n) v->round = false;
+    }
   }
 #undef SHEET
   // a box standing on the ground (role x, its front's tiles: 02's chests): as deep as its front is
-  // tall, its lid the picture's rows over the front (12-22, round 19)
+  // tall, its lid the picture's rows over the front (12-22, round 19). Where those rows go up to the picture's top
+  // they are the ground behind it (4a's altar: its snow lay on the altar's lid, 16 higher than the snow beside it,
+  // spikes where the two outlines met): a slab, the ground whole behind it (12-23, round 23)
   for (int x = 0; x < W; x++)
     for (int r = 0; r < H; r++) {
       int r1 = r, lv = v->lift[r * W + x];
       while (r1 < H && role_at(x / 8, r1 / 8) == 'x') r1++;
-      for (int q = r; q < r1; q++)
+      for (int q = r1 > r && 2 * r - r1 <= 0 ? r1 - 7 : r; q < r1; q++)
         if (q + lv >= 0 && q + lv < H) v->height[(q + lv) * W + x] = (int16_t)(lv + r1 - r);
       if (r1 > r) r = r1;
     }
@@ -1683,6 +1877,7 @@ float hd2d_floor_at(const Hd2dScene *v, float x, float z) {
 }
 float hd2d_floor_view(const Hd2dScene *v, float z) { return v->upper ? upper_slope(v, z) : 0; }
 
+static bool plain_ground(const Hd2dScene *v, int tx, int ty);
 static bool colour_in(uint32_t c, const uint32_t *set, int n) {
   for (int q = 0; q < n; q++)
     if (set[q] == c) return true;
@@ -1720,6 +1915,12 @@ static int card_side(const Hd2dScene *v, int k) {
   // its own ground, level; 32's trees beside the castle stood on its wall's height; 12-22, round 19)
   bool own = best == -1 || (low > 0 && low != HD2D_VOID);
   for (int x = x0; own && x < x1; x += 8) own = best == -1 || kind[ty * (W / 8) + x / 8] == K_FLOOR;
+  // (nor in a room a wall at both sides and in front, where the floor goes on right behind all of it: 05's hay
+  // along the front hedge stood on slabs of the hedge as tall as it; 12-23, round 23)
+  int by = (z - v->card[k].h) / 8 - 1;
+  bool open = !own && front && low > 0 && low != HD2D_VOID && room_tileset() && by >= 0;
+  for (int x = x0; open && x < x1; x += 8) open = plain_ground(v, x / 8, by) && v->height[by * 8 * W + x] == 0;
+  own = own || open;
   return own ? CARD_OWN : best;
 }
 
@@ -2120,6 +2321,12 @@ static bool card_over_wall(const Hd2dScene *v, int k) {
          tile_mat(side / 8, v->h / 8 - 1) == HD2D_TM_NONE;
 }
 
+static int far_of(void) {   // the tileset's strip in hd2d_far, -1 none
+  for (int k = 0; k < (int)(sizeof hd2d_far / sizeof hd2d_far[0]); k++)
+    if (cache.table && hd2d_far[k].bank == cache.bank && hd2d_far[k].entry == cache.entry) return k;
+  return -1;
+}
+
 static int inset_lid(int tx, int z, int ph) {
   // (not when that row is another thing, open sky or, outside the rooms, a tile of another palette:
   // 3a's plaques have the sky right over them; 12-22, round 19)
@@ -2128,11 +2335,14 @@ static int inset_lid(int tx, int z, int ph) {
     const Screen *s = &cache.s[(ty / TH) * 4 + tx / TW], *o = &cache.s[((ty - 1) / TH) * 4 + tx / TW];
     if (tile_mat(tx, ty - 1) != HD2D_TM_SKY && (room_tileset() || !((s->attr[ty % TH][tx % TW] ^ o->attr[(ty - 1) % TH][tx % TW]) & 7))) return tx;
   }
-  for (int d = 1; d < 64; d++)
-    for (int s = -1; s <= 1; s += 2) {
-      int x = tx + s * d;
-      if (x >= 0 && x < (int)(cache.w / 8) && tile_mat(x, (z - 1) / 8) != HD2D_TM_INSET) return x;
-    }
+  // (a wall's end has an outline down its side, a black line up the lid beside 3a's first plaque: over far
+  // scenery first a tile that comes twice side by side; round 23)
+  for (int run = far_of() >= 0; run >= 0; run--)
+    for (int d = 1; d < 64; d++)
+      for (int s = -1; s <= 1; s += 2) {
+        int x = tx + s * d, r = (z - 1) / 8;
+        if (x >= 0 && x < (int)(cache.w / 8) && tile_mat(x, r) != HD2D_TM_INSET && (!run || tile_key(x, r) == tile_key(x + s, r))) return x;
+      }
   return -1;
 }
 
@@ -2145,6 +2355,9 @@ static bool other_mask(int tx, int ty) {
 }
 
 static uint8_t moss_from[(HD2D_MAX_W / 8) * (HD2D_MAX_H / 8)];   // build_heights: the tile row of the mossy wall that goes on behind furniture here (0: none)
+// a tile of a wall's outer face over the open sky (materials.txt sky.face)
+static bool outer_face(int tx, int ty) { return tile_mat(tx, ty) == HD2D_TM_SKY && tile_key(tx, ty) >= 0 && cache.cut[tile_key(tx, ty)] == 1; }
+
 static void shape_heights(Hd2dScene *v, GB *gb, uint8_t lcdc) {
   int W = v->w, TWm = W / 8, THm = v->h / 8;
   v->stands = 0;
@@ -2215,7 +2428,7 @@ static void shape_heights(Hd2dScene *v, GB *gb, uint8_t lcdc) {
         t1++;
       int z = (t1 + 1) * 8, h = (t1 - t0 + 1) * 8, n = v->cards, k = 0;
       t0 = t1 + 1;
-      if (h > 64) h = 64;
+      if (h > (v->oblique ? 112 : 64)) h = v->oblique ? 112 : 64;   // (04's beanstalk: 12 tiles; 12-23, round 23)
       while (k < n && !(v->card[k].x1 == tx * 8 && v->card[k].z == z && v->card[k].h == h)) k++;
       if (k < n) v->card[k].x1 = (int16_t)(tx * 8 + 8);
       else if (n < (int)(sizeof v->card / sizeof v->card[0])) {
@@ -2282,6 +2495,16 @@ static void shape_heights(Hd2dScene *v, GB *gb, uint8_t lcdc) {
     }
   shape_models(v, gb, lcdc);
   shape_props(v, gb, lcdc);
+  // a wall's outer faces over the open sky (sky.face), each run of columns from its top edge down: 47's
+  // windowed corners lay far below, flat, apart from the walls they are the faces of (12-23, round 23)
+  for (int ty = 1; ty < THm; ty++)
+    for (int tx = 0; tx < TWm; tx++) {
+      if (!outer_face(tx, ty) || outer_face(tx, ty - 1) || kind[(ty - 1) * TWm + tx] == K_SKY || v->fronts >= 16) continue;
+      int e = tx;
+      while (e < TWm && outer_face(e, ty) && !outer_face(e, ty - 1) && kind[(ty - 1) * TWm + e] != K_SKY) e++;
+      v->front[v->fronts].x0 = (int16_t)(tx * 8), v->front[v->fronts].x1 = (int16_t)(e * 8), v->front[v->fronts].z = (int16_t)(ty * 8), v->front[v->fronts++].out = true;
+      tx = e;
+    }
   // a table's front (build_heights) where furniture now stands or a model is shaped is that
   // furniture's own picture
   for (int f = 0; f < v->fronts;) {
@@ -2293,7 +2516,7 @@ static void shape_heights(Hd2dScene *v, GB *gb, uint8_t lcdc) {
       over = model_at[k].x0 < fx1 && fx0 < model_at[k].x1 && model_at[k].y0 < fz1 && fz0 < model_at[k].y1;
     for (int k = 0; k < v->props && !over; k++)
       over = v->prop[k].x < fx1 && fx0 < v->prop[k].x + v->prop[k].w && v->prop[k].z < fz1 && fz0 < v->prop[k].z + v->prop[k].h;
-    if (over) v->front[f] = v->front[--v->fronts];
+    if (over && !v->front[f].out) v->front[f] = v->front[--v->fronts];
     else f++;
   }
 }
@@ -2306,7 +2529,7 @@ static void shape_heights(Hd2dScene *v, GB *gb, uint8_t lcdc) {
 // top tile row over and over (a black top row alone filled 23's middle wall; stretched, 49's bricks
 // streaked; all of it over and over, 47's cross stood three times, round 6). Plain wall
 // tiles only (no material); the ground at its foot is floor. Each run: its column, top row, foot row and n.
-typedef struct { int16_t x, a, a0, b, b0, donor, twin; uint8_t n, fwd, slab, bare, hid, rock; int8_t side; } UprightRun;   // (a0: the top of the walls it was cut from; twin: the row its top row comes again, 0 not;
+typedef struct { int16_t x, a, a0, b, b0, donor, twin; uint8_t n, fwd, slab, bare, hid, rock, low, edge; int8_t side; } UprightRun;   // (a0: the top of the walls it was cut from; twin: the row its top row comes again, 0 not;
 // hid: its rows from b0 on are under a card (wall_under), the last tile row over them goes on there;
 // bare: a card stands before it, whose picture is where its front's would be; side: the same, and its front's picture is the column's that many pixels away)
 static UprightRun upright[HD2D_MAX_W * 8];
@@ -2335,6 +2558,13 @@ static int wall_forward(int n) {
     if (hd2d_forward_tilesets[i][0] == cache.bank && hd2d_forward_tilesets[i][1] == cache.entry && cache.bank) return imin(n, hd2d_forward_tilesets[i][2]);
   return n;
 }
+// a side wall whose corner is a two-tile back wall's (UprightRun.low), which stands 8 rows in front of its top row:
+// the corner comes forward with it (09's stood past it as a horn; 12-23, round 23)
+static bool low_corner(int u) {
+  for (int w = 0; w < uprights; w++)
+    if (upright[w].low == 1 && upright[w].a == upright[u].a && abs(upright[w].x - upright[u].x) <= 8) return true;
+  return false;
+}
 static bool glowing_tileset(void) {
   for (size_t i = 0; i < sizeof hd2d_glowing_tilesets / sizeof hd2d_glowing_tilesets[0]; i++)
     if (hd2d_glowing_tilesets[i][0] == cache.bank && hd2d_glowing_tilesets[i][1] == cache.entry && cache.bank) return true;
@@ -2344,6 +2574,21 @@ static bool climb_tileset(void) {
   for (size_t i = 0; i < sizeof hd2d_climb_tilesets / sizeof hd2d_climb_tilesets[0]; i++)
     if (hd2d_climb_tilesets[i][0] == cache.bank && hd2d_climb_tilesets[i][1] == cache.entry && cache.bank) return true;
   return false;
+}
+static bool short_tileset(void) {
+  for (size_t i = 0; i < sizeof hd2d_short_tilesets / sizeof hd2d_short_tilesets[0]; i++)
+    if (hd2d_short_tilesets[i][0] == cache.bank && hd2d_short_tilesets[i][1] == cache.entry && cache.bank) return true;
+  return false;
+}
+// the column 16 px beside x whose tiles are the wall behind a prop hung on it (its "ground": "wall") at row y; x: none there
+static int wall_behind(const Hd2dScene *v, int x, int y) {
+  for (int k = 0; k < v->props; k++) {
+    int px = v->prop[k].x, pz = v->prop[k].z;
+    if (!hd2d_props[v->prop[k].id].wall || x < px || x >= px + v->prop[k].w || y < pz || y >= pz + v->prop[k].h || !prop_owns(&hd2d_props[v->prop[k].id], (x - px) / 8, (y - pz) / 8)) continue;
+    for (int s = x - 16; s >= 0; s -= 16)
+      if ((s < px || !prop_owns(&hd2d_props[v->prop[k].id], (s - px) / 8, (y - pz) / 8)) && tile_mat(s / 8, y / 8) == HD2D_TM_NONE) return s;
+  }
+  return x;
 }
 static bool room_tileset(void) {
   if (!cache.table) return false;
@@ -2370,6 +2615,69 @@ static int shaft_row(void) {
     if (hd2d_shaft_tilesets[k][0] == cache.bank && hd2d_shaft_tilesets[k][1] == cache.entry) return hd2d_shaft_tilesets[k][2] * 8;
   return 0;
 }
+// An open doorway drawn in a wall (12-23, round 23: 03's with their doors open): the block under the wall's
+// column x from row b on is floor the game walks on, half of it or more black, wall on both sides of it down to
+// its foot. The wall goes on over it, the whole arch upright on its front: its columns ended over the
+// opening, a niche a block deep with one post hidden, and the wall beside it lost its foot (upright_walls).
+static bool doorway(GB *gb, uint8_t lcdc, int x, int b, int W, int H) {
+  int TWm = W / 8, tx = x / 8, ty = b / 8;
+  if (b % 16 || b + 16 >= H || kind[(ty + 2) * TWm + tx] != K_FLOOR) return false;
+#define DOOR_TILE(X, Y) (kind[(Y) * TWm + (X)] == K_FLOOR && tile_mat(X, Y) == HD2D_TM_NONE)
+  int x0 = tx, x1 = tx;
+  while (x0 > 0 && DOOR_TILE(x0 - 1, ty) && DOOR_TILE(x0 - 1, ty + 1)) x0--;
+  while (x1 + 1 < TWm && DOOR_TILE(x1 + 1, ty) && DOOR_TILE(x1 + 1, ty + 1)) x1++;
+  if (!DOOR_TILE(tx, ty) || !DOOR_TILE(tx, ty + 1) || x1 - x0 + 1 > 4 || x0 == 0 || x1 + 1 >= TWm || kind[(ty + 1) * TWm + x0 - 1] != K_WALL || kind[(ty + 1) * TWm + x1 + 1] != K_WALL) return false;
+#undef DOOR_TILE
+  int black = 0;
+  for (int c = x0; c <= x1; c++)
+    for (int j = 0; j < 2; j++) {
+      const Screen *s = &cache.s[((ty + j) / TH) * 4 + c / TW];
+      if (!s->ok) return false;
+      uint8_t px[64], at = s->attr[(ty + j) % TH][c % TW];
+      tile_pixels(gb, lcdc, s->tile[(ty + j) % TH][c % TW], (at >> 3) & 1, px);
+      for (int p = 0; p < 64; p++) black += lum5(s->pal[(at & 7) * 4 + px[p]]) < 30;
+    }
+  return black * 2 >= (x1 - x0 + 1) * 128;
+}
+// The open air between columns (materials.txt air=, 45's palace in the sky; 12-23, round 23): 1 where picture pixel
+// (x, y) is sky or cloud, past the edges of the shaft drawn over it. The bare shaft's two halves say where those are:
+// the pixels alike from the pair of tiles' outer edge in. px: the tiles' pixels by video memory bank.
+static bool airy_room(void) {
+  for (size_t k = 0; cache.table && cache.bank && k < sizeof hd2d_air_tiles / sizeof hd2d_air_tiles[0]; k++)
+    if (hd2d_air_tiles[k].bank == cache.bank && hd2d_air_tiles[k].entry == cache.entry) return true;
+  return false;
+}
+static bool air_at(int x, int y, uint8_t px[2][256][64]) {
+  const size_t n = sizeof hd2d_air_tiles / sizeof hd2d_air_tiles[0];
+  int key = tile_key(x / 8, y / 8);
+  size_t a = 0, k;
+  while (a < n && (hd2d_air_tiles[a].bank != cache.bank || hd2d_air_tiles[a].entry != cache.entry)) a++;
+  for (k = a; k < n && (hd2d_air_tiles[k].bank != cache.bank || hd2d_air_tiles[k].entry != cache.entry || hd2d_air_tiles[k].tile != key); k++) {}
+  if (k >= n || key < 0) return false;
+  int right = x / 8 % 2, bare = hd2d_air_tiles[a + (size_t)right].tile, c = x % 8, d = right ? 1 : -1;
+  const uint8_t *row = px[bare >> 8][bare & 255] + y % 8 * 8;
+  for (int q = c; q >= 0 && q < 8; q += d)
+    if (row[q] != row[right ? 7 : 0]) return false;
+  return true;
+}
+// whether the wall over this column stands further back over the room's own floor, two blocks wide or more (the
+// rows down to its neighbours' foot are floor tiles the room goes on with in front of it): an alcove, not a
+// doorway painted in the wall. 06's had its floor standing upright as a cream panel (12-23, round 23)
+static bool floor_alcove(const Hd2dScene *v, int u, int foot) {
+  int TWm = v->w / 8, n = 1, b = upright[u].b0;
+  for (int d = -1; d <= 1; d += 2)
+    for (int w = u + d, x = upright[u].x + d; w >= 0 && w < uprights && abs(upright[w].x - x) <= 1; w += d)
+      if (upright[w].x == x && upright[w].b0 == b) n++, x += d;   // (a column has a run for each of its walls)
+  for (int ty = b / 8; ty < foot / 8 && n >= 32; ty++) {
+    int tx = upright[u].x / 8, key = tile_key(tx, ty);
+    bool same = false;
+    for (int y = foot / 8; y < foot / 8 + 4 && y < v->h / 8 && !same; y++)
+      for (int x = tx - 4; x <= tx + 4 && !same; x++) same = x >= 0 && x < TWm && kind[y * TWm + x] == K_FLOOR && tile_key(x, y) == key;
+    if (!same || kind[ty * TWm + tx] != K_FLOOR || tile_mat(tx, ty) != HD2D_TM_NONE) n = 0;
+  }
+  return n >= 32;
+}
+
 static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
   int W = v->w, H = v->h, TWm = W / 8;
   static uint8_t back_of[HD2D_MAX_W * 8];
@@ -2414,6 +2722,10 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
       // (a card drawn over its last rows: it goes on down to where it is no longer drawn behind the card.
       // 26's corner walls stood a block back behind their columns, 12-22, round 20)
       while (b > a && b < H && b - seen < 16 && wall_under(x / 8, b / 8)) b++;
+      if (b > a && b == seen && b < H && doorway(gb, lcdc, x, b, W, H)) {
+        for (int r = b; r < b + 16; r++) v->height[r * W + x] = 16;
+        y = b = seen = b + 16;
+      }
       // (its foot: floor, or a low piece of furniture standing on the floor at it: 06's gate had a
       // bench at one column's foot and that column stayed an old wall between new ones, round 8)
       int fm = b < H ? tile_mat(x / 8, b / 8) : HD2D_TM_NONE, fh = b < H ? v->height[b * W + x] : HD2D_VOID;
@@ -2452,16 +2764,26 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
 #define SEAT(w) (tile_mat(upright[w].x / 8, (upright[w].b0 - 1) / 8) == HD2D_TM_INSET && cache.cut[tile_key(upright[w].x / 8, (upright[w].b0 - 1) / 8)] == 2)
   static int16_t b_of[HD2D_MAX_W * 8];
   // (twice: furniture wider than the wall beside it made its foot the most common, and the drawers
-  // beside 10's bookcases waited for theirs, round 11)
-  for (int pass = 0; pass < 2; pass++) {
+  // beside 10's bookcases waited for theirs, round 11; four times: 2f has two bookcases and a hearth in a
+  // row, and the wall stopped over the first; 12-23, round 23)
+  for (int pass = 0; pass < 4; pass++) {
     for (int u = 0; u < uprights; u++) {
       b_of[u] = upright[u].b;
       int best = upright[u].b, bc = 0;
-      for (int w = 0; w < uprights; w++) {
+      // (the columns go by x: only those near, and each foot counted once; every column against every pair of them
+      // took 800 ms on entering 57's maze; 12-23, round 23)
+      int w0 = u, w1 = u;
+      while (w0 > 0 && upright[w0 - 1].x >= upright[u].x - 48) w0--;
+      while (w1 < uprights && upright[w1].x <= upright[u].x + 48) w1++;
+      static uint16_t feet[HD2D_MAX_H + 1];
+#define FEET(w2) (back_of[w2] == back_of[u] && upright[w2].a0 == upright[u].a0 && !SEAT(w2))
+      for (int w2 = w0; w2 < w1; w2++) feet[upright[w2].b] = 0;
+      for (int w2 = w0; w2 < w1; w2++) if (FEET(w2)) feet[upright[w2].b]++;
+#undef FEET
+      for (int w = w0; w < w1; w++) {
         if (back_of[w] != back_of[u] || abs(upright[w].x - upright[u].x) > 48 || upright[w].a0 != upright[u].a0) continue;
-        int c = 0;
-        for (int w2 = 0; w2 < uprights; w2++)
-          if (back_of[w2] == back_of[u] && abs(upright[w2].x - upright[u].x) <= 48 && upright[w2].a0 == upright[u].a0 && upright[w2].b == upright[w].b && !SEAT(w2)) c++;
+        int c = feet[upright[w].b];
+
         // (a tie keeps its own: at the edge of 48 px 03's wall had single columns standing forward)
         if (c > bc || (c == bc && upright[w].b == upright[u].b)) bc = c, best = upright[w].b;
       }
@@ -2491,15 +2813,26 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
         if (x < v->prop[k].x || x >= v->prop[k].x + v->prop[k].w || b != v->prop[k].z) continue;
         for (int w = 0; w < uprights && !by_prop; w++)
           if (back_of[w] && upright[w].a0 == upright[u].a0 && (upright[w].x == v->prop[k].x - 1 || upright[w].x == v->prop[k].x + v->prop[k].w) &&
-              upright[w].b0 > b && upright[w].b0 <= b + 16) best = upright[w].b0, by_prop = true;
+              upright[w].b0 > b && upright[w].b0 <= b + 24) best = upright[w].b0, by_prop = true;   // (24: 2f's hearth; round 23)
       }
+      // (nor only by how wide each is: where the bare wall right beside the furniture goes on to its foot, it does behind
+      // it too; 2f's drawers between a hearth and a passage had it a block further back, a slit beside it. A lone tile row over
+      // them is a beam, below; 12-23, round 23)
+      if (pass > 1 && best <= b && b - upright[u].a >= 16 && back_of[u] && b < H && tile_mat(x / 8, b / 8) == HD2D_TM_STAND)
+        for (int d = -1; d <= 1 && best <= b; d += 2) {
+          int e = x;
+          while (e >= 0 && e < W && abs(e - x) <= 32 && tile_mat(e / 8, b / 8) == HD2D_TM_STAND) e += d;
+          for (int w = 0; w < uprights; w++)
+            if (upright[w].x == e && back_of[w] && upright[w].a0 == upright[u].a0 && upright[w].b0 > b && upright[w].b0 <= b + 24 && upright[w].donor < 0) best = upright[w].b0;
+        }
       // (or through furniture standing against it, up to 24 rows: 0d's wall stopped over the drawers
       // and the bookcase, a loose piece and a hole where it went on behind them, round 11)
       bool by_stand = false;
       for (int r = b; r <= best && r < H && !by_stand; r++) by_stand = tile_mat(x / 8, r / 8) == HD2D_TM_STAND;
       // (the second pass only behind furniture: on its own it spread 03's foot along the wall, a
       // few columns standing out of the floor beside a window, round 12)
-      if (best <= b || best - b > (by_stand ? 24 : 16) || best >= H || (pass && !by_stand)) continue;
+      if (best <= b || best - b > (by_stand || by_prop ? 24 : 16) || best >= H || (pass && !by_stand)) continue;
+      if (floor_alcove(v, u, best)) continue;
 #define OPEN_ROW(r) ((v->height[(r) * W + x] == 0 && kind[((r) / 8) * TWm + x / 8] == K_FLOOR) || tile_mat(x / 8, (r) / 8) == HD2D_TM_CARD || \
                        tile_mat(x / 8, (r) / 8) == HD2D_TM_STAND || tile_mat(x / 8, (r) / 8) == HD2D_TM_LOW)
       // (and a low counter's arm that meets it: 50's and 12's walls ended over theirs, 8 rows behind the
@@ -2564,8 +2897,24 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
   for (int u = 0; u < uprights; u++) {
     int a = upright[u].a, b = upright[u].b;
     bool slab = slab_of[u];
-    if (b - a >= 20 || slab) {
-      upright[u].n = (uint8_t)(slab ? b - a : !back_of[u] || b - a - 8 < 16 ? 16 : b - a - 8 > 40 ? 40 : b - a - 8);
+    // (two tiles tall and that is all of it, 09's (short): both on its front, its top edge's row the lid, 8 deep;
+    // it lay on the lid of a block and again down its front; 12-23, round 23)
+    int x = upright[u].x, a1 = a;
+    for (int r = a; r < b && short_tileset(); r++)
+      if (OUTSIDE(r)) a1 = r + 1;   // (from under the black between it and the room above)
+    int by = wall_behind(v, x, b - 8);   // (09's vine: a prop from over the wall down to its foot)
+    if (by != x && b - a1 > 16)
+      for (int r = a1; r < b - 16; r++) v->height[r * W + x] = v->height[r * W + by], a1 = r + 1;
+    upright[u].low = !slab && b - a1 == 16 && a1 % 8 == 0 && short_tileset() && !(b < H && OUTSIDE(b)) && (a1 == 0 || a1 == outside_top[x] || OUTSIDE(a1 - 1) || by != x);
+    // (a side wall too starts under that black, not in it: 09's corner was open, its top black for two tiles; round 23)
+    if (upright[u].low || (!back_of[u] && !slab && a1 < b)) a = a1, upright[u].a = (int16_t)a1;
+    if (upright[u].low) {
+      upright[u].n = 16, upright[u].slab = 0, upright[u].twin = 0;
+      back_of[kept] = back_of[u], upright[kept++] = upright[u];
+    } else if (b - a >= 20 || slab) {
+      // (the mazes 54-59, bank 37: every wall as high as its drawn face, 16. The walls that leave the back wall
+      // stood 8 over the walls they meet, a step in the bricks at each such corner; 12-23, round 23)
+      upright[u].n = (uint8_t)(slab ? b - a : !back_of[u] || cache.bank == 0x37 || b - a - 8 < 16 ? 16 : b - a - 8 > 40 ? 40 : b - a - 8);
       upright[u].slab = slab;
       // (a wall between two rooms drawn twice, the upper room's front and under it the lower room's back,
       // the same beam over each: one wall, the lower one, as tall as it is drawn, its beam the lid and the
@@ -2603,7 +2952,7 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
       if (back_of[u]) upb[upright[u].x] = 1;
     for (int x = 0; x < W; x++) {
       if (upb[x]) continue;
-      int a = 0;
+      int a = outside_top[x];   // (under the dark over the room: 2f's stubs over its bookcases; round 23)
       while (a < H && (v->height[a * W + x] == HD2D_VOID || (shaft_row() && kind[a / 8 * TWm + x / 8] == K_SKY))) a++;
       int b = a;
       while (b < H && PLAIN_WALL(x, b)) b++;
@@ -2670,6 +3019,15 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
   for (int u = 0; u < uprights; u++) {
     int x = upright[u].x, a = upright[u].a, b = upright[u].b, n = upright[u].n;
     bool back = back_of[u];
+    if (upright[u].low) {
+      int g = a == 0 ? HD2D_VOID : v->height[(a - 1) * W + x];
+      for (int r = a; r < b; r++) v->height[r * W + x] = r < b - 8 ? (int16_t)(g > 0 ? 0 : g) : 16;
+      upright[u].fwd = 0, v->step[(b - 1) * W + x] = 3;
+      for (int f = 0; f < v->stands;)
+        if (v->stand[f].inset && x >= v->stand[f].x0 && x < v->stand[f].x1 && v->stand[f].z > a && v->stand[f].z <= b) v->stand[f] = v->stand[--v->stands];
+        else f++;
+      continue;
+    }
     // (the grooves of its top (16 + relief) go back n rows with its picture: left where they were they
     // lay across it as grey squiggles; none where the same picture runs on down the front, which has
     // none: 07's bark had a crease along its edge, 12-22, round 20)
@@ -2677,6 +3035,8 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
     int cap = b - n - a < 8 ? b - n - a : 8;
     for (int r = a; r < b; r++) rel[r] = (int16_t)(v->height[r * W + x] - 16);
     for (int r = a; r < b; r++) v->height[r * W + x] = (int16_t)(n + (through[u] || upright[u].rock ? 0 : rel[r - n >= a ? r - n : cap > 0 ? a + (r - a) % cap : a]));
+    // (its grooves go as far forward as its picture does: a dark line lay across 09's door posts; 12-23, round 23)
+    for (int r = a + wall_forward(n), f = wall_forward(n); f < n && r < a + n + 8 && b - n - a >= 16 && !through[u] && !upright[u].rock; r++) v->height[r * W + x] = (int16_t)(n + rel[r - f]);
     // (a wall with ground behind it stands n rows further forward, as the picture's projection puts
     // it: its lid shows its own top rows, the ground behind goes on under where its top rows were
     // drawn, so what stands behind it (37's statues, a hatch behind a parapet) is seen as the game
@@ -2684,7 +3044,11 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
     int g = back ? 0 : v->height[(a - 1) * W + x];
     bool dark_top = !back && OUTSIDE(a) && b - a >= n + 4;   // (the outside behind it: down to the floor's level)
     for (int r = a; dark_top && r < a + n; r++) v->height[r * W + x] = 0;
-    bool fwd = !back && !dark_top && g != HD2D_VOID && g < n && b - a >= n + 4;
+    // (an edge a tile wide that runs back along the open sky stays joined to the one across its far end: 3e's stood
+    // in loose horns, sky between them; 12-23, round 23)
+    upright[u].edge = !back && kind[((a - 1) / 8) * TWm + x / 8] == K_SKY && b - a >= n + 4;
+    for (int w = 0; w < uprights && upright[u].edge; w++) upright[u].edge = !(abs(upright[w].x - x) == 8 && upright[w].a == a && upright[w].b == b);
+    bool fwd = !back && !dark_top && !upright[u].edge && g != HD2D_VOID && g < n && b - a >= n + 4 && !(short_tileset() && a > 0 && OUTSIDE(a - 1));
     if (!fwd) upright[u].twin = 0;
     if (fwd)
       for (int r = a; r < a + wall_forward(n); r++) v->height[r * W + x] = (int16_t)g;
@@ -2693,6 +3057,7 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
     // (only back to where a slab beside it stands: 2b's right wall began 9 rows in front of the back wall,
     // a black slit between them; there it is a little lower than the slab (hidden from the front), 12-22, round 20;
     // a long way back only for a side wall, 16 px wide: before 06's wide wall its top was a loose wedge of planks)
+    for (int r = a; r < a + 8 && !back && !fwd && short_tileset() && b - a >= n + 24 && low_corner(u); r++) v->height[r * W + x] = 0;
     int behind = n, low = 0;
     bool wide[2] = {false, false};   // the same wall 16 px to the left, the right
     for (int w = 0; w < uprights && back; w++)
@@ -2736,9 +3101,9 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
   static int16_t cut_a[HD2D_MAX_W], back_h[HD2D_MAX_W];
   memset(cut_n, 0, (size_t)W);
   for (int u = 0; u < uprights; u++) {
-    int x = upright[u].x, a = upright[u].a, b = upright[u].b, n = upright[u].slab ? b - 1 - a : upright[u].n;
-    if (!back_of[u] || a != outside_top[x] || b - a < n + (upright[u].slab ? 1 : 8)) continue;
-    cut_n[x] = (uint8_t)n, cut_a[x] = (int16_t)a, back_h[x] = upright[u].slab ? 0 : (int16_t)n;
+    int x = upright[u].x, a = upright[u].a, b = upright[u].b, n = upright[u].low ? 8 : upright[u].slab ? b - 1 - a : upright[u].n;
+    if ((!back_of[u] && !upright[u].low) || (a != outside_top[x] && !upright[u].low) || b - a < n + (upright[u].slab ? 1 : 8)) continue;
+    cut_n[x] = (uint8_t)n, cut_a[x] = (int16_t)a, back_h[x] = upright[u].slab ? 0 : upright[u].low ? 16 : (int16_t)n;
     if (a > 0 && wall_cuts < (int)(sizeof wall_cut / sizeof wall_cut[0])) wall_cut[wall_cuts++] = (WallCut){(int16_t)x, (int16_t)a, (uint8_t)n, 1};
     for (int r = a; r < a + n && a > 0; r++) v->height[r * W + x] = 0;
   }
@@ -2817,7 +3182,8 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
       }
     }
   // (a piece up to a block wide that joins two walls left whole stays whole: 2e's wall beside the
-  // brazier had a slanted notch where it turns, 12-22, round 19)
+  // brazier had a slanted notch where it turns, 12-22, round 19; not in front of a thing that lies flat, which
+  // the player has to see: 24's warp was half hidden, 12-23, round 23)
   for (int y = 0; y < H; y++)
     for (int x = 0; x < W;) {
       if (!cut_from[y * W + x]) { x++; continue; }
@@ -2825,6 +3191,9 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
       while (x < W && cut_from[y * W + x]) x++;
       if (x0 == 0 || x >= W || x - x0 > 16 || tile_mat((x0 - 1) / 8, y / 8) == HD2D_TM_CARD || tile_mat(x / 8, y / 8) == HD2D_TM_CARD) continue;
       if (kind[(y / 8) * TWm + (x0 - 1) / 8] != K_WALL || v->height[y * W + x0 - 1] <= 8 || kind[(y / 8) * TWm + x / 8] != K_WALL || v->height[y * W + x] <= 8) continue;
+      int up = y;
+      while (up > 0 && cut_from[up * W + x0]) up--;
+      if (tile_mat(x0 / 8, up / 8) == HD2D_TM_FLAT && tile_mat((x - 1) / 8, up / 8) == HD2D_TM_FLAT) continue;
       for (int k = x0; k < x; k++) cut_from[y * W + k] = 0;
     }
   // Low as it was, its lid still lay over the last rows of what is right behind it, a third of 03's
@@ -2862,6 +3231,18 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
       for (int r = a; r < b; r++) v->height[r * W + x] = r < a + n ? 0 : (int16_t)(n + cut_from[(r - n) * W + x] - 16);
       v->step[(b - 1) * W + x] = 3;
     }
+  // (short: a side wall's end over the outside shows the pillars of the back wall; its corner's edges were on it
+  // upside down, 09's front corners; 12-23, round 23)
+  for (int u = 0, n = uprights; u < n; u++) {
+    if (upright[u].low != 1) continue;
+    for (int x = 0; x < W; x++)
+      for (int b = 8; b <= H && (x + 3 - upright[u].x) % 16 == 0; b += 8) {
+        if (!PLAIN_WALL(x, b - 1) || OUTSIDE(b - 1) || (b < H && !OUTSIDE(b)) || v->height[(b - 1) * W + x] < 13 || v->step[(b - 1) * W + x] || uprights >= (int)(sizeof upright / sizeof upright[0])) continue;
+        upright[uprights++] = (UprightRun){.x = (int16_t)x, .a = (int16_t)(b - 16), .b = (int16_t)b, .donor = (int16_t)u, .n = 16, .low = 2};
+        for (int r = b - 8; r < b && b >= 16; r++) v->height[r * W + x] = v->height[(b - 9) * W + x];
+        v->step[(b - 1) * W + x] = 3;
+      }
+  }
   // (a thing drawn over it at the map's bottom stands in front of it, the wall going on behind: 1f's
   // bear on its stump, painted over the wall; 12-22, round 20)
   for (int k = 0; k < v->cards; k++) {
@@ -2889,6 +3270,26 @@ static void upright_walls(Hd2dScene *v, GB *gb, uint8_t lcdc) {
           while (n < h && r - n >= 0 && PLAIN_WALL(x, r - n) && !OUTSIDE(r - n)) n++;
           v->height[y * W + x] = (int16_t)(h > n ? h - n + 1 : 0);
         }
+  // (and as high under the wall's corners, up to a block wide, where its side goes on up the picture: 24's and 2e's
+  // short front walls stood on two legs, their corners' fronts longer than the bricks between; 12-23, round 23)
+  static int16_t legs[HD2D_MAX_W];
+  for (int y = 1; y < H && outside >= 0; y++) {
+    memset(legs, 0, sizeof legs[0] * (size_t)W);
+    for (int x = 0; x < W; x++) {
+      int r = y - 1;
+      if (!OUTSIDE(y) || v->step[y * W + x] || v->height[y * W + x] != 0) continue;
+      while (r >= 0 && y - r <= 16 && OUTSIDE(r)) r--;
+      if (r < 0 || y - r > 16 || v->step[r * W + x] || !PLAIN_WALL(x, r)) continue;
+      int h = v->height[r * W + x];
+      for (int d = -1; d <= 1 && !legs[x]; d += 2)
+        for (int c = x + d; c >= 0 && c < W && abs(c - x) <= 16; c += d) {
+          if (tile_key(c / 8, y / 8) != outside || abs(v->height[r * W + c] - h) > 3) break;   // (its bricks' relief)
+          if (v->height[y * W + c] > 0) { legs[x] = (int16_t)imin(v->height[y * W + c], h); break; }
+        }
+    }
+    for (int x = 0; x < W; x++)
+      if (legs[x]) v->height[y * W + x] = legs[x];
+  }
 #undef OUTSIDE
 #undef PLAIN_WALL
 }
@@ -3035,7 +3436,8 @@ static void raise_shaft(Hd2dScene *v) {
 // floor the game walks on), the logs of both pictures under each other on it; the stairs go down from
 // their first row to their last, a step every four rows as drawn. Everything is built on one level;
 // v->lift holds how high each cell's floor is, added as it is drawn (12-22, round 21)
-enum { UPPER_RAIL = 4, UPPER_STEP = 4 };
+// (12 high since round 23: at 4 the library's floor just ended in a ledge)
+enum { UPPER_RAIL = 12, UPPER_STEP = 4 };
 static int upper_wa, upper_wb;   // the wall's first row and its last in the picture
 static uint8_t upper_wall[HD2D_MAX_W];   // its columns
 static void raise_upper(Hd2dScene *v) {
@@ -3102,7 +3504,7 @@ static void upper_colours(Hd2dScene *v, const uint32_t *px) {
       for (int r = upper_wa; r < upper_wb; r++) col[r] = v->foliage_rgba[r * W + x];
       int low = upper_wb - v->upper_a - 8;   // (the lower picture's logs)
       for (int y = 0; y < L + UPPER_RAIL; y++)
-        FRONT(z1, y, x) = (col[y < low ? upper_wb - 1 - y : y < L ? v->upper_a - 1 - (y - low) : upper_wa + 7 - (y - L)] & 0xffffffu) | 0xfe000000u;
+        FRONT(z1, y, x) = (col[y < low ? upper_wb - 1 - y : y < L ? v->upper_a - 1 - (y - low) : L > low ? v->upper_a - 1 - (y - L) % (L - low) : upper_wa + 7] & 0xffffffu) | 0xfe000000u;
       for (int r = upper_wa; r < upper_wb; r++)
         v->rgba[r * W + x] = r >= z1 ? px[(upper_wb + (r - z1) % 16) * W + x] : r >= z1 - 8 ? px[(upper_wa + r - (z1 - 8)) * W + x] : px[(upper_wa - 16 + (r - upper_wa) % 16) * W + x];
       continue;
@@ -3394,6 +3796,14 @@ static void dais_colours(Hd2dScene *v) {
   }
 }
 
+// how far a figure with its feet at (x, z) is on a flight of steps: 0 beside it, 1 on its middle step
+static float steps_on(float x, float z) {
+  float on = 0;
+  for (int k = 0; k < nsteps; k++)
+    on = fmaxf(on, fminf(1, fmaxf(0, 1.25f - fabsf(x - (steps_at[k].x + 8)) / 12)) * fminf(1, fmaxf(0, 1.25f - fabsf(z - (steps_at[k].z + 13)) / 12)));
+  return on;
+}
+
 // how high a figure stands at (x, z) of a dais: its steps as one slope, so a walk up them is smooth
 static float dais_rise(float x, float z) {
   float h = 0;
@@ -3404,14 +3814,12 @@ static float dais_rise(float x, float z) {
     if (d->down) return DAIS_H * (fmaxf(0, fminf((stage_n((int)x, (int)z) + 2) / 13.0f, 1)) - 1);
     h = fmaxf(h, d->base + (d->frame ? FRAME_H : DAIS_H) * fminf((n + 2) / 13, 1));
   }
-  // (onto a flight of steps from any side: up to its middle step)
-  for (int k = 0; k < nsteps; k++)
-    h = fmaxf(h, 9 * fminf(1, fmaxf(0, 1.25f - fabsf(x - (steps_at[k].x + 8)) / 12)) * fminf(1, fmaxf(0, 1.25f - fabsf(z - (steps_at[k].z + 13)) / 12)));
-  return h;
+  return fmaxf(h, 9 * steps_on(x, z));   // (onto a flight of steps from any side: up to its middle step)
 }
 
 // the pixels of a hedge's tiles the game drew as the ground beside it (build_heights, leaf_ground)
 static uint8_t leaf_bare[HD2D_MAX_W * HD2D_MAX_H];
+static uint8_t leaf_slit[HD2D_MAX_W * HD2D_MAX_H];   // (a line of it between two trees that touch: leaves after all, build_colours takes the leaf's colour beside it)
 
 // The ground in a hedge's own tiles (the light between two rounded tops, a light column down the
 // side of 23:18's hedges) is ground, not leaves: raised with them it stood as a thin white pole, a
@@ -3421,11 +3829,24 @@ static void leaf_ground(int W, int H, const uint16_t *pix) {
   static int stack[HD2D_MAX_W * HD2D_MAX_H];
   int TWm = W / 8, n = 0;
   memset(leaf_bare, 0, (size_t)W * H);
+  memset(leaf_slit, 0, (size_t)W * H);
   if (!cache.table || room_tileset()) return;
-#define LEAF(X, Y) (kind[((Y) / 8) * TWm + (X) / 8] == K_LEAVES && tile_mat((X) / 8, (Y) / 8) == HD2D_TM_LEAVES)
+  bool any = false;
+  for (int t = 0; t < TWm * (H / 8) && !any; t++) any = kind[t] == K_LEAVES;
+  if (!any) return;
+  static uint8_t leaf_tile[(HD2D_MAX_W / 8) * (HD2D_MAX_H / 8)];
+  for (int t = 0; t < TWm * (H / 8); t++) leaf_tile[t] = kind[t] == K_LEAVES && tile_mat(t % TWm, t / TWm) == HD2D_TM_LEAVES;
+#define LEAF(X, Y) leaf_tile[((Y) / 8) * TWm + (X) / 8]
   static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
-  for (int i = 0; i < W * H; i++)
-    if (kind[(i / W / 8) * TWm + i % W / 8] == K_FLOOR && (pix[i] & 0x8000)) stack[n++] = i;
+  // (the floor beside a leaf only: the flood goes on into leaves alone)
+  for (int t = 0; t < TWm * (H / 8); t++) {
+    int tx = t % TWm, ty = t / TWm;
+    if (kind[t] != K_FLOOR || !((tx > 0 && kind[t - 1] == K_LEAVES) || (tx < TWm - 1 && kind[t + 1] == K_LEAVES) || (ty > 0 && kind[t - TWm] == K_LEAVES) || (ty < H / 8 - 1 && kind[t + TWm] == K_LEAVES))) continue;
+    for (int p = 0; p < 64; p++) {
+      int i = (ty * 8 + p / 8) * W + tx * 8 + p % 8;
+      if (pix[i] & 0x8000) stack[n++] = i;
+    }
+  }
   while (n) {
     int i = stack[--n], x = i % W, y = i / W;
     for (int q = 0; q < 4; q++) {
@@ -3438,22 +3859,55 @@ static void leaf_ground(int W, int H, const uint16_t *pix) {
   static uint8_t seen[HD2D_MAX_W * HD2D_MAX_H];
   memset(seen, 0, (size_t)W * H);
   for (int i0 = 0; i0 < W * H; i0++) {
+    if (i0 % 8 == 0) {   // (eight at a time where nothing starts: no leaves, or leaves over leaves)
+      int x = i0 % W, y = i0 / W;
+      if (!LEAF(x, y) || (y > 0 && LEAF(x, y - 1) && !memcmp(&leaf_bare[i0 - W], "\0\0\0\0\0\0\0", 8))) { i0 += 7; continue; }
+    }
     if (seen[i0] || leaf_bare[i0] || !LEAF(i0 % W, i0 / W)) continue;
+    // (a speck's first pixel has none of it over it; and one that comes to more than 24, or to a part of
+    // one looked at already, is none: a wood was walked through whole, 12-23)
+    if (i0 >= W && !leaf_bare[i0 - W] && LEAF(i0 % W, i0 / W - 1)) continue;
     int m = 0;
     bool whole = true;
     n = 1, stack[0] = i0, seen[i0] = 1;
-    while (m < n) {
+    while (m < n && n <= 24 && whole) {
       int i = stack[m++], x = i % W, y = i / W;
       for (int q = 0; q < 4; q++) {
         int x2 = x + dx[q], y2 = y + dy[q], j = y2 * W + x2;
-        if (x2 < 0 || y2 < 0 || x2 >= W || y2 >= H) { whole = false; continue; }
+        if (x2 < 0 || y2 < 0 || x2 >= W || y2 >= H || seen[j] == 2) { whole = false; continue; }
         if (leaf_bare[j] || seen[j] || kind[(y2 / 8) * TWm + x2 / 8] == K_FLOOR) continue;
         if (!LEAF(x2, y2)) { whole = false; continue; }
         seen[j] = 1, stack[n++] = j;
       }
     }
+    for (int k = 0; k < n; k++) seen[stack[k]] = 2;
     for (int k = 0; whole && n <= 24 && k < n; k++) leaf_bare[stack[k]] = 1;
   }
+  // a light line a pixel or two wide down between two trees that touch is no ground one sees: it was a white
+  // pole in the dark (floor 09; 12-23, round 23). Eight rows of it at least: the notches between crowns stay
+  static uint8_t narrow[HD2D_MAX_W * HD2D_MAX_H];
+  memset(narrow, 0, (size_t)W * H);
+  static bool column[HD2D_MAX_W];
+  memset(column, 0, sizeof column);
+  bool trunks = false;   // (gate floors only, the forests 53 and 61-64 are approved as they are; hedges with trunks at their foot only, hedge_foot: in a leafy wall it is a light leaf)
+  for (int t = 0; cache.bank == 0x28 && t < TWm * (H / 8) && !trunks; t++) trunks = kind[t] == K_LEAVES && tile_mat(t % TWm, t / TWm) == HD2D_TM_CARD;
+  for (int i = 0; i < W * H && trunks; i++) {
+    int x = i % W, y = i / W;
+    if (x % 8 == 0 && kind[(y / 8) * TWm + x / 8] != K_LEAVES) { i += 7; continue; }
+#define LIGHT(D) (leaf_bare[i + (D)] || (pix[i + (D)] & 0x8000))
+#define INNER(D) (kind[(y / 8) * TWm + (x + (D)) / 8] == K_LEAVES && !LIGHT(D))
+    if (!LIGHT(0) || x < 2 || x >= W - 2 || kind[(y / 8) * TWm + x / 8] != K_LEAVES) continue;
+    if ((INNER(-1) && (INNER(1) || (LIGHT(1) && INNER(2)))) || (INNER(1) && LIGHT(-1) && INNER(-2))) narrow[i] = 1, column[x] = true;
+#undef INNER
+#undef LIGHT
+  }
+  for (int x = 0; x < W; x++)
+    for (int y = 0; y < H && column[x]; y++) {
+      int y1 = y;
+      while (y1 < H && narrow[y1 * W + x]) y1++;
+      for (int q = y; q < y1 && y1 - y >= 8; q++) leaf_bare[q * W + x] = 0, leaf_slit[q * W + x] = 1;
+      y = y1;
+    }
 #undef LEAF
 }
 
@@ -3462,6 +3916,49 @@ static void leaf_ground(int W, int H, const uint16_t *pix) {
 // in from the open ground its underside is HANG_H up, dark behind. Solid to the ground it read as a
 // block with a tree drawn on it (the user, 12-22, round 20)
 enum { HANG_IN = 6, HANG_H = 10 };
+// how far each hedge pixel is from the open ground, squared, HANG_IN * HANG_IN + 1 past HANG_IN: along the rows
+// first, then across them (a gate floor's hedges are 40 screens' worth; 12-23, round 23)
+static uint8_t hang_far[HD2D_MAX_W * HD2D_MAX_H];
+static uint8_t near_open[(HD2D_MAX_W / 8) * (HD2D_MAX_H / 8)];   // the tiles with open ground in them or in a tile beside them
+static void find_near_open(int W, int H, const uint8_t *open) {
+  int TWm = W / 8, THm = H / 8;
+  static uint8_t has[(HD2D_MAX_W / 8) * (HD2D_MAX_H / 8)];
+  memset(has, 0, (size_t)(TWm * THm));
+  for (int y = 0; y < H; y++)
+    for (int x = 0; x < W; x += 8) {
+      uint64_t a, b;
+      memcpy(&a, &open[y * W + x], 8), memcpy(&b, &leaf_bare[y * W + x], 8);
+      if (a | b) has[(y / 8) * TWm + x / 8] = 1;
+    }
+  for (int t = 0; t < TWm * THm; t++) {
+    near_open[t] = 0;
+    for (int b = -1; b <= 1; b++)
+      for (int a = -1; a <= 1; a++) {
+        int x = t % TWm + a, y = t / TWm + b;
+        if (x >= 0 && y >= 0 && x < TWm && y < THm) near_open[t] |= has[y * TWm + x];
+      }
+  }
+}
+static void hedge_far(int W, int H, const uint8_t *open) {
+  static uint8_t run[HD2D_MAX_W * HD2D_MAX_H];
+  enum { FAR = HANG_IN + 1 };
+  for (int z = 0; z < H; z++) {
+    for (int x = 0, d = FAR; x < W; x++) d = open[z * W + x] || leaf_bare[z * W + x] ? 0 : imin(d + 1, FAR), run[z * W + x] = (uint8_t)d;
+    for (int x = W - 1, d = FAR; x >= 0; x--) d = imin(run[z * W + x], imin(d + 1, FAR)), run[z * W + x] = (uint8_t)d;
+  }
+  // (only leaves are asked for: hedge_hang, hedge_dusk_under)
+  memset(hang_far, HANG_IN * HANG_IN + 1, (size_t)W * H);
+  for (int z = 0; z < H; z++)
+    for (int x = 0; x < W; x++) {
+      int best = HANG_IN * HANG_IN + 1;
+      if (x % 8 == 0 && (!near_open[(z / 8) * (W / 8) + x / 8] || kind[(z / 8) * (W / 8) + x / 8] != K_LEAVES)) { x += 7; continue; }
+      for (int b = z < HANG_IN ? -z : -HANG_IN; b <= HANG_IN && z + b < H; b++) {
+        int d = run[(z + b) * W + x];
+        if (d < FAR) best = imin(best, b * b + d * d);
+      }
+      hang_far[z * W + x] = (uint8_t)best;
+    }
+}
 static bool hedge_foot(const Hd2dScene *v, int tx, int ty) { return kind[ty * (v->w / 8) + tx] == K_LEAVES && tile_mat(tx, ty) == HD2D_TM_CARD; }
 static void hedge_hang(Hd2dScene *v) {
   int W = v->w, H = v->h, TWm = W / 8, THm = H / 8;
@@ -3471,32 +3968,255 @@ static void hedge_hang(Hd2dScene *v) {
   for (int t = 0; t < TWm * THm && !v->hangs; t++) v->hangs = hedge_foot(v, t % TWm, t / TWm);
   if (!v->hangs) return;
   static uint8_t open[HD2D_MAX_W * HD2D_MAX_H];
-  for (int i = 0; i < W * H; i++) open[i] = kind[(i / W / 8) * TWm + i % W / 8] == K_FLOOR || leaf_bare[i];
+  for (int i = 0; i < W * H; i += 8) {
+    if (kind[(i / W / 8) * TWm + i % W / 8] == K_FLOOR) memset(&open[i], 1, 8);
+    else memcpy(&open[i], &leaf_bare[i], 8);
+  }
+  find_near_open(W, H, open);
+  int round[16];
+  for (int q = 0; q < 16; q++) round[q] = (int)((8.4f - sqrtf(64 - (q + 0.5f - 8) * (q + 0.5f - 8))) * 1024);
   for (int z = 0; z < H; z++)
     for (int x = 0; x < W; x++) {
-      if (open[z * W + x] || kind[(z / 8) * TWm + x / 8] != K_LEAVES) continue;
+      if (x % 8 == 0 && (!near_open[(z / 8) * TWm + x / 8] || kind[(z / 8) * TWm + x / 8] != K_LEAVES)) { x += 7; continue; }
+      if (open[z * W + x]) continue;
       // (a crown is a block wide; down a hedge's side they overlap, the widest row the 12th)
-      float dx = fabsf(x % 16 + 0.5f - 8), dz = fabsf((z + 4) % 16 + 0.5f - 8);
-      int front = (int)(8.4f - sqrtf(64 - dx * dx)), side = (int)((8.4f - sqrtf(64 - dz * dz)) * 0.5f);
+      int front = round[x % 16] >> 10, side = round[(z + 4) % 16] >> 11;
       bool cut = false;
       for (int k = 1; k <= front && !cut && hedge_foot(v, x / 8, z / 8); k++) cut = z + k < H && open[(z + k) * W + x];
       for (int k = 1; k <= side && !cut; k++) cut = (x + k < W && open[z * W + x + k]) || (x >= k && open[z * W + x - k]);
       if (cut) leaf_bare[z * W + x] = 2;
     }
-  for (int z = 0; z < H; z++)
-    for (int x = 0; x < W; x++) {
-      int i = z * W + x;
-      if (kind[(z / 8) * TWm + x / 8] != K_LEAVES || leaf_bare[i]) continue;
-      for (int b = -HANG_IN; b <= HANG_IN && !v->hang[i]; b++)
-        for (int a = -HANG_IN; a <= HANG_IN; a++) {
-          int x2 = x + a, z2 = z + b;
-          if (a * a + b * b > HANG_IN * HANG_IN || x2 < 0 || z2 < 0 || x2 >= W || z2 >= H) continue;
-          if (open[z2 * W + x2] || leaf_bare[z2 * W + x2]) { v->hang[i] = HANG_H; break; }
-        }
-    }
+  find_near_open(W, H, open);
+  hedge_far(W, H, open);
+  for (int i = 0; i < W * H; i++)
+    if (hang_far[i] <= HANG_IN * HANG_IN && !leaf_bare[i]) v->hang[i] = HANG_H;   // (leaves only: hedge_far)
 }
+
+// A gate floor's walls (materials.txt gate=, tilesets 28:XX; 12-23, round 23). All sixteen are drawn with
+// the same 16 x 16 blocks by the same tile numbers: a wall's first row, its front (a block high, the
+// row at its foot) and what is between. The front lay on the wall's lid and came again upside down on
+// its side. Read as the picture's projection (a point y high on row z shows row z - y): the wall is 16
+// high, its front the bottom block standing up, its lid the rows a block further up, and the first
+// row's own ground is open behind it, where the wall is seen over it (so it never hides who walks
+// there; the game doesn't let one step on it). Columns and mountains are single things in rows
+// (Hd2dScene.heap), not a box with their tops painted on its lid.
+enum { GATE_FACE = 1, GATE_TOP = 1, GATE_MID, GATE_FRONT };
+static uint8_t gate_part[(HD2D_MAX_H / 16) * (HD2D_MAX_W / 16)];
+static uint32_t gate_ground[256], gate_pic[64][256];   // (and each block's picture as the map has it)
+static bool gate_ground_ok;
+static int gate_form(void) {
+  for (size_t k = 0; cache.table && cache.bank && k < sizeof hd2d_gate_tilesets / sizeof hd2d_gate_tilesets[0]; k++)
+    if (hd2d_gate_tilesets[k][0] == cache.bank && hd2d_gate_tilesets[k][1] == cache.entry) return hd2d_gate_tilesets[k][2];
+  return 0;
+}
+static int gate_part_of(int bx, int by) {
+  switch (tile_key(bx * 2, by * 2)) {
+  case 0x00: case 0x02: case 0x04: case 0x0c: return GATE_TOP;
+  case 0x06: case 0x08: case 0x0a: case 0x20: return GATE_FRONT;
+  case 0x0e: case 0x24: case 0x28: case 0x2c: return GATE_MID;
+  }
+  return 0;
+}
+// The block whose picture a wall's lid shows (GATE_FACE): one with edge lines where the blocks beside and behind
+// it aren't raised, by the wall as it stands. (The block a row up in the picture: its edge line went on into the
+// wall where that is wider a row further down, 07; round 23)
+static int gate_first[64];   // (the first block of each number, -1 none)
+static int gate_lid(int i, int BW) {
+  static const uint8_t want[2][4] = {{0x24, 0x28, 0x2c, 0x0e}, {0x00, 0x02, 0x04, 0x0c}};   // (left, middle, right, both)
+#define UP(I) (gate_part[I] == GATE_MID || gate_part[I] == GATE_FRONT)
+  bool back = i >= BW && !UP(i - BW), l = i % BW && !UP(i - 1), r = i % BW + 1 < BW && !UP(i + 1);
+#undef UP
+  int k = gate_first[want[back][l && r ? 3 : l ? 0 : r ? 2 : 1]];
+  return k >= 0 ? k : i;
+}
+static void gate_walls(Hd2dScene *v) {
+  int W = v->w, BW = W / 16, BH = v->h / 16, form = gate_form(), front = -1;
+  v->heaps = 0;
+  memset(gate_part, 0, sizeof gate_part);
+  if (!form) return;
+  memset(gate_first, 0xff, sizeof gate_first);
+  for (int i = 0; i < BW * BH; i++) {
+    int key = tile_key(i % BW * 2, i / BW * 2);
+    if (key >= 0 && key < 64 && gate_first[key] < 0) gate_first[key] = i;
+    gate_part[i] = (uint8_t)gate_part_of(i % BW, i / BW);
+    if (gate_part[i] == GATE_FRONT && (front < 0 || tile_key(front % BW * 2, front / BW * 2) != 0x08)) front = i;
+  }
+  // (a floor's screens are made one by one: a wall's first row, or its middle, can end at the next screen's open
+  // ground with no front under it. The first row alone was open floor nobody could step on: it is a low wall in its
+  // own block, half as high, so it doesn't hide who walks behind it; the middle gets a front; 12-23, round 23)
+  static uint8_t low[sizeof gate_part];
+  for (int i = 0; i < BW * BH; i++) {
+    bool ends = i + BW < BW * BH && !gate_part[i + BW] && cache.s[((i / BW + 1) * 2 / TH) * 4 + i % BW * 2 / TW].ok;
+    low[i] = ends && gate_part[i] == GATE_TOP;
+    if (ends && gate_part[i] && form != HD2D_HEAP_PEAK && (low[i] || form == GATE_FACE)) gate_part[i] = GATE_FRONT;
+  }
+  for (int i = 0; i < BW * BH; i++) {
+    int bx = i % BW * 16, bz = i / BW * 16, part = gate_part[i], up = i >= BW && gate_part[i - BW] ? 16 : 0;
+    if (!part) continue;
+    if (form != GATE_FACE) {
+      for (int y = bz; y < bz + 16; y++) memset(&v->height[y * W + bx], 0, 16 * sizeof v->height[0]);
+      // (as the walls: open behind the columns; in the map's last row the columns stand past its edge)
+      bool last = form == HD2D_HEAP_DRUM && part == GATE_TOP && i + BW >= BW * BH;
+      if (form == HD2D_HEAP_DRUM && part == GATE_TOP && !last) continue;
+      // (none so far from any floor that it is never in the picture)
+      bool near = false;
+      for (int b = i / BW - 11; b <= i / BW + 11 && !near; b++)
+        for (int a = i % BW - 13; a <= i % BW + 13 && !near; a++) near = a >= 0 && b >= 0 && a < BW && b < BH && !gate_part[b * BW + a];
+      if (!near || v->heaps == HD2D_HEAPS_MAX) continue;
+      int k = v->heaps++;
+      v->heap[k].form = (uint8_t)form, v->heap[k].x = (int16_t)bx, v->heap[k].z = (int16_t)bz;
+      v->heap[k].tx = (int16_t)bx, v->heap[k].tz = (int16_t)(bz - (low[i] ? 0 : up)), v->heap[k].tall = low[i];
+      if (form == HD2D_HEAP_PEAK) {
+        // (inside a range its picture is one of the front's, where each peak is drawn whole; and the further
+        // in, the higher: never so near a path that one would hide it)
+        static const uint8_t whole[4] = {0x08, 0x06, 0x08, 0x08};
+        int key = tile_key(i % BW * 2, i / BW * 2), far = 1;
+        if (key == 0x28 || key == 0x0e) key = whole[(i % BW * 7 + i / BW * 13) & 3];
+        v->heap[k].tz = (int16_t)bz, v->heap[k].kind = (uint8_t)key;
+        if (key != tile_key(i % BW * 2, i / BW * 2)) {
+          int at = -1;
+          for (int j = 0; j < BW * BH && at < 0; j++) if (tile_key(j % BW * 2, j / BW * 2) == key && cache.s[(j / BW * 2 / TH) * 4 + j % BW * 2 / TW].ok) at = j;
+          if (at >= 0) v->heap[k].tx = (int16_t)(at % BW * 16), v->heap[k].tz = (int16_t)(at / BW * 16);
+        }
+        for (; far < 4; far++) {
+          bool open = false;
+          for (int b = i / BW - far; b <= i / BW + far && !open; b++)
+            for (int a = i % BW - far; a <= i % BW + far && !open; a++) open = a >= 0 && b >= 0 && a < BW && b < BH && !gate_part[b * BW + a];
+          if (open) break;
+        }
+        v->heap[k].tall = (uint8_t)(far - 1);
+      }
+      bool own = front < 0 || (part == GATE_FRONT && !low[i]);
+      v->heap[k].fx = (int16_t)(own ? bx : front % BW * 16), v->heap[k].fz = (int16_t)(own ? bz : front / BW * 16);
+#define SAME(I, OK) (!(OK) || gate_part[I] > GATE_TOP)
+      v->heap[k].inner = SAME(i + BW, i + BW < BW * BH) && SAME(i - 1, i % BW) && SAME(i + 1, i % BW + 1 < BW);
+#undef SAME
+      if (last) v->heap[k].z = (int16_t)(bz + 16), v->heap[k].tz = (int16_t)bz, v->heap[k].inner = false;
+      else if (form == HD2D_HEAP_DRUM && part == GATE_MID && i + BW >= BW * BH && v->heaps < HD2D_HEAPS_MAX)
+        v->heap[k + 1] = v->heap[k], v->heaps++, v->heap[k + 1].z = (int16_t)(bz + 16), v->heap[k + 1].tz = (int16_t)bz, v->heap[k + 1].inner = false;
+      if (form == HD2D_HEAP_PEAK) v->heap[k].inner = i % BW + 1 < BW && gate_part[i + 1];   // (room for a third one, at its right)
+      continue;
+    }
+    // (a flat lid: sunk where its picture is dark, the edges were toothed and 07's rim a dashed line)
+    for (int y = 0; y < 16; y++)
+      for (int x = 0; x < 16; x++) v->height[(bz + y) * W + bx + x] = (int16_t)(part == GATE_TOP ? 0 : low[i] ? 8 : 16);
+    for (int q = 0; q < 4; q++) {
+      int t = (bz / 8 + q / 2) * (W / 8) + bx / 8 + q % 2;
+      if (part == GATE_TOP) kind[t] = K_FLOOR;
+      else v->side[0][t] = v->side[1][t] = front >= 0;
+    }
+    if (part == GATE_FRONT) memset(&v->step[(bz + 15) * W + bx], 3, 16);
+  }
+  if (form == GATE_FACE && front >= 0) {
+    v->side_pats = 1;
+    v->side_pat[0].x = (int16_t)(front % BW * 16), v->side_pat[0].z = (int16_t)(front / BW * 16 + 16);
+    v->side_pat[0].w = v->side_pat[0].h = 16, v->side_pat[0].facade = true;
+  }
+}
+
+// its colours (from build_colours, the map's own just laid): the fronts and the things' pictures to
+// foliage_rgba, the lids a block further down, floor where the ground is open now
+static void gate_colours(Hd2dScene *v) {
+  int W = v->w, BW = W / 16, BH = v->h / 16, form = gate_form();
+  gate_ground_ok = false;
+  v->glow = 1, v->crowded = false;
+  if (!form) return;
+  memset(v->foliage_rgba, 0, sizeof v->foliage_rgba[0] * (size_t)W * v->h);
+  for (int i = 0; i < BW * BH && !gate_ground_ok; i++)
+    if (tile_key(i % BW * 2, i / BW * 2) == 0x30) {
+      gate_ground_ok = true;
+      for (int p = 0; p < 256; p++) gate_ground[p] = v->rgba[(i / BW * 16 + p / 16) * W + i % BW * 16 + p % 16];
+    }
+  // a mountain's foot: the light blue it is drawn on (0f: on the sand itself) and the palette's darker blue
+  uint32_t gate_foot = 0, gate_deep = 0x302018u;
+  for (int i = 0; i < BW * BH && form == HD2D_HEAP_PEAK; i++) {
+    if (tile_key(i % BW * 2, i / BW * 2) != 0x02) continue;
+    uint32_t first = v->rgba[(i / BW * 16) * W + i % BW * 16] & 0xffffffu, dark = 0;
+    for (int p = 0; p < 256; p++) {
+      uint32_t c = v->rgba[(i / BW * 16 + p / 16) * W + i % BW * 16 + p % 16] & 0xffffffu;
+      if ((c >> 16 & 255) > (c & 255) + 40 && (!dark || lum8(c) < lum8(dark))) dark = c;
+    }
+    if (dark) gate_deep = (dark >> 1 & 0x7f7f7fu) + (dark >> 3 & 0x1f1f1fu);
+    if ((first >> 16 & 255) > (first & 255) + 40) gate_foot = first;
+    else v->glow = 0.4f;   // (0f, all bright sand: the glow washed the figures out)
+    break;
+  }
+  for (int k = 0; k < 64 && form == GATE_FACE; k++)   // (before any is laid elsewhere)
+    for (int p = 0; p < 256 && gate_first[k] >= 0; p++) gate_pic[k][p] = v->rgba[(gate_first[k] / BW * 16 + p / 16) * W + gate_first[k] % BW * 16 + p % 16];
+  for (int i = BW * BH - 1; i >= 0; i--) {
+    int part = gate_part[i], bx = i % BW * 16, bz = i / BW * 16;
+    if (!part) continue;
+    int lid = form == GATE_FACE ? gate_lid(i, BW) : i, lkey = tile_key(lid % BW * 2, lid / BW * 2);
+    // a mountain's picture without the air over it: the palette's lightest blue, or the ground's own colour
+    // (0f), from an edge with no other mountain beyond it
+    bool air[256] = {false};
+    if (form == HD2D_HEAP_PEAK) {
+      int stack[256], n = 0;
+      uint32_t c[256], light = 0;
+      for (int p = 0; p < 256; p++) {
+        c[p] = v->rgba[(bz + p / 16) * W + bx + p % 16] & 0xffffffu;
+        if ((c[p] >> 16 & 255) > (c[p] & 255) + 40 && lum8(c[p]) > lum8(light)) light = c[p];
+      }
+#define AIR(P) (!air[P] && (c[P] == light || (gate_ground_ok && c[P] == (gate_ground[0] & 0xffffffu))))
+      for (int p = 0; p < 256; p++) {
+        bool open = (part == GATE_TOP && p < 16) || (p % 16 == 0 && bx > 0 && !gate_part[i - 1]) || (p % 16 == 15 && bx + 16 < W && !gate_part[i + 1]);
+        if (open && AIR(p)) air[p] = true, stack[n++] = p;
+      }
+      while (n) {
+        int p = stack[--n], x = p % 16, y = p / 16;
+        const int nb[4] = {x > 0 ? p - 1 : -1, x < 15 ? p + 1 : -1, y > 0 ? p - 16 : -1, y < 15 ? p + 16 : -1};
+        for (int k = 0; k < 4; k++)
+          if (nb[k] >= 0 && AIR(nb[k])) air[nb[k]] = true, stack[n++] = nb[k];
+      }
+#undef AIR
+      // (and the specks in it)
+      for (int p = 0; p < 256; p++) {
+        int x = p % 16, y = p / 16, all = 0;
+        for (int b = -1; b <= 1; b++)
+          for (int a = -1; a <= 1; a++) all += x + a < 0 || x + a > 15 || y + b < 0 || y + b > 15 || air[(y + b) * 16 + x + a];
+        if (!air[p] && all >= 7) air[p] = true;
+      }
+    }
+    bool side[4] = {i % BW > 0 && !gate_part[i - 1], i % BW < BW - 1 && !gate_part[i + 1], i >= BW && !gate_part[i - BW], i + BW < BW * BH && !gate_part[i + BW]};
+    bool corner[4];
+    for (int q = 0; q < 4; q++) {
+      int a = i % BW + (q & 1 ? 1 : -1), b = i / BW + (q & 2 ? 1 : -1);
+      corner[q] = a >= 0 && b >= 0 && a < BW && b < BH && !gate_part[b * BW + a];
+    }
+    for (int p = 0; p < 256; p++) {
+      int d = (bz + p / 16) * W + bx + p % 16;
+      uint32_t c = v->rgba[d];
+      if (form != GATE_FACE) {
+        // the ground between columns or peaks: the floor's own at their edge (a mountain's the light blue
+        // drawn there), dark further in
+        int in = 16, x = p % 16, y = p / 16;
+        if (side[0]) in = imin(in, x);
+        if (side[1]) in = imin(in, 15 - x);
+        if (side[2]) in = imin(in, y);
+        if (side[3]) in = imin(in, 15 - y);
+        // (and by a corner: a whole dark block stood in a range's inner corners, 08; 12-23)
+        for (int q = 0; q < 4 && form != HD2D_HEAP_PEAK; q++) if (corner[q]) in = imin(in, 15 - imin(q & 1 ? x : 15 - x, q & 2 ? y : 15 - y));
+        float t = in >= 10 ? 1 : in <= 1 ? 0 : (in - 1) / 9.0f;
+        uint32_t edge = form == HD2D_HEAP_PEAK && gate_foot ? gate_foot : gate_ground_ok ? gate_ground[p] : c, deep = form == HD2D_HEAP_PEAK ? gate_deep : 0x141c1cu, out = 0;
+        for (int q = 0; q < 24; q += 8) out |= (uint32_t)((float)(edge >> q & 255) * (1 - t) + (float)(deep >> q & 255) * t + 0.5f) << q;
+        v->foliage_rgba[d] = air[p] ? 0 : (c & 0xffffffu) | 0xfe000000u;
+        v->rgba[d] = out | (uint32_t)HD2D_MAT_PLAIN << 24;
+        continue;
+      }
+      if (part == GATE_FRONT) {
+        int own = gate_part_of(i % BW, i / BW);   // (a front of its own, or the plain one)
+        v->foliage_rgba[d] = ((own != GATE_FRONT && gate_first[0x08] >= 0 ? gate_pic[0x08][p] : c) & 0xffffffu) | 0xfe000000u;
+      }
+      if (part == GATE_TOP) v->rgba[d] = gate_ground_ok ? gate_ground[p] : c;
+      else v->rgba[d] = lkey >= 0 && lkey < 64 ? gate_pic[lkey][p] : c;
+    }
+  }
+}
+
 static void build_heights(Hd2dScene *v, GB *gb, uint8_t lcdc) {
-  int W = v->w, H = v->h, TWm = W / 8, THm = H / 8;
+  int W = v->w, H = v->h, TWm = W / 8, THm = H / 8, far_k = far_of();
+  v->far_w = far_k < 0 ? 0 : hd2d_far[far_k].w * 8;
+  if (far_k >= 0) v->far_h = hd2d_far[far_k].h * 8, v->far_top = hd2d_far[far_k].top * 8, v->far_loop = hd2d_far[far_k].loop * 8;
   static uint8_t px[64];
   static int8_t relief[HD2D_MAX_W * HD2D_MAX_H];
   static int sum[(HD2D_MAX_H / 8) * (HD2D_MAX_W / 8)][3];
@@ -3706,7 +4426,7 @@ static void build_heights(Hd2dScene *v, GB *gb, uint8_t lcdc) {
         if ((x0 > 0 && BK(x0 - 1, by - 1) == K_WALL) || (x1 + 1 < BW && BK(x1 + 1, by - 1) == K_WALL)) continue;
         if (v->fronts < 16) {
           v->front[v->fronts].x0 = (int16_t)(x0 * 16), v->front[v->fronts].x1 = (int16_t)(x1 * 16 + 16);
-          v->front[v->fronts].z = (int16_t)(by * 16);
+          v->front[v->fronts].z = (int16_t)(by * 16), v->front[v->fronts].out = false;
           v->fronts++;
           for (int bx = x0; bx <= x1; bx++)
             for (int q = 0; q < 4; q++) kind[(by * 2 + q / 2) * TWm + bx * 2 + q % 2] = K_FLOOR;
@@ -3759,7 +4479,7 @@ static void build_heights(Hd2dScene *v, GB *gb, uint8_t lcdc) {
       case K_VOID: h = HD2D_VOID; break;
       case K_FLOOR: h = 0; break;
       case K_WATER: h = -3; break;
-      case K_SKY: h = -48; break;       // open air: the clouds far below the island
+      case K_SKY: h = v->far_w ? HD2D_VOID : -48; break;       // open air: the clouds far below the island
       case K_WALL: h = 16 + relief[i]; break;
       case K_LEAVES: {
         if (leaf_bare[i]) break;
@@ -3811,14 +4531,23 @@ static void build_heights(Hd2dScene *v, GB *gb, uint8_t lcdc) {
   raise_upper(v);
   v->room = !v->oblique && room_tileset();
   v->lobed = v->leaf_x >= 0 && lobed;
+  v->head = 0;
+  for (size_t k = 0; cache.table && cache.bank && k < sizeof hd2d_head_tilesets / sizeof hd2d_head_tilesets[0]; k++)
+    if (hd2d_head_tilesets[k][0] == cache.bank && hd2d_head_tilesets[k][1] == cache.entry) v->head = hd2d_head_tilesets[k][2];
+  v->plain = false;
+  for (size_t k = 0; cache.table && cache.bank && k < sizeof hd2d_plain_tilesets / sizeof hd2d_plain_tilesets[0]; k++)
+    v->plain |= hd2d_plain_tilesets[k][0] == cache.bank && hd2d_plain_tilesets[k][1] == cache.entry;
   v->warm = false;
   raise_shaft(v);
   for (size_t k = 0; cache.table && cache.bank && k < sizeof hd2d_warm_tilesets / sizeof hd2d_warm_tilesets[0]; k++)
     v->warm |= hd2d_warm_tilesets[k][0] == cache.bank && hd2d_warm_tilesets[k][1] == cache.entry;
+  v->endless = true;
+  for (int t = 0; t < TWm * THm && v->endless; t++) v->endless = kind[t] == K_FLOOR && tile_key(t % TWm, t / TWm) == tile_key(0, 0);
   v->sea = false;
   for (size_t k = 0; cache.table && cache.bank && k < sizeof hd2d_sea_tilesets / sizeof hd2d_sea_tilesets[0]; k++)
     v->sea |= hd2d_sea_tilesets[k][0] == cache.bank && hd2d_sea_tilesets[k][1] == cache.entry;
   side_walls(v, gb, lcdc);
+  gate_walls(v);
   // (a card right behind a wall that stands whole: in the middle of its block, not at its front edge; the wall
   // hid 2e's brazier up to its bowl, 12-22, round 20)
   for (int k = 0; k < v->cards; k++) {
@@ -3919,7 +4648,7 @@ static int plain_floor_tile(const Hd2dScene *v, int x0, int z0, int x1, int z1, 
 // in it see-through), and the ground under it is paved with the map's plainest floor tile.
 static void splice_bushes(Hd2dScene *v) {
   int W = v->w, TWm = W / 8;
-  memset(v->foliage_rgba, 0, sizeof v->foliage_rgba[0] * (size_t)W * v->h);
+  if (!gate_form()) memset(v->foliage_rgba, 0, sizeof v->foliage_rgba[0] * (size_t)W * v->h);   // (else gate_colours did)
   v->foliage_version++;
   if (!v->foliage) return;
   int src = plain_floor_tile(v, 0, 0, W, v->h, false);
@@ -3940,7 +4669,14 @@ static void splice_bushes(Hd2dScene *v) {
       ground_c[p] = false;
       for (int k = 0; k < 64 && !ground_c[p]; k++) ground_c[p] = ground[k] == c;
     }
-    int stack[256], top = 0;
+    int stack[256], top = 0, own = 0;
+    // (0b, 0c: grass as green as the bush, so all of it was ground and none stood there; 0d's is the same drawing
+    // on cream, and this its outline, a column to a column for each half of the block; 12-23, round 23)
+    for (int p = 0; p < 256; p++) own += !ground_c[p];
+    if (own < 24 && cache.bank == 0x28) {
+      static const uint8_t from[16] = {8, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 2}, to[16] = {0, 4, 5, 6, 6, 6, 7, 7, 7, 7, 7, 7, 6, 5, 5, 5};
+      for (int p = 0; p < 256; p++) bare[p] = p % 8 < from[p / 16] || p % 8 > to[p / 16], ground_c[p] = false;
+    }
     for (int p = 0; p < 256; p++)
       if ((p / 16 == 0 || p / 16 == 15 || p % 16 == 0 || p % 16 == 15) && ground_c[p]) bare[p] = true, stack[top++] = p;
     while (top) {
@@ -3962,6 +4698,9 @@ static void splice_bushes(Hd2dScene *v) {
             break;
           }
     }
+    // (and the shore's line along its top: a flat top on the card, sticking out over the water; 12-23, round 23)
+    for (int x = 0; x < 16 && bz >= 8 && kind[(bz / 8 - 1) * TWm + bx / 8] == K_WATER; x++)
+      shore[x] = shore[16 + x] = true, bare[32 + x] |= ground_c[32 + x];
     for (int y = 0; y < 16; y++)
       for (int x = 0; x < 16; x++) {
         int i = (bz + y) * W + bx + x;
@@ -4006,7 +4745,13 @@ static void splice_mounds(Hd2dScene *v) {
         lum += (c & 255) + ((c >> 8) & 255);
         if (p / 16 == 0 || p / 16 == 15 || p % 16 == 0 || p % 16 == 15) ring++;
       }
-      if (count < 48 || count > 224 || ring > 30 || lum / count < 140) continue;
+      // (0b: the heap on earth of its own colour, a flat orange square; its outline from 0d, the same drawing on
+      // cream; 12-23, round 23)
+      bool drawn = cache.bank == 0x28 && ring > 30;
+      if (drawn) {
+        static const uint8_t from[16] = {16, 16, 16, 16, 4, 2, 1, 1, 0, 0, 0, 0, 0, 2, 16, 16}, to[16] = {0, 0, 0, 0, 10, 11, 11, 13, 14, 14, 15, 15, 13, 11, 0, 0};
+        for (int p = 0; p < 256; p++) in[p] = p % 16 >= from[p / 16] && p % 16 <= to[p / 16];
+      } else if (count < 48 || count > 224 || ring > 30 || lum / count < 140) continue;
       // the heap: the biggest blob of warm pixels (not the specks of dirt round it), with the
       // light patches inside it (its highlights) filled in
       {
@@ -4109,16 +4854,18 @@ static void splice_mounds(Hd2dScene *v) {
 // dots thinning out towards the clearing, softened and laid on the ground twice as deep as drawn
 static void hedge_dusk(Hd2dScene *v, int x0, int x1, int z, int h, uint32_t ground) {
   int cw = x1 - x0;
+  // (each column's dots in rows y / 2 - 2 ... + 2, the rows over the card all shade)
+  static uint8_t col[HD2D_MAX_W];
   for (int y = 0; y < h * 2 && z - h + y < v->h; y++)
     for (int x = x0 - 3; x < x1 + 3; x++) {
-      if (x < 0 || x >= v->w) continue;
-      int n = 0, sum = 0;
-      for (int b = -2; b <= 2; b++)
-        for (int a = -3; a <= 3; a++) {
-          int px = x - x0 + a, py = y / 2 + b;
-          n++;
-          if (px >= 0 && px < cw && py < h) sum += py < 0 || v->rgba[(z - h + py) * v->w + x0 + px] != ground;
+      if (x == x0 - 3 && y % 2 == 0)
+        for (int px = 0; px < cw; px++) {
+          col[px] = 0;
+          for (int py = y / 2 - 2; py <= y / 2 + 2 && py < h; py++) col[px] += py < 0 || v->rgba[(z - h + py) * v->w + x0 + px] != ground;
         }
+      if (x < 0 || x >= v->w) continue;
+      int n = 35, sum = 0;
+      for (int px = x - x0 - 3; px <= x - x0 + 3; px++) if (px >= 0 && px < cw) sum += col[px];
       // (nothing left at the end of it, whatever the last row has)
       // (half dots is full shade: the drawing has only those between the trunks)
       int s = (sum * 2 > n ? 255 : sum * 510 / n) * (h * 2 - y) / (h + 5);
@@ -4136,17 +4883,11 @@ static void hedge_dusk_under(Hd2dScene *v) {
   memset(v->dusk, 0, sizeof v->dusk);
   for (int i = 0; i < W * H && v->hangs; i++) {
     if (!v->hang[i]) continue;
-    int best = HANG_IN * HANG_IN;
-    for (int b = -HANG_IN; b <= HANG_IN; b++)
-      for (int a = -HANG_IN; a <= HANG_IN; a++) {
-        int x = i % W + a, z = i / W + b;
-        if (x >= 0 && z >= 0 && x < W && z < H && a * a + b * b < best && (kind[(z / 8) * (W / 8) + x / 8] == K_FLOOR || leaf_bare[z * W + x])) best = a * a + b * b;
-      }
+    int best = imin(hang_far[i], HANG_IN * HANG_IN);
     v->dusk[i] = (uint8_t)fminf(255, 150 + 40 * (sqrtf((float)best) - 1));
   }
 }
 
-// The colours of every pixel, from live tile pictures and each screen's palettes.
 static int lum8(uint32_t c) { return (int)(c & 255) * 3 + (int)((c >> 8) & 255) * 6 + (int)((c >> 16) & 255); }
 
 // The cave behind it all (4e, Hd2dScene.wall_rows), in foliage_rgba, W by H and again past it (hd2d_gl.c):
@@ -4156,6 +4897,61 @@ static int lum8(uint32_t c) { return (int)(c & 255) * 3 + (int)((c >> 8) & 255) 
 static int cave_rag(int k, int seed) {
   float a = (float)k * 0.42f + (float)seed;
   return (int)(6 + 3 * sinf(a) + 2 * sinf(a * 2.7f));
+}
+// The rock where one screen's picture ends and the next one's begins (4e, 12-23, round 23): the lower one starts
+// its shards again along a ruled line, square topped and wider than the rock over it. The lights at the line come to a
+// point on both sides of it, cave shut in between two rocks right over it is rock, and what stands out past the rock
+// over it slopes away from it.
+static void mend_seams(Hd2dScene *v) {
+  int W = v->w, SH = TH * 8;
+#define ROCK(x, y) (role_at((x) / 8, (y) / 8) == 'f')
+#define PX(x, y) v->rgba[(y) * W + (x)]
+#define SOLID(x, y) (ROCK(x, y) && (PX(x, y) >> 24) != HD2D_MAT_OPEN)
+  for (int s = SH; s + 24 < v->h; s += SH) {
+    uint32_t dark = 0xffffffffu;
+    int x0 = W, x1 = -1, top0 = W, top1 = -1;
+    for (int x = 0; x < W; x++) {
+      if (!SOLID(x, s)) continue;
+      if (lum8(PX(x, s) & 0xffffffu) < lum8(dark & 0xffffffu)) dark = PX(x, s);
+      if (x < x0) x0 = x;
+      x1 = x;
+    }
+    if (x1 < 0) continue;
+    for (int x = x0; x <= x1; x++) if (SOLID(x, s - 1)) { if (x < top0) top0 = x; top1 = x; }
+    if (top1 < 0) continue;   // (the lower rock stands on its own)
+    for (int y = s - 16; y < s; y++) {
+      int a = top0, b = top1;
+      while (a < b && !SOLID(a, y)) a++;
+      while (b > a && !SOLID(b, y)) b--;
+      for (int x = a; x <= b; x++) if (ROCK(x, y) && !SOLID(x, y)) PX(x, y) = dark;
+    }
+    for (int side = 0; side < 2; side++) {
+      static uint8_t light[HD2D_MAX_W];
+      int row = side ? s : s - 1, dir = side ? 1 : -1;
+      for (int x = 0; x < W; x++) {
+        light[x] = 0;   // (over its first five rows: the top row alone is dithered)
+        for (int d = 0; d < 5; d++) light[x] |= SOLID(x, row + dir * d) && lum8(PX(x, row + dir * d) & 0xffffffu) > lum8(dark & 0xffffffu) + 200;
+      }
+      for (int a = 0; a < W; a++) {
+        if (!light[a]) continue;
+        int e = a;
+        while (e < W && light[e]) e++;
+        // (12 rows to its full width; the tip a little off its middle)
+        for (int d = 0; d < 12; d++)
+          for (int x = a; x < e; x++)
+            if (abs(2 * x - (a + e - 1) + (a / 8) % 3 - 1) * 12 > (e - a) * d + 6 && SOLID(x, row + dir * d)) PX(x, row + dir * d) = dark;
+        a = e;
+      }
+    }
+    for (int d = 0; d < 20; d++)
+      for (int x = x0; x <= x1; x++) {
+        int out = x < top0 ? top0 - x : x > top1 ? x - top1 : 0;
+        if (out > d * 2 / 3 + (d / 2) % 2 + 1 && ROCK(x, s + d)) PX(x, s + d) = (PX(x, s + d) & 0xffffffu) | (uint32_t)HD2D_MAT_OPEN << 24;
+      }
+  }
+#undef ROCK
+#undef PX
+#undef SOLID
 }
 static void cave_wall(Hd2dScene *v) {
   int W = v->w, H = v->h, n = W * H, parts = 0, sp = 0;
@@ -4250,37 +5046,236 @@ static void cave_wall(Hd2dScene *v) {
   v->foliage_version++;
 }
 
-// a room's cream floor with orange or brown lines (12, 13, 1a): how warm its shade is, in v->dusk (rooms have
-// no hedge; hd2d_gl.c), from the floor's colours within 12 px. Its bricks went neutral grey in the shade
-// between lines that stayed bright, and half the room read as grey stone. Cream with grey, blue or green
-// lines (stone: 25's and 2b's passages) stays as it was (round 21)
+// a room's cream floor (12, 13, 1a): how warm its shade is, in v->dusk (rooms have no hedge; hd2d_gl.c), from the
+// floor's colours within 12 px. Its bricks went neutral grey in the shade between lines that stayed bright, and half
+// the room read as grey stone. Orange or brown lines the most (round 21); bright cream with grey or black ones (0f,
+// 40-42, 60: a cold hard grey on it) less (12-23, round 23). Stone in grey or blue (25's and 2b's passages), green
+// lines and dark floors stay as they were
 static void cream_floor(Hd2dScene *v) {
   enum { R = 12 };
-  static int sr[HD2D_MAX_W + 1], sg[HD2D_MAX_W + 1];
-  static int cr[HD2D_MAX_W], cg[HD2D_MAX_W];
-  int W = v->w, H = v->h, warm = 0, all = 0;
-  memset(cr, 0, sizeof cr), memset(cg, 0, sizeof cg);
+  static int sum[4][HD2D_MAX_W + 1], col[4][HD2D_MAX_W];
+  int W = v->w, H = v->h, warm = 0, all = 0, bare = 0;
+  memset(col, 0, sizeof col);
   // (a bright blue thing lying on it, 13's swirl, doesn't make the floor round it stone)
 #define FLOOR_AT(x, y) (kind[(y) / 8 * (W / 8) + (x) / 8] == K_FLOOR && !((v->rgba[(y) * W + (x)] >> 16 & 255) > 180 && (v->rgba[(y) * W + (x)] & 255) < 128))
   for (int y = -R; y < H; y++) {
     for (int x = 0; x < W; x++) {
-      if (y + R < H && FLOOR_AT(x, y + R)) cr[x] += v->rgba[(y + R) * W + x] & 255, cg[x] += v->rgba[(y + R) * W + x] >> 8 & 255;
-      if (y - R - 1 >= 0 && FLOOR_AT(x, y - R - 1)) cr[x] -= v->rgba[(y - R - 1) * W + x] & 255, cg[x] -= v->rgba[(y - R - 1) * W + x] >> 8 & 255;
+      if (y + R < H && FLOOR_AT(x, y + R)) for (int c = 0; c < 4; c++) col[c][x] += c < 3 ? v->rgba[(y + R) * W + x] >> c * 8 & 255 : 1;
+      if (y - R - 1 >= 0 && FLOOR_AT(x, y - R - 1)) for (int c = 0; c < 4; c++) col[c][x] -= c < 3 ? v->rgba[(y - R - 1) * W + x] >> c * 8 & 255 : 1;
     }
     if (y < 0) continue;
-    for (int x = 0; x < W; x++) sr[x + 1] = sr[x] + cr[x], sg[x + 1] = sg[x] + cg[x];
+    for (int c = 0; c < 4; c++) for (int x = 0; x < W; x++) sum[c][x + 1] = sum[c][x] + col[c][x];
     for (int x = 0; x < W; x++) {
-      int a = x > R ? x - R : 0, b = imin(x + R + 1, W), r = sr[b] - sr[a], g = sg[b] - sg[a];
-      float t = r > 0 ? ((float)(r - g) / (float)r - 0.05f) / 0.05f : 0;
-      v->dusk[y * W + x] = (uint8_t)(166 * (t < 0 ? 0 : t > 1 ? 1 : t));
+      int a = x > R ? x - R : 0, b = imin(x + R + 1, W);
+      float s[4];
+      for (int c = 0; c < 4; c++) s[c] = (float)(sum[c][b] - sum[c][a]);
+      float t = s[0] > 0 ? ((s[0] - s[1]) / s[0] - 0.05f) / 0.05f : 0;
+      float light = s[3] > 0 ? (s[0] / s[3] - 185) / 20 : 0, pale = s[0] > 0 ? ((s[0] - s[2]) / s[0] - 0.19f) / 0.04f : 0, red = s[0] > 0 ? ((s[0] - s[1]) / s[0] + 0.02f) / 0.03f : 0;
+#define UNIT(q) ((q) < 0 ? 0 : (q) > 1 ? 1 : (q))
+      v->dusk[y * W + x] = (uint8_t)fmaxf(166 * UNIT(t), 140 * UNIT(light) * UNIT(pale) * UNIT(red));
+#undef UNIT
       if (FLOOR_AT(x, y)) all++, warm += v->dusk[y * W + x];
+      if (s[3] < 32) v->dusk[y * W + x] = 1, bare++;   // (no floor near it: filled in below)
     }
   }
 #undef FLOOR_AT
+  // (the ground under a crowd of props, 3c's eggs: as warm as the room's floor. It was a blue grey between them)
+  if (all && bare)
+    for (int i = 0; i < W * H; i++) if (v->dusk[i] == 1) v->dusk[i] = (uint8_t)(warm / all);
   if (getenv("DWM_CARD_TRACE")) fprintf(stderr, "cream %.2f\n", all ? (float)warm / (float)all / 255 : 0);
 }
 
+// The stands of the arenas (52, 5d; a prop's KEY_CROWD tiles; 12-23, round 23). Each 16 x 16 block is a
+// seat: someone drawn in a black outline on a red and cream pattern, or the pattern alone. The pattern
+// round them is cut away in foliage_rgba (from the block's edges in as far as the outline), read from the
+// tile pictures of the moment, as the crowd moves: the mesh's sheets show the people alone, an empty seat
+// nothing. The pattern itself goes to rgba, whole, where the mesh's tiers read it (HD2D_PROP_CLOTH): from
+// the tileset's own tiles of it (materials.txt ground=, four of them), else put together from what shows
+// round the people (it comes again every 16 pixels; what is always behind one, from half a block away).
+// people: they alone, from the tile pictures of the moment (crowd_moves).
+static void crowd_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour, const Hd2dProp *pd, int x0, int y0, bool people) {
+  int W = v->w, nseat = 0, label = -1;
+  uint32_t cloth[256];
+  static int16_t seat[256][2];
+  if (!pd->keys) return;
+  for (int j = 0; j + 1 < pd->h; j += 2)
+    for (int i = 0; i + 1 < pd->w; i += 2)
+      if (pd->keys[j * pd->w + i] == KEY_CROWD && nseat < 256) seat[nseat][0] = (int16_t)(x0 + i * 8), seat[nseat][1] = (int16_t)(y0 + j * 8), nseat++;
+  if (!nseat) return;
+  v->crowded = true;
+  memset(cloth, 0, sizeof cloth);
+  for (size_t i = 0; i < sizeof hd2d_card_grounds / sizeof hd2d_card_grounds[0]; i++)
+    if (cache.bank && hd2d_card_grounds[i].bank == cache.bank && hd2d_card_grounds[i].entry == cache.entry) label = hd2d_card_grounds[i].tile;
+  for (int q = 0; q < 4 && label >= 0 && !people; q++) {
+    const Screen *s = &cache.s[(seat[0][1] / 8 / TH) * 4 + seat[0][0] / 8 / TW];
+    const uint16_t *pal = &s->pal[(s->attr[seat[0][1] / 8 % TH][seat[0][0] / 8 % TW] & 7) * 4];
+    uint8_t px[64], c[3];
+    tile_pixels(gb, lcdc, (uint8_t)(label + q), label >> 8, px);
+    for (int i = 0; i < 64; i++) {
+      colour(pal[px[i]], c);
+      cloth[(q / 2 * 8 + i / 8) * 16 + q % 2 * 8 + i % 8] = 0xff000000u | (uint32_t)c[2] << 16 | (uint32_t)c[1] << 8 | c[0];
+    }
+  }
+  for (int n = 0; n < nseat; n++) {
+    bool line[16][16], out[16][16] = {{false}};
+    uint8_t todo[256 * 4 + 64], px[64];
+    int top = 0;
+    for (int q = 0; q < 4; q++) {
+      int tx = seat[n][0] / 8 + q % 2, ty = seat[n][1] / 8 + q / 2;
+      const Screen *s = &cache.s[(ty / TH) * 4 + tx / TW];
+      uint8_t a = s->attr[ty % TH][tx % TW];
+      tile_pixels(gb, lcdc, s->tile[ty % TH][tx % TW], (a >> 3) & 1, px);
+      uint32_t shade[4];
+      for (int i = 0; i < 4 && people; i++) {
+        uint8_t c[3];
+        colour(s->pal[(a & 7) * 4 + i], c);
+        shade[i] = 0xfe000000u | (uint32_t)c[2] << 16 | (uint32_t)c[1] << 8 | c[0];
+      }
+      for (int i = 0; i < 64; i++) {
+        int x = q % 2 * 8 + (a & 0x20 ? 7 - i % 8 : i % 8), y = q / 2 * 8 + (a & 0x40 ? 7 - i / 8 : i / 8);
+        line[y][x] = px[i] == 3;
+        if (people) v->foliage_rgba[(seat[n][1] + y) * W + seat[n][0] + x] = shade[px[i]];
+      }
+    }
+    for (int i = 0; i < 16; i++) todo[top++] = (uint8_t)i, todo[top++] = (uint8_t)(240 + i), todo[top++] = (uint8_t)(i * 16), todo[top++] = (uint8_t)(i * 16 + 15);
+    while (top) {
+      int p = todo[--top], x = p % 16, y = p / 16;
+      if (out[y][x] || line[y][x]) continue;
+      out[y][x] = true;
+      if (x > 0) todo[top++] = (uint8_t)(p - 1);
+      if (x < 15) todo[top++] = (uint8_t)(p + 1);
+      if (y > 0) todo[top++] = (uint8_t)(p - 16);
+      if (y < 15) todo[top++] = (uint8_t)(p + 16);
+    }
+    for (int y = 0; y < 16; y++)
+      for (int x = 0; x < 16; x++) {
+        if (!out[y][x]) continue;
+        int i = (seat[n][1] + y) * W + seat[n][0] + x;
+        // (a hand held up whose outline has a gap, one of 5d's in one of its two pictures: outline close by on all sides)
+        bool l = false, r = false, u = false, d = false;
+        for (int k = 1; k <= 4; k++) l |= x >= k && line[y][x - k], r |= x + k < 16 && line[y][x + k], u |= y >= k && line[y - k][x], d |= y + k < 16 && line[y + k][x];
+        if (l && r && u && d) continue;
+        if (label < 0 && !people) cloth[(seat[n][1] + y) % 16 * 16 + (seat[n][0] + x) % 16] = v->foliage_rgba[i] | 0xff000000u;
+        v->foliage_rgba[i] = 0;
+      }
+  }
+  if (people) return;
+  for (int again = 0; again < 4; again++)
+    for (int i = 0; i < 256; i++) {
+      int y = i / 16, x = i % 16;
+      if (cloth[i]) continue;
+      cloth[i] = cloth[y * 16 + (x + 8) % 16];
+      if (!cloth[i]) cloth[i] = cloth[(y + 8) % 16 * 16 + x];
+      if (!cloth[i]) cloth[i] = cloth[(y + 8) % 16 * 16 + (x + 5) % 16];
+    }
+  for (int n = 0; n < nseat; n++)
+    for (int i = 0; i < 256; i++) {
+      int x = seat[n][0] + i % 16, z = seat[n][1] + i / 16;
+      v->rgba[z * W + x] = (cloth[z % 16 * 16 + x % 16] & 0xffffffu) | (uint32_t)HD2D_MAT_PLAIN << 24;
+    }
+  // its second and third rows of seats: a step's top (from its edge back) and its front (from its edge down),
+  // for stands built as steps (make_arena.py TIERED): the edge the pattern's lightest colour, behind it the
+  // pattern calmer (a top towards that colour, a front towards its red) and in a soft warm shade where the next row rises
+  float mid[3] = {0};
+  uint32_t light = 0, strong = 0;      // (the lightest, and the most colourful: its red)
+  int most = -1;
+  for (int i = 0; i < 256; i++) {
+    for (int c = 0; c < 3; c++) mid[c] += (float)(cloth[i] >> c * 8 & 255) / 256;
+    if ((cloth[i] >> 8 & 255) >= (light >> 8 & 255)) light = cloth[i];
+    int s = (int)(cloth[i] & 255) - (int)(cloth[i] >> 8 & 255);
+    if (s > most) most = s, strong = cloth[i];
+  }
+  for (int z = 16; z < 48 && z < pd->h * 8; z++)
+    for (int x = 0; x < pd->w * 8; x++) {
+      if (pd->keys[z / 8 * pd->w + x / 8] != KEY_CROWD) continue;
+      bool top = z < 32;
+      int r = z % 16;
+      uint32_t p = cloth[(z & 15) * 16 + (x0 + x) % 16], out = 0;
+      float t = top ? (float)(r - 4) / 8 : 1 - (float)(r - 1) / 14, dark = t < 0 ? 0 : t > 1 ? 1 : t;
+      static const float warm[3] = {0.20f, 0.33f, 0.36f};
+      for (int c = 0; c < 3; c++) {
+        float f = r < (top ? 2 : 1) ? (float)(light >> c * 8 & 255) : mid[c] * (top ? 0.8f : 0.5f) + (float)((top ? light : strong) >> c * 8 & 255) * (top ? 0.2f : 0.5f) + ((float)(p >> c * 8 & 255) - mid[c]) * 0.5f;
+        if (r >= (top ? 2 : 1)) f *= 1 - warm[c] * dark;
+        out |= (uint32_t)(f + 0.5f) << c * 8;
+      }
+      v->rgba[(y0 + z) * W + x0 + x] = out | (uint32_t)HD2D_MAT_PLAIN << 24;
+    }
+}
+
+// the strip's picture, from the tiles in video memory in the map's palettes (Hd2dScene.far_rgba)
+static void far_scenery(Hd2dScene *v, uint8_t px[2][256][64], Hd2dColour colour) {
+  int k = far_of();
+  if (k < 0) return;
+  const Screen *s = &cache.s[0];
+  for (int t = 0; t < hd2d_far[k].w * hd2d_far[k].h; t++) {
+    int d = hd2d_far_tiles[hd2d_far[k].first + t], x0 = t % hd2d_far[k].w * 8, y0 = t / hd2d_far[k].w * 8;
+    for (int q = 0; q < 64; q++) {
+      uint8_t c[3];
+      colour(s->pal[(d >> 9) * 4 + px[(d >> 8) & 1][d & 255][q]], c);
+      for (int i = 0; i < 3; i++) c[i] = (uint8_t)((float)c[i] * hd2d_far[k].tone);
+      v->far_rgba[(y0 + q / 8) * v->far_w + x0 + q % 8] = c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16 | 0xff000000u;
+    }
+  }
+  v->far_version++;
+}
+
+// A message up keeps the colours from before it (its font may lie over the map's tiles), but an arena's crowd goes
+// on moving behind it as in the game, whose font is never over them: 52 and 5d have a message up most of the time
+static void crowd_moves(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) {
+  if (!v->bare) return;
+  for (int k = 0; k < v->props; k++) crowd_colours(v, gb, lcdc, colour, &hd2d_props[v->prop[k].id], v->prop[k].x, v->prop[k].z, true);
+  v->foliage_version++;
+}
+
+// A light in the picture, not a fade (08's throne pulses): the palettes brighter, but the colours that are black
+// still are (each step of a fade to white lifts black with the rest). 12-23, round 23
+static bool light_on(GB *gb) {
+  int black = 0, lifted = 0, more = 0;
+  for (int i = 0; i < 32; i++) {
+    uint16_t want = (uint16_t)(rd16(gb, (uint16_t)(W_BG_PALS + i * 2)) & 0x7fff), hw = (uint16_t)((gb->bg_pal[i * 2] | gb->bg_pal[i * 2 + 1] << 8) & 0x7fff);
+    int r, g, b, r1, g1, b1;
+    raw_rgb(want, &r, &g, &b), raw_rgb(hw, &r1, &g1, &b1);
+    if (!want) black++, lifted += hw != 0;
+    more += r1 + g1 + b1 - r - g - b;
+  }
+  return black && !lifted && more > 0;
+}
+
+// A glow far behind, drawn in dither (materials.txt haze=TILES: the dome behind 4c's statue; 12-23, round 23): on the
+// flat picture its dots read as light, up close as a torn net. Each pixel is the mean of those round it, twice, of its own
+// tiles and the sky's black round them only, so what stands before it keeps its edge.
+static void soften_haze(Hd2dScene *v) {
+  int W = v->w, H = v->h;
+  bool any = false;
+  static uint8_t in[(HD2D_MAX_W / 8) * (HD2D_MAX_H / 8)];   // 1: the glow, 2: the black round it
+  for (int t = 0; t < (W / 8) * (H / 8); t++) {
+    int tx = t % (W / 8), ty = t / (W / 8);
+    in[t] = tile_mat(tx, ty) == HD2D_TM_SKY ? 2 : 0;
+    for (size_t i = 0; cache.table && cache.bank && i < sizeof hd2d_haze_tiles / sizeof hd2d_haze_tiles[0]; i++)
+      if (hd2d_haze_tiles[i].bank == cache.bank && hd2d_haze_tiles[i].entry == cache.entry && hd2d_haze_tiles[i].tile == tile_key(tx, ty)) in[t] = 1, any = true;
+  }
+  if (!any) return;
+  static uint32_t was[HD2D_MAX_W * HD2D_MAX_H];
+  for (int pass = 0; pass < 2; pass++) {
+    memcpy(was, v->rgba, sizeof was[0] * (size_t)(W * H));
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        if (in[(y / 8) * (W / 8) + x / 8] != 1) continue;
+        unsigned n = 0, s[3] = {0};
+        for (int r = y - 4; r <= y + 4; r++)
+          for (int c = x - 4; c <= x + 4; c++) {
+            int k = r >= 0 && c >= 0 && r < H && c < W ? in[(r / 8) * (W / 8) + c / 8] : 2;
+            if (!k) continue;
+            n++;
+            if (k == 1) for (int j = 0; j < 3; j++) s[j] += was[r * W + c] >> (8 * j) & 255;
+          }
+        v->rgba[y * W + x] = (was[y * W + x] & 0xff000000u) | s[0] / n | (s[1] / n) << 8 | (s[2] / n) << 16;
+      }
+  }
+}
+
 static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) {
+  bool light = light_on(gb);     // (then the map in the palettes the registers have)
   int W = v->w, H = v->h, TWm = W / 8, THm = H / 8;
   static uint8_t px[2][256][64];
   for (int b = 0; b < 2; b++)
@@ -4297,7 +5292,8 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     uint32_t rgb[32];
     for (int i = 0; i < 32; i++) {
       uint8_t c[3];
-      colour(s->pal[i], c);
+      bool lit = light && s->pal[i] == rd16(gb, (uint16_t)(W_BG_PALS + i * 2));
+      colour(lit ? (uint16_t)(gb->bg_pal[i * 2] | gb->bg_pal[i * 2 + 1] << 8) : s->pal[i], c);
       rgb[i] = c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16;
     }
     for (int ty = 0; ty < TH; ty++)
@@ -4377,7 +5373,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
           }
         }
         char rl = v->oblique ? role_at(mx, my) : 0;
-        if (m == (uint32_t)HD2D_MAT_PLAIN << 24 && rl && strchr("ghkdl", rl)) m = (uint32_t)HD2D_MAT_DECK << 24;
+        if (m == (uint32_t)HD2D_MAT_PLAIN << 24 && rl && strchr("ghkdlsj", rl)) m = (uint32_t)HD2D_MAT_DECK << 24;
         // (a lip tile the game walks on is planks, all of it: lit as the deck, round 12)
         if (m == (uint32_t)HD2D_MAT_DECK << 24 && rl == 'k' && kind[my * TWm + mx] == K_FLOOR) m = (uint32_t)HD2D_MAT_DECK_LIT << 24;
         for (int y = 0; y < 8; y++)
@@ -4393,6 +5389,8 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
           }
       }
   }
+  if (v->oblique && v->wall_rows) mend_seams(v);
+  if (v->oblique) soften_haze(v);
   // a lip tile the game walks on is lit as the deck down to its planks' scalloped edge (each column's
   // lowest light pixel in the run of lip tiles, and the dark one under it); the bark under that, still
   // in the lip's tiles, is bark (12-19: lit as the deck it was a bright orange smear under the tab)
@@ -4533,7 +5531,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
   }
   // how red or orange a room's floor is (Hd2dScene.red_floor)
   v->red_floor = 0;
-  if (v->room) {
+  if (v->room || v->sea) {
     long r = 0, b = 0;
     for (int i = 0; i < W * H; i++)
       if (kind[(i / W / 8) * TWm + i % W / 8] == K_FLOOR) r += v->rgba[i] & 255, b += (v->rgba[i] >> 16) & 255;
@@ -4552,6 +5550,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
       }
     for (int k = 0; k < 3 && n; k++) v->sea_rgb[k] = sum[k] / (float)n / 255.0f;
   }
+  far_scenery(v, px, colour);
   // open sky: its commonest colour is the colour past the map's edges
   v->has_sky = false, v->sky_x = -1, v->sky_h = 0;
   {
@@ -4607,7 +5606,9 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
   }
   // an island's sky, row by row (hd2d_gl.c draws the air behind it in bands): the mean of the game's own
   // sky tiles over seven rows, hazed with its cloud tiles' where most of the air there is cloud
-  v->sky_rows = v->has_sky && v->leaf_x >= 0;
+  bool airy = v->has_sky && v->room && airy_room();   // (45's: the air in the gaps between its columns)
+  if (airy) v->sky_x = -1, v->sky_h = 0;
+  v->sky_rows = v->has_sky && (v->leaf_x >= 0 || airy);
   if (v->sky_rows) {
     static float sum[HD2D_MAX_H / 8][2][4];   // sky, cloud: r, g, b, pixels
     memset(sum, 0, sizeof sum);
@@ -4620,7 +5621,22 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
       const uint8_t *p = px[(a >> 3) & 1][s->tile[ty % TH][tx % TW]];
       for (int q = 0; q < 4; q++) colour(s->pal[(a & 7) * 4 + q], c[q]);
       float *o = sum[ty][tm == HD2D_TM_CLOUD];
+      if (airy) {
+        for (int i = 0; i < 64; i++)
+          if (air_at(tx * 8 + i % 8, ty * 8 + i / 8, px)) {
+            o = sum[ty][c[p[i]][0] >= 160];
+            for (int q = 0; q < 3; q++) o[q] += c[p[i]][q];
+            o[3] += 1;
+          }
+        continue;
+      }
       for (int i = 0; i < 64; i++) o[0] += c[p[i]][0], o[1] += c[p[i]][1], o[2] += c[p[i]][2], o[3] += 1;
+    }
+    if (airy) {
+      float s[4] = {0};
+      for (int r = 0; r < THm; r++)
+        for (int k = 0; k < 4; k++) s[k] += sum[r][0][k];
+      for (int k = 0; k < 3 && s[3] > 0; k++) v->sky[k] = air[k] = s[k] / s[3] / 255.0f;
     }
     for (int r = 0; r < THm; r++) {
       float m[2][4] = {{0}};
@@ -4649,8 +5665,9 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
       uint8_t at = s->attr[ty % TH][tx % TW], c[3];
       const uint8_t *p = px[(at >> 3) & 1][s->tile[ty % TH][tx % TW]];
       colour(s->pal[(at & 7) * 4 + p[y % 8 * 8 + x % 8]], c);
+      if (airy && !air_at(x, y, px)) continue;
       a_[0][i] = 1;
-      if (tm != HD2D_TM_CLOUD || c[0] < 160) continue;   // (the sky's blues have little red)
+      if ((tm != HD2D_TM_CLOUD && !airy) || c[0] < 160) continue;   // (the sky's blues have little red)
       d[0][i] = 1, rgb[3] += 1;
       for (int k = 0; k < 3; k++) rgb[k] += c[k];
     }
@@ -4681,14 +5698,26 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
         d[!s][i] = n / (float)(2 * r + 1), a_[!s][i] = m / (float)(2 * r + 1);
       }
     }
-    for (int i = 0; i < W * H; i++) v->bank[i] = (uint8_t)(255.0f * (d[0][i] + 0.02f * row[i / W]) / (a_[0][i] + 0.02f) + 0.5f);
+    // (between columns a cloud is a few pixels of each gap: thicker, or softened it was a mist; 45)
+    for (int i = 0; i < W * H; i++) v->bank[i] = (uint8_t)(255.0f * fminf(1, (airy ? 1.6f : 1) * (d[0][i] + 0.02f * row[i / W]) / (a_[0][i] + 0.02f)) + 0.5f);
     v->bank_version++;
   }
+  gate_colours(v);
   splice_bushes(v);
   splice_mounds(v);
   // furniture fronts (build_heights): the row's picture becomes the face (in foliage_rgba, solid),
   // the ground there the ground in front of it
-  for (int f = 0; f < v->fronts; f++)
+  for (int f = 0; f < v->fronts; f++) {
+    if (v->front[f].out) {
+      // (a wall's outer face: its rows, the last tile row on down; where they were the sky goes on)
+      for (int x = v->front[f].x0; x < v->front[f].x1; x++) {
+        int y = v->front[f].z, i = 0;
+        for (; y < v->h && outer_face(x / 8, y / 8); y++) i = y * W + x, v->foliage_rgba[i] = (v->rgba[i] & 0xffffffu) | 0xfe000000u;
+        for (int e = y; y < v->h; y++) v->foliage_rgba[y * W + x] = v->foliage_rgba[(e - 8 + (y - e) % 8) * W + x];
+        for (y = v->front[f].z; y < v->h && v->sky_x >= 0 && outer_face(x / 8, y / 8); y++) v->rgba[y * W + x] = v->rgba[(v->sky_z + y % 16) * W + v->sky_x + x % 16];
+      }
+      continue;
+    }
     for (int y = v->front[f].z; y < v->front[f].z + 16 && y + 16 < v->h; y++)
       for (int x = v->front[f].x0; x < v->front[f].x1; x++) {
         int i = y * W + x;
@@ -4696,6 +5725,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
         v->foliage_rgba[i] = (v->rgba[i] & 0xffffffu) | 0xfe000000u;
         v->rgba[i] = v->rgba[i + 16 * W];
       }
+  }
   // standing furniture (shape_heights): the picture becomes the front (foliage_rgba, solid as the
   // fronts), the box's top its top two rows (its rim), the ground behind it the ground in front
   for (int f = 0; f < v->stands; f++) {
@@ -4755,7 +5785,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     }
   }
   hedge_dusk_under(v);
-  if (v->room && !v->moat) cream_floor(v);
+  if ((v->room || v->sea) && !v->moat) cream_floor(v);   // (46, a throne room in the sea: its shade was grey and brown; 12-23, round 23)
   // cards (shape_heights): the picture goes to foliage_rgba (solid as the fronts), clear where the
   // room shows round the thing: from the card's edge, the colours of the tiles beside it and above
   // it; the ground there becomes the ground beside it
@@ -4763,6 +5793,10 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     int x0 = v->card[k].x0, x1 = v->card[k].x1, z = v->card[k].z, h = v->card[k].h, cw = x1 - x0;
     int nx = v->card[k].side;
     if (nx == -1) continue;
+    // (a hedge's foot is cut by its own rule below: none of the ways are tried; 12-23, a gate floor has
+    // forty of them, a tenth of a second. Round 23)
+    bool foot = v->hangs && hedge_foot(v, x0 / 8, (z - 1) / 8);
+    int tried = foot ? 0 : cw * h;
     enum { NC = 48 };
     uint32_t bg[NC];
     int nbg = 0;
@@ -4771,7 +5805,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     // throne's corner, is another thing (12-18: their black and orange took the bowl and the
     // flame), and the floor over a door across a passage is the colour of the door's frame. A
     // thing walled in by cards (a bank of flower pots) looks further, a tile round it)
-    for (int ring = 2; ring <= 8 && nbg == 0; ring += 6)
+    for (int ring = 2; ring <= 8 && nbg == 0 && !foot; ring += 6)
       for (int y = z - h - ring < 0 ? 0 : z - h - ring; y < z; y++)
         for (int x = x0 - ring; x < x1 + ring; x++) {
           bool side = x < x0 || x >= x1, over = y < z - h;
@@ -4787,7 +5821,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     int edge = 0;
     const int rdx[6] = {0}, rdy[6] = {0};   // (card_ref's references are by number)
     int score[6] = {0}, order[6] = {0, 1, 2, 3, 4, 5};
-    for (int p = 0; p < cw * h; p++)
+    for (int p = 0; p < tried; p++)
       if (p % cw == 0 || p % cw == cw - 1 || p / cw == 0) {
         edge++;
         for (int c = 0; c < 6; c++) score[c] += card_ref(v, x0, x1, z, c, x0 + p % cw, z - h + p / cw) == 1;
@@ -4802,7 +5836,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     // colours round it explain little: a thing with a palette of its own, its paper not the floor's)
     int cfit = 0, most = 0;
     uint32_t bc = 0;
-    for (int p = 0; p < cw * h; p++)
+    for (int p = 0; p < tried; p++)
       if (p % cw == 0 || p % cw == cw - 1 || p / cw == 0) {
         uint32_t c = v->rgba[(z - h + p / cw) * W + x0 + p % cw] & 0xffffffu;
         cfit += colour_in(c, bg, nbg);
@@ -4817,7 +5851,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     // orange cloth that the crosses beside them don't have)
     uint32_t ebg[8];
     int nebg = 0;
-    for (int p = 0; p < cw * h; p++)
+    for (int p = 0; p < tried; p++)
       if (p % cw == 0 || p % cw == cw - 1 || p / cw == 0) {
         uint32_t c = v->rgba[(z - h + p / cw) * W + x0 + p % cw] & 0xffffffu;
         if (colour_in(c, ebg, nebg)) continue;
@@ -4835,9 +5869,9 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     // by colours only when under seven tenths of the card has those colours (0f's barrels are the
     // floor's cream, tan and black: the colours tore them into strips)
     static uint8_t cut[7][HD2D_MAX_W * 64];
-    card_under(v, x0, x1, z, h);
-    int pattern = -1, pieces = 0, kept = 0, by_colour = 0, best = 0;
-    for (int mode = 0; mode < 6; mode++) {
+    if (!foot) card_under(v, x0, x1, z, h);
+    int pattern = foot ? 0 : -1, pieces = 0, kept = 0, by_colour = 0, best = 0;
+    for (int mode = 0; mode < 6 && !foot; mode++) {
       int n = mode != 3 ? card_cut(v, x0, x1, z, h, mode, bg, nbg, rdx, rdy, order, cut[mode])
                         : card_cut(v, x0, x1, z, h, 0, ebg, nebg, rdx, rdy, order, cut[mode]);
       int specks, pc = card_pieces(cut[mode], cw, h, &specks), holes = card_holes(cut[mode], cw, h);
@@ -4856,7 +5890,7 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
         fprintf(stderr, "  card %d mode %d: %d kept, %d bits, %d specks, %d holes, %d%% in the colours, cost %d\n", k, mode, n, pc, specks, holes, inset * 100 / (cw * h), cost);
       if (mode < 5 && (pattern < 0 || cost < best)) pattern = mode, pieces = pc, kept = n, best = cost;
     }
-    card_outline(v, x0, x1, z, h, cut[6]);
+    if (!foot) card_outline(v, x0, x1, z, h, cut[6]);
     // (a cut the catalog names for the thing's tiles, materials.txt card.WAY: 12-19, one rule for all
     // props tore some apart; the first of its tiles that names one)
     int forced = 0;
@@ -4921,7 +5955,6 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     }
     // (a hedge's foot, hedge_hang: its trunks alone, the ground and the shadow the game drew on it cut
     // away: carried up the front with them they were a pale band like a stone kerb; 12-22, round 20)
-    bool foot = v->hangs && hedge_foot(v, x0 / 8, (z - 1) / 8);
     if (foot) {
       // (the ground is its lightest colour, the shadow on it dots of the next: cut in from the ground up
       // to the trunk's dark outline)
@@ -5055,7 +6088,8 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     int pf = plain_floor_tile(v, 0, 0, W, H, false);
     v->hang_x = pf < 0 ? 0 : pf % TWm * 8 & ~15, v->hang_z = pf < 0 ? 0 : pf / TWm * 8 & ~15;
     for (int i = 0; i < W * H && pf >= 0; i++)
-      if (leaf_bare[i] == 2) v->rgba[i] = v->rgba[(v->hang_z + i / W % 16) * W + v->hang_x + i % W % 16];
+      if (leaf_slit[i]) v->rgba[i] = v->rgba[leaf_slit[i - 1] ? i - 2 : i - 1];
+      else if (leaf_bare[i] == 2) v->rgba[i] = v->rgba[(v->hang_z + i / W % 16) * W + v->hang_x + i % W % 16];
       else if (leaf_bare[i]) v->rgba[i] = (v->rgba[i] & 0xffffffu) | (uint32_t)HD2D_MAT_PLAIN << 24;
   }
 
@@ -5075,7 +6109,18 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
         if (!prop_owns(&hd2d_props[v->prop[k].id], (x - x0) / 8, (y - y0) / 8)) continue;
         v->foliage_rgba[i] = model_cut[i] || prop_bare(x, y) ? 0 : (v->rgba[i] & 0xffffffu) | (prop_flame(x, y) ? 0xfc000000u : 0xfe000000u);
       }
+    crowd_colours(v, gb, lcdc, colour, &hd2d_props[v->prop[k].id], x0, y0, false);
     if (!hd2d_props[v->prop[k].id].pave || hd2d_props[v->prop[k].id].pave == 3) continue;
+    // (beside: the ground to its left, past the other props: 2f's table and stools on their rug; 12-23, round 23)
+    if (hd2d_props[v->prop[k].id].pave == 4) {
+      int xs = x0 - 8;
+      for (int j = 0; j < v->props; j++)
+        if (xs >= v->prop[j].x && xs < v->prop[j].x + v->prop[j].w && y0 >= v->prop[j].z && y0 < v->prop[j].z + v->prop[j].h) xs = v->prop[j].x - 8, j = -1;
+      for (int y = y0; y < y1 && xs >= 0; y++)
+        for (int x = x0; x < x1; x++)
+          if (prop_owns(&hd2d_props[v->prop[k].id], (x - x0) / 8, (y - y0) / 8)) v->rgba[y * W + x] = v->rgba[y * W + xs + (x - x0) % 8];
+      continue;
+    }
     // the ground in front, unless that is not floor (another post of a fence, the island's edge):
     // then the plainest floor near it
     bool plain = hd2d_props[v->prop[k].id].pave == 2;   // (plain floor always: 33's boulders behind a mat)
@@ -5121,6 +6166,8 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     }
 #undef OWN
   }
+  // (with no card on the map nothing said so: 52's crowd stood still; 12-23, round 23)
+  if (v->props) v->foliage_version++;
   // a room's walls (upright_walls): the front's rows in foliage_rgba where the picture has them,
   // over the foot (hd2d_gl.c draws it as standing furniture: row z - y), the lid the rest n rows
   // back (the rows under the foot were tried first: a card or stand there showed on the wall's
@@ -5133,6 +6180,33 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     int x = upright[u].x, a = upright[u].a, b = upright[u].b, n = upright[u].n;
     uint32_t col[HD2D_MAX_H];
     for (int r = a; r < b; r++) col[r] = wall_px[(r >= upright[u].b0 && upright[u].donor >= 0 && (tile_mat(x / 8, r / 8) == HD2D_TM_CARD || tile_mat(x / 8, r / 8) == HD2D_TM_STAND || tile_mat(x / 8, r / 8) == HD2D_TM_LOW) ? r * W + upright[u].donor : r * W + x)];
+    if (upright[u].low == 2) {
+      int x1 = upright[upright[u].donor].x, a1 = upright[upright[u].donor].a;
+      if (tile_mat(x1 / 8, a1 / 8) != HD2D_TM_NONE || wall_behind(v, x1, a1 + 8) != x1) x1 = x1 >= 16 ? x1 - 16 : x1 + 16;
+      for (int r = a < 0 ? 0 : a; r < b; r++) v->foliage_rgba[r * W + x] = (wall_px[(a1 + (r - a < 6 ? r - a + 8 : r - a)) * W + x1] & 0xffffffu) | 0xfe000000u;
+      // (its top is the side wall's, on to its front: the corner tile's own turn and the pillars' tops under it stood
+      // there as a second, smaller post)
+      for (int r = b - 8; r < b && b >= 16; r++) v->rgba[r * W + x] = wall_px[(b - 9) * W + x];
+      continue;
+    }
+    if (upright[u].low) {
+      // (its edge, five rows, is on the lid: the pillars go on up in their place. A banner hung on it keeps its
+      // picture, the lid behind it the wall's beside it; behind a prop the wall's beside it all over)
+      int by = wall_behind(v, x, b - 8), lid = by;
+      // (of the same wall: 09's right banner had the corner of the passage on its lid)
+      if (by == x && tile_mat(x / 8, a / 8) != HD2D_TM_NONE)
+        for (int w = 0; w < uprights; w++)
+          if (upright[w].low == 1 && upright[w].a == a && (upright[w].x - x) % 8 == 0 && tile_mat(upright[w].x / 8, a / 8) == HD2D_TM_NONE &&
+              (lid == x || abs(upright[w].x - x) < abs(lid - x))) lid = upright[w].x;
+      for (int r = a - 16; r < a && r >= 0 && by != x; r++) v->rgba[r * W + x] = wall_px[r * W + by];
+      for (int r = a; r < b; r++) {
+        int top = r - (b - 8);
+        col[r] = wall_px[(r < a + 6 && (by != x || lid == x) ? r + 8 : r) * W + by];
+        v->rgba[r * W + x] = top < 0 ? a > 0 ? v->rgba[(a - 1) * W + x] : 0 : wall_px[(top == 0 ? a : top < 5 ? a + 1 : a + top - 2) * W + lid];
+        if (by == x) v->foliage_rgba[r * W + x] = (col[r] & 0xffffffu) | 0xfe000000u;   // (else the prop's picture: it lays the wall itself)
+      }
+      continue;
+    }
     for (int r = upright[u].b0; r < b && upright[u].hid; r++) col[r] = wall_px[(upright[u].b0 - 8 + r % 8) * W + x];
     if (upright[u].bare || upright[u].side) {
       // (its own rows are the card's picture, cut-away pixels and all)
@@ -5143,7 +6217,10 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
         if (r < upright[u].b0 || !(v->foliage_rgba[r * W + x] >> 24))   // (a torch's flame there stays one)
           v->foliage_rgba[r * W + x] = (col[r] & 0xffffffu) | (v->foliage_rgba[r * W + x] >> 24 == 0xfc && prop_flame(x, r) ? 0xfc000000u : 0xfe000000u);
     int cap = b - n - a < 8 ? b - n - a : 8;
-    for (int r = a; r < b; r++) v->rgba[r * W + x] = col[r - n >= a ? r - n : cap > 0 ? a + (r - a) % cap : a];
+    // (its corner once, where it is: 09's under the black over it; 12-23, round 23)
+    bool corner_top = short_tileset() && a > 0 && !upright[u].fwd && b - a >= n + 24;
+    int in = corner_top && low_corner(u) ? 8 : 0;
+    for (int r = a; r < b; r++) v->rgba[r * W + x] = r < a + in ? v->rgba[(a - 1) * W + x] : col[upright[u].edge ? r : corner_top && r < a + n + 8 ? r - in : r - n >= a ? r - n : cap > 0 ? a + (r - a) % cap : a];
     // (not its whole height forward: its top tile row, the edge drawn in it, then the next one twice)
     int fw = upright[u].fwd;
     for (int r = a + fw; fw && fw < n && r < a + n + 8 && b - n - a >= 16; r++) v->rgba[r * W + x] = col[r - fw];
@@ -5167,7 +6244,12 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     for (int r = 0; r < 8 && wall_cut[k].how == 2; r++) v->rgba[(a + n + r) * W + x] = v->rgba[(a + r) * W + x];
     for (int r = a; r < a + 8 && wall_cut[k].how == 3; r++) {
       v->foliage_rgba[(r - 8) * W + x] = (v->rgba[r * W + x] & 0xffffffu) | 0xfe000000u;
-      v->foliage_rgba[r * W + x] = (v->rgba[(r + 8) * W + x] & 0xffffffu) | 0xfe000000u;
+      // (a warp's swirl before it is no brick of its front: the block's beside it. 3e's swirl stood up the
+      // wall again; 12-23, round 23)
+      int xs = x;
+      for (int d = -16; d <= 16 && r + 8 < v->h && xs == x && block_mats(x / 16, (r + 8) / 16, HD2D_TM_FLAT) == 4; d += 32)
+        if (x + d >= 0 && x + d < W && kind[(r + 8) / 8 * (W / 8) + (x + d) / 8] == K_FLOOR && tile_mat((x + d) / 8, (r + 8) / 8) == HD2D_TM_NONE) xs = x + d;
+      v->foliage_rgba[r * W + x] = (v->rgba[(r + 8) * W + xs] & 0xffffffu) | 0xfe000000u;
     }
     for (int r = a; r < a + n && wall_cut[k].how == 4; r++) v->rgba[r * W + x] = (v->rgba[r * W + x] & 0xffffffu) | (uint32_t)HD2D_MAT_RAMP << 24;
     for (int r = a; r < a + n && wall_cut[k].how == 1; r++) v->rgba[r * W + x] = v->rgba[(a - 1) * W + x];
@@ -5244,8 +6326,17 @@ static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour)
     int x0 = v->card[k].x0, x1 = v->card[k].x1, z = v->card[k].z, h = v->card[k].h, top = z - h;
     v->card[k].cut_n = 0;
     if (v->card[k].back < 0) v->card[k].back = 0;
-    if (h != 32 || x1 - x0 != 16 || top < 16 || x0 % 16 || top % 16 || z + 4 > v->h || block_mats(x0 / 16, top / 16 - 1, HD2D_TM_FLAT) != 4) continue;
+    if ((h != 32 && h != 16) || x1 - x0 != 16 || top < 16 || x0 % 16 || top % 16 || z + 6 > v->h || block_mats(x0 / 16, top / 16 - 1, HD2D_TM_FLAT) != 4) continue;
     bool room = true;
+    // (a small one, 34's fir, has no rows to spare: only further forward; 12-23, round 23)
+    if (h == 16) {
+      // (a swirl's four tiles come one after another; not 4d's ground behind its braziers)
+      int t0 = tile_key(x0 / 8, top / 8 - 2);
+      if (tile_key(x0 / 8 + 1, top / 8 - 2) != t0 + 1 || tile_key(x0 / 8, top / 8 - 1) != t0 + 2 || tile_key(x0 / 8 + 1, top / 8 - 1) != t0 + 3) continue;
+      for (int x = x0; x < x1 && room; x++) room = v->height[(z + 5) * W + x] == 0 && v->height[(top - 1) * W + x] == 0;
+      if (room) v->card[k].back = -6;
+      continue;
+    }
     for (int x = x0; x < x1 && room; x++) room = v->height[(z + 3) * W + x] == 0 && v->height[(top - 1) * W + x] == 0;
     if (!room) continue;
     long best = -1;
@@ -5363,9 +6454,103 @@ static bool ui_at(const Hd2dScene *v, int x, int y) {
 // pieces are grouped by where they are
 typedef struct { const uint8_t *oam; int count, cam_x, cam_y; bool screen; const float *fx, *fy; const int8_t *member; } SpriteList;
 
+static bool walls_at(const Hd2dScene *v, int x, int z) {
+  return v->w > 0 && x >= 0 && x < v->w && z >= 0 && z < v->h &&
+         (kind[(z / 8) * (v->w / 8) + x / 8] == K_WALL || tile_mat(x / 8, z / 8) == HD2D_TM_CARD || prop_own[z * v->w + x] || v->height[z * v->w + x] > 4);
+}
+static bool script_leap;        // a script walks the player straight over a room's walls (scene_build); a hop from the tables: script_hops
+
+// Whoever hops, leaps away or flies in for a script (12-23, round 23). The game moves their Y up the picture; taken
+// as a place on the ground that put them back into whatever stands behind them (a farm girl's hop, in the fence).
+// Each of the script's movement slots ($d8e9: active, step, type, object; slot 0 the player) adds a table's entry a
+// frame (04:4745, types: scripts_events.md), so how high they are is what of the table is done (a hop, a leap away),
+// or what is left of it (flying in, it ends on the ground). A leap away is held where it ended until they are hidden.
+typedef struct { int x, y, up; } Hop;   // where on the ground, how high over it
+static Hop hop[8];
+static int hops;
+static void script_hops(GB *gb) {
+  static struct { int y, up; } held[8];
+  static const uint16_t in[4] = {0x4df3, 0x4e95, 0x4f37, 0x4fd9};
+  static const uint16_t away[10] = {0x5144, 0x5156, 0x5178, 0x51aa, 0x51ec, 0x523e, 0x52a0, 0x5312, 0x5394, 0x5426};
+  hops = 0;
+  if (!rd(gb, 0xd8d7) || gb->rom_size < 0x14000) { memset(held, 0, sizeof held); return; }
+  for (int k = 0; k < 8; k++) {
+    uint16_t s = (uint16_t)(0xd8e9 + 8 * k), at = 0;
+    int step = rd(gb, (uint16_t)(s + 1)), type = rd(gb, (uint16_t)(s + 2)), obj = k ? rd(gb, (uint16_t)(s + 3)) : 0;
+    if (k && (obj < 1 || obj > 8)) { held[k].up = 0; continue; }
+    uint16_t o = (uint16_t)(0xd7d2 + (obj - 1) * 32 + 0x18);
+    int x = k ? rd16(gb, o) : rd16(gb, H_PLAYER_X), y = k ? rd16(gb, (uint16_t)(o + 2)) : rd16(gb, H_PLAYER_Y), up = 0;
+    if (rd(gb, s)) {
+      int a = rd(gb, 0xd8e3), b = rd(gb, 0xd8e4);
+      bool left_over = type == 0x15 || type == 0x16, off = type == 0x17 || type == 0x18;
+      if (left_over) at = in[b >= 1 && b <= 3 ? b - 1 : 3], step = step ? step : (10 - a) * 8 + 1;
+      else if (off) at = away[a >= 1 && a <= 9 ? a - 1 : 9];
+      else if (k) at = type == 1 ? 0x4770 : type == 4 ? 0x485d : type == 9 ? 0x4a0a : 0;
+      else at = type == 1 ? 0x4770 : type == 4 ? 0x485d : type == 7 ? 0x494c : type == 0x1a ? 0x55ca : 0;
+      const uint8_t *t = &gb->rom[0x10000 + at - 0x4000];
+      for (int i = 0; at && i < 128 && t[i * 2] != 0x80; i++) {
+        int d = (int16_t)(t[i * 2] | t[i * 2 + 1] << 8);
+        if (left_over ? i >= step : i < step) up += left_over || off ? d : -d;
+      }
+      held[k].y = y, held[k].up = off ? up : 0;
+    } else if (held[k].up && held[k].y == y) up = held[k].up;
+    else held[k].up = 0;
+    if (up > 0) hop[hops++] = (Hop){x, y + up, up};
+  }
+}
+
+// A scene's people on their way over the edge of the game's screen (the climb up the tree): the game has no sprites
+// for what is outside it, so they lost their heads and then went, in the middle of a picture that shows the ladder
+// going on. Each keeps its last whole figure there. Positions: the player's, and the object records' ($d7d2).
+// 12-23, round 23
+static int whole_at_edge(GB *gb, RawSprite *raw, int n, int cam_x, int cam_y) {
+  static struct { int n, map, who; RawSprite p[4]; } kept[9];
+  if (!rd(gb, 0xd8d7) || rd(gb, 0xc969) || script_leap) return n;     // (a floor's belts are scripts too)
+  // (whoever is whole first: the kidnapped sister waits a step off the screen, and took half the creature's pieces)
+  bool taken[HD2D_SPRITES_MAX] = {false}, all[9] = {false};
+  for (int pass = 0; pass < 2; pass++)
+  for (int k = 0; k < 9; k++) {
+    uint16_t o = (uint16_t)(0xd7d2 + (k - 1) * 32);
+    if (k && rd(gb, o) == 0xff) break;     // (the list's end)
+    if (pass && all[k]) continue;
+    if (k && (rd(gb, o) & 0x40)) { kept[k].n = 0; continue; }
+    int x = k ? rd16(gb, (uint16_t)(o + 0x18)) : rd16(gb, H_PLAYER_X), y = k ? rd16(gb, (uint16_t)(o + 0x1a)) : rd16(gb, H_PLAYER_Y);
+    int in[HD2D_SPRITES_MAX], m = 0, area = 0;
+    for (int i = 0; i < n; i++) {
+      int foot = raw[i].sy + raw[i].h;
+      if (!taken[i] && raw[i].list == 0 && raw[i].member <= (k ? -1 : 0) && abs(raw[i].sx + 4 - x) <= 7 && foot > y - 5 && foot <= y + 11) in[m++] = i, area += raw[i].h;
+    }
+    int who = k ? rd(gb, (uint16_t)(o + 1)) : 0;
+    if (!pass && area < 32) continue;
+    if (!pass) for (int i = 0; i < m; i++) taken[in[i]] = true;
+    all[k] = !pass;
+    int l = x - 8 - cam_x, r = x + 8 - cam_x, t = y - 8 - cam_y, b = y + 8 - cam_y;
+    if (l >= 0 && r <= 160 && t >= 0 && b <= 128) {
+      if (area == 32 && m <= 4) {
+        kept[k].n = m, kept[k].map = rd(gb, 0xc968), kept[k].who = who;
+        for (int i = 0; i < m; i++) kept[k].p[i] = raw[in[i]], kept[k].p[i].sx -= x, kept[k].p[i].sy -= y;
+      }
+      continue;
+    }
+    if (r < -16 || l > 176 || b < -16 || t > 144 || area >= 32) continue;
+    // (coming in, never seen whole yet: not a strip of it in the middle of the room, nothing until it is whole)
+    bool known = kept[k].n && kept[k].map == rd(gb, 0xc968) && kept[k].who == who;
+    if (!known) kept[k].n = 0;
+    // (in the same place in the list: the order of figures on one spot)
+    int at = m ? in[0] : n, add = kept[k].n;
+    for (int i = m - 1; i >= 0; i--) n--, memmove(&raw[in[i]], &raw[in[i] + 1], (size_t)(n - in[i]) * sizeof *raw), memmove(&taken[in[i]], &taken[in[i] + 1], (size_t)(n - in[i]));
+    if (n + add > HD2D_SPRITES_MAX) return n;
+    memmove(&raw[at + add], &raw[at], (size_t)(n - at) * sizeof *raw), memmove(&taken[at + add], &taken[at], (size_t)(n - at)), n += add;
+    for (int i = 0; i < add; i++) taken[at + i] = true;
+    for (int i = 0; i < add; i++) raw[at + i] = kept[k].p[i], raw[at + i].sx += x, raw[at + i].sy += y;
+  }
+  return n;
+}
+
 static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *lists, int nlists, Hd2dColour colour) {
   v->sprites = 0;
   memset(v->atlas, 0, sizeof v->atlas);
+  script_hops(gb);
   // sprites are switched off mid-frame for the status bar, so LCDC after the frame says off
   int h = (lcdc & 0x04) ? 16 : 8;
   static RawSprite raw[HD2D_SPRITES_MAX];
@@ -5378,13 +6563,17 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
       if (lists[l].screen) {
         if (sy >= SCREEN_H) continue;                          // the status bar's
         if (ui_at(v, sx + 4, sy + h / 2)) continue;            // a window's (a cursor)
+        // (a scene's leap up off the screen, Terry's into the drawer: his boots hung over the wall; 12-23)
+        if ((script_leap || hops) && sy + h <= 0) continue;
       }
       raw[n++] = (RawSprite){lists[l].cam_x + sx, lists[l].cam_y + sy, h, e[2], e[3],
                              lists[l].fx ? lists[l].fx[i] : 0, lists[l].fy ? lists[l].fy[i] : 0, l,
                              lists[l].member ? lists[l].member[i] : -1, {NULL, NULL}, NULL};
     }
+  if (!v->flat && nlists > 0 && lists[0].screen && n) n = whole_at_edge(gb, raw, n, lists[0].cam_x, lists[0].cam_y);
   // the other screens' people, each screen's in its own list after the game's
-  const WorldGhost *wg;
+  const WorldGhost *wg = NULL;
+  world_actors_once = !v->flat;
   int ng = world_current(gb) ? world_ghosts(&wg) : 0;
   for (int k = 0; k < ng; k++)
     for (int i = 0; i < wg[k].n && n < HD2D_SPRITES_MAX; i++) {
@@ -5438,6 +6627,28 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
   // (each stood on the prop's top at its own feet, the head on the throne's back; round 19, 12-22)
   static bool big[HD2D_SPRITES_MAX], walled[HD2D_SPRITES_MAX];   // (walled: its seat is a wall's picture)
   memset(big, 0, sizeof big[0] * (size_t)n), memset(walled, 0, sizeof walled[0] * (size_t)n);
+  // (and any drawn as one picture, three tiles or more in a row, which nobody of 16 x 16 is: all that touches it in its
+  // colours is one figure. In pieces, 43's demon and 3c's dragon were squashed into the ground, 46's king had his hat
+  // behind the throne's cushion and 4b's a horn off the map's edge; round 23)
+  for (int i = 0; i + 2 < n; i++) {
+#define NEXT(a, b) (raw[b].list == raw[a].list && raw[b].member < 0 && raw[b].sy == raw[a].sy && raw[b].attr == raw[a].attr && \
+                    abs(raw[b].sx - raw[a].sx) == 8 && raw[b].tile == raw[a].tile + (raw[a].h == 16 ? 2 : 1))
+    if (raw[i].member >= 0 || !NEXT(i, i + 1) || !NEXT(i + 1, i + 2) || raw[i].sx == raw[i + 2].sx || big[find_root(parent, i)]) continue;
+#undef NEXT
+    static bool in[HD2D_SPRITES_MAX];
+    memset(in, 0, sizeof in[0] * (size_t)n);
+    in[i] = true;
+    for (int more = 1; more;) {
+      more = 0;
+      for (int j = 0; j < n; j++) {
+        if (in[j] || raw[j].member >= 0 || raw[j].list != raw[i].list || (raw[j].attr & 7) != (raw[i].attr & 7)) continue;
+        for (int k = 0; k < n && !in[j]; k++)
+          if (in[k] && raw[j].sx <= raw[k].sx + 9 && raw[k].sx <= raw[j].sx + 9 && raw[j].sy <= raw[k].sy + raw[k].h + 1 && raw[k].sy <= raw[j].sy + raw[j].h + 1) in[j] = true, more = 1;
+      }
+    }
+    for (int j = 0; j < n; j++) if (in[j]) parent[j] = i;
+    big[i] = true;
+  }
   for (int pass = 0, again = v->props > 0 || (v->room && !v->oblique); again && pass < 16; pass++) {
     again = 0;
     static int bx0[HD2D_SPRITES_MAX], by0[HD2D_SPRITES_MAX], bx1[HD2D_SPRITES_MAX], by1[HD2D_SPRITES_MAX];
@@ -5468,6 +6679,7 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
       }
     }
   }
+  if (getenv("DWM_FIG_TRACE")) for (int i = 0; i < n; i++) fprintf(stderr, "raw %d x %d y %d h %d tile %02x attr %02x list %d member %d parent %d\n", i, raw[i].sx, raw[i].sy, raw[i].h, raw[i].tile, raw[i].attr, raw[i].list, raw[i].member, find_root(parent, i));
   // the figures' order in their list: the first in OAM on top where they overlap (a follower
   // walking through the player, the party a little closer than 16 pixels walking sideways). The
   // depth from the feet alone swaps with their fractions of a pixel from frame to frame: flicker.
@@ -5484,6 +6696,14 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
     if (f > foot[r]) foot[r] = f;
     if (raw[i].sx < left[r]) left[r] = raw[i].sx;
     if (raw[i].sx + 8 > right[r]) right[r] = raw[i].sx + 8;
+  }
+  // one in the air for a script: its foot is the ground under it (8 below its place, as everyone's), its height its lift
+  static bool hopped[HD2D_SPRITES_MAX];
+  memset(hopped, 0, sizeof hopped);
+  for (int i = 0; i < n && hops; i++) {
+    if (parent[i] != i || foot[i] <= 0) continue;
+    for (int k = 0; k < hops; k++)
+      if (abs((left[i] + right[i]) / 2 - hop[k].x) < 6 && abs(foot[i] + hop[k].up - hop[k].y - 8) < 5) { foot[i] = hop[k].y + 8, hopped[i] = true; break; }
   }
   // the bush or mound each figure stands in: the block under the middle of its feet
   // (Hd2dSprite.leaf_x; a mound is HD2D_FOLIAGE_MAX + its number)
@@ -5512,6 +6732,7 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
   // a figure on a prop (a throne's seat) stands on its top (prop_tops), under the middle of its feet
   static int rise[HD2D_SPRITES_MAX];
   static bool seated[HD2D_SPRITES_MAX];
+  static int fore[HD2D_SPRITES_MAX];
   for (int i = 0; i < n; i++) {
     rise[i] = 0, seated[i] = false;
     if (parent[i] != i || foot[i] <= 0 || !v->props) continue;
@@ -5524,7 +6745,10 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
         rise[i] = prop_top[z * v->w + x];
         // (a seat before a back, 08's throne: raised straight up onto it. Slid up the picture as the
         // others are, the figures were as far up as the top of its back; 12-22, round 19)
-        seated[i] = hd2d_props[v->prop[k].id].tops > 1;
+        // (every seat so since round 23: 00's king sat a tile above his; and forward on it, not past its edge, by what the
+        // rise takes him up the picture: he is where the game draws him, 08's two half a head too high)
+        seated[i] = true, fore[i] = 0;
+        while (rise[i] > 0 && fore[i] < rise[i] * 2 / 3 && z + fore[i] + 4 < v->h && prop_own[(z + fore[i] + 4) * v->w + x] == rise[i]) fore[i]++;
         break;
       }
   }
@@ -5543,8 +6767,44 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
     int x0 = left[i], y0 = top_of[i];
     if (right[i] - x0 != 16 || foot[i] - y0 != 16 || x0 < 0 || y0 < 0 || x0 % 16 || y0 % 16 || x0 + 16 > v->w || y0 + 16 > v->h)
       continue;
-    if (block_mats(x0 / 16, y0 / 16, HD2D_TM_FLAT) == 4) lies[i] = 1 + v->height[(y0 + 8) * v->w + x0 + 8];
+    // (the swirl's own picture only: a person standing on the block lay down on it, 00's guard inside
+    // the steps, 30's keeper on the swirl; 12-23, round 23)
+    int sw = raw[i].list < 2 ? world_swirl(gb) : wg[raw[i].list - 2].swirl;
+    // (whatever its block is labelled: 02's and 07's stood upright in the floor)
+    if (sw >= 0 && raw[i].tile >= sw && raw[i].tile < sw + 16) lies[i] = 1 + v->height[(y0 + 8) * v->w + x0 + 8];
+    // (or in a bed, a prop whose tops has 64 added: 2f's sleeper stood up behind the headboard; 12-23, round 23)
+    for (int k = 0; k < v->props; k++)
+      if (hd2d_props[v->prop[k].id].tops > 63 && x0 >= v->prop[k].x && x0 + 16 <= v->prop[k].x + v->prop[k].w && y0 >= v->prop[k].z && y0 + 16 <= v->prop[k].z + v->prop[k].h)
+        lies[i] = 1 + prop_top[(y0 + 8) * v->w + x0 + 8], seated[i] = false, rise[i] = 0;
   }
+  // Right behind a wall the legs are behind it (the owner's choice, 12-23, "3B"): a wall's own top within two tiles
+  // in front of the feet. Whoever sits or stands up on something, a big monster, and anyone behind furniture, a low
+  // counter or the forest's trees is drawn whole. Figures over each other go together: their depths are compared with
+  // each other too, and one by itself nearer than the rest was drawn over whoever stands in front of it.
+  static bool behind[HD2D_SPRITES_MAX], can[HD2D_SPRITES_MAX];
+  for (int i = 0; i < n; i++) {
+    behind[i] = false, can[i] = parent[i] == i && !v->oblique && !v->hangs && !big[i] && !seated[i] && !lies[i] && rise[i] <= 0;
+    // (at a piece of furniture, a card with a depth of its own: 1b's stools were drawn over whoever stood on them)
+    for (int k = 0; can[i] && k < v->cards; k++)
+      can[i] = v->card[k].x0 >= right[i] + 2 || v->card[k].x1 <= left[i] - 2 || v->card[k].z - v->card[k].h >= foot[i] + 8 || v->card[k].z < foot[i] - 13;
+    for (int z = foot[i] - 3 < 0 ? 0 : foot[i] - 3; can[i] && z < foot[i] + 16 && z < v->h && !behind[i]; z++)
+      for (int x = left[i] < 0 ? 0 : left[i]; x < right[i] && x < v->w && !behind[i]; x++) {
+        int k = kind[(z / 8) * (v->w / 8) + x / 8];
+        behind[i] = (k == K_WALL || k == K_LEAVES) && tile_mat(x / 8, z / 8) != HD2D_TM_CARD && !prop_own[z * v->w + x] &&
+                    (v->height[z * v->w + x] > 8 || rd(gb, W_CUR_MAP_IS_FLOOR));
+      }
+  }
+  // (0: all of it that can; 1: with one among them that is drawn whole, none; 1b's party round a stool)
+  for (int whole = 0; whole < 2; whole++)
+    for (bool more = true; more;) {
+      more = false;
+      for (int i = 0; i < n; i++)
+        for (int j = 0; j < n && parent[i] == i && behind[i]; j++) {
+          if (parent[j] != j || lies[j] || behind[j] || left[j] >= right[i] + 4 || left[i] >= right[j] + 4 || top_of[j] >= foot[i] + 4 || top_of[i] >= foot[j] + 4) continue;
+          if (whole) behind[i] = false, more = true;
+          else if (can[j]) behind[j] = more = true;
+        }
+    }
   for (int i = 0; i < n; i++) {
     const RawSprite *r = &raw[i];
     int cell_x = (i % 32) * 8, cell_y = (i / 32) * 16;
@@ -5577,7 +6837,7 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
                 zz >= 0 && zz < v->h ? v->height[zz * v->w + cx] : -999, zz + 3 < v->h ? v->height[(zz + 3) * v->w + cx] : -999);
       }
     }
-    else if (seated[find_root(parent, i)]) o->rise = (float)rise[find_root(parent, i)], o->lift -= o->rise;
+    else if (seated[find_root(parent, i)]) o->rise = (float)rise[find_root(parent, i)], o->lift -= o->rise, o->z += (float)fore[find_root(parent, i)];
     // (its feet: the figure's middle, with the fractions of a pixel it moves by)
     // The party's own places (fraction_of): a monster's picture hops up and down a pixel or two where it
     // stands, and on a stair its height hopped with it (12-22, round 20)
@@ -5587,7 +6847,12 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
       // (as a warp starts the pieces come from OAM, whose they are not known: the one standing there)
       for (int k = 0; k < 4 && m < 0; k++)
         if (fabsf(x - member_x[k]) < 2.5f && fabsf(o->z - member_z[k]) < 2.5f) m = k;
-      o->rise = m >= 0 && m < 4 && fabsf(x - member_x[m]) < 6 && fabsf(o->z - member_z[m]) < 6 ? dais_rise(member_x[m], member_z[m]) : dais_rise(x, o->z);
+      float z = o->z;
+      if (m >= 0 && m < 4 && fabsf(x - member_x[m]) < 6 && fabsf(z - member_z[m]) < 6) x = member_x[m], z = member_z[m];
+      o->rise = dais_rise(x, z);
+      // (its feet on the middle of the step, not in the air before the flight, its shadow on the floor
+      // further on; depth_z keeps it in front of the steps; 12-23, round 23)
+      o->z -= 6 * steps_on(x, z);
     }
     // (the upper floor and its stairs: by the party's own places too)
     if (v->upper) {
@@ -5613,6 +6878,38 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
     // never nearer than its whole-pixel feet: a figure in a bush stays behind its leaves (the bush's
     // card stands where the feet of one in that block are)
     o->depth_z = (float)(stand - 3) - o->z - 0.05f - 0.1f * (float)(3 - (k > 3 ? 3 : k));
+    // (the party by the places they stand on, not their pictures' feet: a monster whose picture hops a pixel
+    // lower stood before the player wherever a door had put them all on one spot; the game draws the player
+    // over them; 12-23, round 23)
+    int me = raw[find_root(parent, i)].list == 0 ? raw[find_root(parent, i)].member : -1;
+    if (me >= 0 && me < 4 && fabsf(member_z[me] - (float)(stand - 3)) < 4)
+    {
+      // (1.23: a picture drawn a row lower has, where both are seen, a higher and so nearer part of itself)
+      float at = floorf(member_z[me]);
+      o->depth_z = at - 1.23f * ((float)(stand - 3) - at) - o->z - 0.05f - 0.25f * (float)me;
+    }
+    // (figures drawn on one spot and not known apart, the party while a script runs, 32's: the game's order,
+    // the first piece in front; 12-23, round 23)
+    if (me < 0) {
+      int under = 0, dy = 0;
+      for (int j = 0; j < i; j++)
+        if (find_root(parent, j) == find_root(parent, i) && abs(raw[j].sx - r->sx) < 8 && abs(raw[j].sy - r->sy) < r->h) {
+          if (!under++) dy = r->sy - raw[j].sy;
+        }
+      if (under) o->depth_z -= 0.25f * (float)(under > 6 ? 6 : under) + 1.23f * (float)(dy > 3 ? 3 : dy < -3 ? -3 : dy);
+    }
+    // (in a script or with a message up they are known apart too, and a maze's belt or a warp draws them together:
+    // the first of them on top, twice as far back, for a lower picture is seen that much higher up; 12-23, round 23)
+    if (me > 0 && (rd(gb, 0xd8d7) || (rd(gb, W_FIELD_FLAGS) & (FLAG_MESSAGE | FLAG_WARP)))) {
+      int q = find_root(parent, i), near = stand;
+      for (int j = 0; j < n; j++)
+        if (parent[j] == j && raw[j].list == 0 && raw[j].member >= 0 && raw[j].member < me && abs(foot[j] - foot[q]) < 5 &&
+            abs(left[j] - left[q]) < 12 && 3 * foot[j] - 2 * foot[q] < near) near = 3 * foot[j] - 2 * foot[q];
+      float back = (float)(near - 3) - o->z - 0.05f - 0.1f * (float)(3 - (k > 3 ? 3 : k));
+      if (near < stand && back < o->depth_z) o->depth_z = back;
+    }
+    // (up on an arena's stands, 5d: the last arena's end carries two off over the crowd, in front of whoever sits there)
+    if (rise[find_root(parent, i)] > 1 && v->bare && v->prop[0].w > 128) o->depth_z += 16;
     // up a shaft's rope: against its wall, as high as the row its feet are in (hd2d_lift_at)
     if (v->shaft && o->z < v->shaft + 1 && o->x + 4 > shaft_x0 && o->x + 4 < shaft_x1)
       o->rise = v->shaft + 1 - o->z, o->z = (float)(v->shaft + 1), o->depth_z = -0.05f - 0.1f * (float)(3 - (k > 3 ? 3 : k));
@@ -5638,10 +6935,50 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
         for (int u = 0; u < uprights; u++)
           if (upright[u].x == cx && fz >= upright[u].a + 4 && fz < upright[u].b && upright[u].b > to) to = upright[u].b;
       }
-      if (to > f || (to == f && walled[find_root(parent, i)])) {
-        float d = (float)to + 1 - o->z;   // just in front of it
-        o->z += d, o->lift += d;
+      // a leap over furniture or the wall (Terry's into the drawer: a script's plain walk up the picture, or a hop
+      // from it): in the air in front of what stands there, over the first floor below. 12-23, round 23
+      bool leaps = script_leap && r->list == 0 && fabsf((float)cx - v->player_x) < 6 && fabsf((float)f - 1 - v->player_z) < 16;
+      int down = f - lists[0].cam_y;     // (its feet on the game's screen)
+      bool drawer = leaps || (r->list == 0 && rd(gb, W_CUR_MAP) == 0x2f && !rd(gb, W_CUR_MAP_IS_FLOOR) && rd(gb, 0xd8d7) && down <= 48);
+      if ((leaps || hopped[find_root(parent, i)]) && cx >= 0 && cx < v->w) {
+        int z = fz < 0 ? 0 : fz;
+        while (z < v->h && z - fz < 80 && walls_at(v, cx, z)) z += 8 - z % 8;
+        if (z + 3 < v->h && z - fz < 80 && z + 3 > to) to = z + 3;
       }
+      // (and with its feet on the thing's own bottom row, the row of its foot: 05's monsters on the hay hopped in
+      // and out of it; 12-23, round 23)
+      if (to > f || (to == f && (walled[find_root(parent, i)] || tile_mat(cx / 8, fz / 8) == HD2D_TM_CARD))) {
+        float d = (float)to + 1 - o->z;   // just in front of it
+        o->z += d;
+        o->lift += drawer ? fminf(0.55f * d, 7) : d;
+      }
+      // a leap by the drawer, Terry's and in his house the two monsters': the wall behind stands about half as tall in
+      // the view as in the game's picture, and past it is only the dark. So half the rise, no higher than the wall;
+      // whoever the game has half over the screen's top is gone, at the drawer
+      if (drawer && down < 14) o->alpha = 0;
+    }
+    // on 45's parapet (a scene: Durran before the fight, TERRY? leaping away): in front of the columns there, as
+    // the game draws them, not a ghost behind them (12-23, round 23)
+    if (rd(gb, W_CUR_MAP) == 0x45 && !rd(gb, W_CUR_MAP_IS_FLOOR) && rd(gb, 0xd8d7)) {
+      int cx = (left[find_root(parent, i)] + right[find_root(parent, i)]) / 2;
+      if (f < 56 && cx >= 40 && cx < 120) o->depth_z += 90;
+    }
+    // up 09's vine (a prop on the wall, make_halls.py; out to the farm in a scene): before its leaves, and on up
+    // past its top in the same plane, not back over the dark behind the wall (12-23, round 23)
+    if (rd(gb, W_CUR_MAP) == 9 && !rd(gb, W_CUR_MAP_IS_FLOOR) && (left[find_root(parent, i)] + right[find_root(parent, i)]) / 2 >= 288 && (left[find_root(parent, i)] + right[find_root(parent, i)]) / 2 < 304 && f <= 160 &&
+        f > (rd(gb, 0xd8d7) ? 64 : 128)) {
+      float d = 164 - o->z;
+      if (d > 0) o->z += d, o->lift += d;
+    }
+    // up 04's beanstalk (a scene): against its front, as high as the row the feet are in (12-23, round 23)
+    if (v->oblique && rd(gb, 0xd8d7) && r->member >= 0) {
+      int cx = (left[find_root(parent, i)] + right[find_root(parent, i)]) / 2, fz = f - 4;
+      for (int k = 0; k < v->cards && fz >= 0; k++)
+        if (v->card[k].h > 64 && cx >= v->card[k].x0 && cx < v->card[k].x1 && fz >= v->card[k].z - v->card[k].h && f <= v->card[k].z + 8) {
+          float d = (float)v->card[k].z + 1 - o->z;
+          if (d > 0) o->z += d, o->lift += d, o->depth_z += 16;
+          break;
+        }
     }
     // a bush covers the legs (6 pixels, from its picture's bottom row); a mound the feet (3, from
     // the middle of its blob, the dirt rather than its outline)
@@ -5656,12 +6993,26 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
     }
     int wz = water_z[find_root(parent, i)];
     o->refl_dz = wz >= 0 ? fmaxf(wz - o->z, 0.01f) : 0;
+    // (none behind a bank drawn a tile deep, the gate floors' 0d and 0e: a tile away from who it is of, it read
+    // as a second figure in the water; 12-23, round 23)
+    if (wz >= 8 && kind[((wz - 1) / 8) * (v->w / 8) + (int)o->x / 8] == K_BANK && kind[((wz - 8) / 8) * (v->w / 8) + (int)o->x / 8] == K_BANK && rd(gb, W_CUR_MAP_IS_FLOOR)) o->refl_dz = 0;
     o->flat = 0;
+    o->behind = behind[find_root(parent, i)];
     if (lies[find_root(parent, i)]) {
       // lying on its block, the picture as the game draws it (no reflection, no leaves)
       o->x = (float)r->sx, o->z = (float)(r->sy + r->h), o->lift = 0, o->rise = hd2d_floor_at(v, o->x, o->z - 1);
       o->depth_z = 0, o->leaf_x = o->leaf_z = -1, o->refl_dz = 0;
       o->flat = (float)lies[find_root(parent, i)];
+    }
+    // DWM_FIG_SEEN=1: each piece of a figure, its figure and what is under its feet; hd2d_gl.c adds how
+    // much of it the scenery hides (tools/tiles/figures.py; 12-23, round 23)
+    static int seen_trace = -1;
+    if (seen_trace < 0) seen_trace = getenv("DWM_FIG_SEEN") != NULL;
+    if (seen_trace) {
+      int q = find_root(parent, i), cx = (left[q] + right[q]) / 2, cz = foot[q] - 4, zz = (int)(o->z + 0.5f);
+      bool in = cx >= 0 && cx < v->w && cz >= 0 && cz < v->h, on = cx >= 0 && cx < v->w && zz >= 0 && zz < v->h;
+      fprintf(stderr, "figp %d %d member %d list %d box %d %d %d %d z %.1f lift %.1f rise %.1f flat %.1f ground %d kind %d mat %d\n", v->sprites - 1, q, raw[q].member, raw[q].list,
+              left[q], top_of[q], right[q], foot[q], o->z, o->lift, o->rise, o->flat, on ? v->height[zz * v->w + cx] : -999, in ? kind[(cz / 8) * (v->w / 8) + cx / 8] : -1, in ? tile_mat(cx / 8, cz / 8) : -1);
     }
   }
 }
@@ -5682,6 +7033,11 @@ static float fade_amount(const uint8_t *hw, const uint16_t *want) {
   long top = 32 * 93;
   float f = h < n ? -(float)(n - h) / (float)(n ? n : 1) : h > n ? (float)(h - n) / (float)(top - n > 0 ? top - n : 1) : 0;
   return f < -1 ? -1 : f > 1 ? 1 : f;
+}
+static float fade_now(GB *gb) {
+  uint16_t want[32];
+  for (int i = 0; i < 32; i++) want[i] = (uint16_t)rd16(gb, (uint16_t)(W_BG_PALS + i * 2));
+  return fade_amount(gb->bg_pal, want);
 }
 static uint16_t shown_colour(uint16_t c, int i, const uint8_t *hw, const uint16_t *want, float f) {
   if (want[i] == c) return (uint16_t)(hw[i * 2] | hw[i * 2 + 1] << 8);
@@ -5783,6 +7139,7 @@ static void build_flat_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteL
   v->flat_sprites = 0;
   int h = (lcdc & 0x04) ? 16 : 8;
   const WorldGhost *g;
+  world_actors_once = false;
   int ng = world_current(gb) ? world_ghosts(&g) : 0;
   // the object palettes as the screen shows them now (shown_colour)
   uint16_t want[32], pal[32];
@@ -6272,9 +7629,38 @@ static void ui_page(Hd2dScene *v, GB *gb, const uint8_t *map, uint8_t scx, uint8
     }
 }
 
+// A script's "blank map" (command $62: the whole background one solid tile, $da, the King's night before Starry
+// Night): the field is away until the script puts it back. Not a window over the lit room, a black box in its
+// middle: none of it is UI, and the picture is as dark as the tile (set_fade). 12-23, round 23
+static bool blank_map;
+static void ui_blank_map(Hd2dScene *v, GB *gb, uint8_t lcdc) {
+  enum { SOLID = 0xda, SCRIPT = 0xd8d7 };
+  uint8_t t[TH][TW], a, c = 0;
+  int n = 0;
+  bool w;
+  blank_map = false;
+  if (!rd(gb, SCRIPT)) return;
+  for (int cy = 0; cy < TH; cy++)
+    for (int cx = 0; cx < TW; cx++) {
+      shown_tile(gb, lcdc, cx, cy, &t[cy][cx], &a, &w);
+      if (w) t[cy][cx] = 0;
+      if (t[cy][cx] == SOLID && v->ui_rgba[((cy * 8 + 4) * 160 + cx * 8 + 4) * 4 + 3]) n++, c = a & 7;
+    }
+  if (n < TW * TH / 2) return;
+  int r, g, b;
+  raw_rgb((uint16_t)(gb->bg_pal[(c * 4 + 3) * 2] | gb->bg_pal[(c * 4 + 3) * 2 + 1] << 8), &r, &g, &b);
+  if (r + g + b > 24) return;
+  blank_map = true;
+  for (int y = 0; y < SCREEN_H; y++)
+    for (int x = 0; x < SCREEN_W; x++)
+      if (t[y / 8][x / 8] == SOLID) v->ui_rgba[(y * 160 + x) * 4 + 3] = 0;
+}
+
 // The window layer (the status bar), and background tiles that differ from the map's own (the
 // message window, menus and shop windows are drawn into the background map over the field).
 // True when something of it is over the field itself (a window, a menu), not only the status bar.
+static const Screen *under_window;   // a script's window is in the game's own buffer too: the screen's tiles without it (scene_build)
+
 static bool build_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, bool scrolling, Hd2dColour colour) {
   bool over = false;
   v->ui_rects = 0;
@@ -6297,7 +7683,7 @@ static bool build_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, bool scrolling, Hd2dCol
         // one test per tile
         int mx = (scx + x) & 255, my = (scy + y) & 255;
         int bx = ((mx - hsx) & 255) / 8, by = ((my - hsy) & 255) / 8;
-        if (bx < TW && by < TH && map[(my / 8) * 32 + mx / 8] != rd(gb, (uint16_t)(W_BG_TILES + by * 32 + bx))) {
+        if (bx < TW && by < TH && map[(my / 8) * 32 + mx / 8] != (under_window ? under_window->tile[by][bx] : rd(gb, (uint16_t)(W_BG_TILES + by * 32 + bx)))) {
           for (int yy = 0; yy < 8; yy++)
             for (int xx = 0; xx < 8; xx++) v->ui_rgba[((y + yy) * 160 + x + xx) * 4 + 3] = 1;
         }
@@ -6306,7 +7692,9 @@ static bool build_ui(Hd2dScene *v, GB *gb, uint8_t lcdc, bool scrolling, Hd2dCol
       if (y < SCREEN_H && v->ui_rgba[(y * 160 + x) * 4 + 3]) over = true;
     }
   ui_full = false;
-  if (over && !scrolling) ui_page(v, gb, map, scx, scy, hsx, hsy);
+  blank_map = false;
+  if (over && !scrolling) ui_blank_map(v, gb, lcdc);
+  if (over && !scrolling && !blank_map) ui_page(v, gb, map, scx, scy, hsx, hsy);
   for (int i = 0; i < 160 * 144; i++) v->ui_mask[i] = v->ui_rgba[i * 4 + 3];
   if (getenv("DWM_UI_DUMP")) {
     for (int cy = 0; cy < 18; cy++) {
@@ -6461,17 +7849,26 @@ void hd2d_scene_describe(const Hd2dScene *v, int x, int z, char *out, size_t siz
 enum {
   BATTLE_MODE = 2,
   W_BATTLE_STATE = 0xd9ec, W_BATTLE_ACTING = 0xdb88, W_BATTLE_TARGET = 0xdb89,
+  W_ENEMY_COUNT = 0xda02,                         // wEnemyCountMinusOne
   W_BATTLER_HP = 0xdba3, W_BATTLER_SPECIES = 0xdc3c, W_BATTLER_STATUS = 0xdd1b,
   BATTLE_STATE_ACTIONS = 7,                       // wBattleState while actions are carried out
   CARD_ROW = 32,                                  // the battlers' 24 x 24 cells in the atlas, from this row
-  PARTY_GAP = 30, ENEMY_GAP = 34, LEDGE_GAP = 22, LEDGE_ENEMY_Z = -18, PARTY_Z = 14, ENEMY_Z = -30,
+  PARTY_GAP = 30, ENEMY_GAP = 34, LEDGE_GAP = 22, LEDGE_ENEMY_Z = -18, ARENA_ENEMY_Z = -20, PARTY_Z = 14, ENEMY_Z = -30,
   BATTLE_PITCH = 44, BATTLE_DIST = 210,           // its camera (hd2d_gl.c BATTLE_PITCH_DEG, _SPAN), at 16:9
 };
 
 static struct {
   bool on, own_plane;
   bool whole;                                     // in a room: nothing levelled but under a battler's feet (place_battle)
-  bool ledge;                                     // on a ledge of 4e's pillar (place_on_ledge)
+  bool ledge;                                     // on a ledge of a cliff map (place_on_ledge)
+  int gap, enemy_gap, enemy_z;                    // how far apart they stand (battle_form)
+  bool fill;                                      // ... and so is what lies between the lines
+  bool tiles;                                     // the lines are cut out in whole tiles (in_line)
+  int back;                                       // how far behind a line's feet it is levelled
+  int foes;                                       // how many enemies are coming, 0 not known
+  bool arena;                                     // in 52 or 5d (place_in_arena): the enemies' line a little nearer, clear of the crowd behind it
+  bool narrow;                                    // in an arena too narrow for the lines as they are: closer together (place_in_arena)
+  int up;                                         // how much higher the enemies' ledge is than the party's (4a's mountain; round 23)
   bool front[8];                                  // drawn over what is before it (big_hides), at front_x
   float front_x[8];
   float start, cx, cz;
@@ -6500,12 +7897,13 @@ static struct {
   uint8_t mound_h[HD2D_FOLIAGE_MAX][256];
   int props;
   struct { int16_t x, z, w, h, id; } prop[256];
-  int cards;
-  uint8_t card[sizeof ((Hd2dScene *)0)->card];
+  int cards, heaps;
+  uint8_t card[sizeof ((Hd2dScene *)0)->card], heap[sizeof ((Hd2dScene *)0)->heap];
   int16_t lift[HD2D_MAX_W * HD2D_MAX_H];
   bool oblique, room;
   int moat, lboxes, clouds, low, sunk, wall_rows, back_wall, leaf_x, leaf_z;
-  bool lobed, warm, sea;
+  bool lobed, warm, sea, endless, round;
+  int far_w;
   int shaft, upper;
   uint8_t trunk[HD2D_MAX_W];
   int16_t under[HD2D_MAX_W * HD2D_MAX_H], side_low[HD2D_MAX_W * HD2D_MAX_H];
@@ -6534,8 +7932,10 @@ static void keep_field(const Hd2dScene *v) {
   memcpy(field_copy.prop, v->prop, sizeof v->prop);
   field_copy.cards = v->cards;
   memcpy(field_copy.card, v->card, sizeof v->card);
+  field_copy.heaps = v->heaps;
+  memcpy(field_copy.heap, v->heap, sizeof v->heap[0] * (size_t)v->heaps);
   memcpy(field_copy.lift, v->lift, n * sizeof v->lift[0]);
-  field_copy.oblique = v->oblique, field_copy.room = v->room, field_copy.lobed = v->lobed, field_copy.warm = v->warm, field_copy.sea = v->sea, field_copy.shaft = v->shaft, field_copy.upper = v->upper, field_copy.lboxes = v->lboxes, field_copy.clouds = v->clouds, field_copy.low = v->low, field_copy.sunk = v->sunk, field_copy.wall_rows = v->wall_rows, field_copy.back_wall = v->back_wall, field_copy.leaf_x = v->leaf_x, field_copy.leaf_z = v->leaf_z;
+  field_copy.oblique = v->oblique, field_copy.room = v->room, field_copy.lobed = v->lobed, field_copy.warm = v->warm, field_copy.sea = v->sea, field_copy.endless = v->endless, field_copy.round = v->round, field_copy.far_w = v->far_w, field_copy.shaft = v->shaft, field_copy.upper = v->upper, field_copy.lboxes = v->lboxes, field_copy.clouds = v->clouds, field_copy.low = v->low, field_copy.sunk = v->sunk, field_copy.wall_rows = v->wall_rows, field_copy.back_wall = v->back_wall, field_copy.leaf_x = v->leaf_x, field_copy.leaf_z = v->leaf_z;
   memcpy(field_copy.trunk, v->trunk, sizeof v->trunk);
   memcpy(field_copy.under, v->under, sizeof v->under);
   memcpy(field_copy.side_low, v->side_low, sizeof v->side_low);
@@ -6567,9 +7967,11 @@ static void restore_field(Hd2dScene *v) {
   memcpy(v->prop, field_copy.prop, sizeof v->prop);
   v->cards = field_copy.cards;
   memcpy(v->card, field_copy.card, sizeof v->card);
+  v->heaps = field_copy.heaps;
+  memcpy(v->heap, field_copy.heap, sizeof v->heap[0] * (size_t)v->heaps);
   prop_tops(v);
   memcpy(v->lift, field_copy.lift, n * sizeof v->lift[0]);
-  v->oblique = field_copy.oblique, v->room = field_copy.room, v->lobed = field_copy.lobed, v->warm = field_copy.warm, v->sea = field_copy.sea, v->shaft = field_copy.shaft, v->upper = field_copy.upper, v->lboxes = field_copy.lboxes, v->clouds = field_copy.clouds, v->low = field_copy.low, v->sunk = field_copy.sunk, v->wall_rows = field_copy.wall_rows, v->back_wall = field_copy.back_wall, v->leaf_x = field_copy.leaf_x, v->leaf_z = field_copy.leaf_z;
+  v->oblique = field_copy.oblique, v->room = field_copy.room, v->lobed = field_copy.lobed, v->warm = field_copy.warm, v->sea = field_copy.sea, v->endless = field_copy.endless, v->round = field_copy.round, v->far_w = field_copy.far_w, v->shaft = field_copy.shaft, v->upper = field_copy.upper, v->lboxes = field_copy.lboxes, v->clouds = field_copy.clouds, v->low = field_copy.low, v->sunk = field_copy.sunk, v->wall_rows = field_copy.wall_rows, v->back_wall = field_copy.back_wall, v->leaf_x = field_copy.leaf_x, v->leaf_z = field_copy.leaf_z;
   memcpy(v->trunk, field_copy.trunk, sizeof v->trunk);
   memcpy(v->under, field_copy.under, sizeof v->under);
   memcpy(v->side_low, field_copy.side_low, sizeof v->side_low);
@@ -6587,6 +7989,8 @@ static void restore_field(Hd2dScene *v) {
   v->colours_version++;
   v->foliage_version++;
 }
+// a map of ledges one above the other (4e's pillar, 01's tree, 4c): not an island in the sky, whose top is level
+static bool cliff_map(const Hd2dScene *v) { return v->oblique && v->leaf_x < 0; }
 static float field_px, field_pz;                  // the player on the last field scene
 // transitions: the last scene built (have_scene, the game frame), a battle's crumble (the frame it
 // started) and the battle's ground rising (the frame it started)
@@ -6625,7 +8029,7 @@ static void meadow(Hd2dScene *v) {
       v->height[i] = (int16_t)h;
       v->rgba[i] = (uint32_t)r | (uint32_t)g << 8 | (uint32_t)b << 16 | (uint32_t)mat << 24;
     }
-  v->foliage = v->fronts = v->mounds = v->props = v->cards = 0, v->bare = false;
+  v->foliage = v->fronts = v->mounds = v->props = v->cards = v->heaps = 0, v->bare = false, v->endless = false, v->far_w = 0;
   v->props_version++;
   v->heights_version++;
   v->colours_version++;
@@ -6636,8 +8040,19 @@ static void meadow(Hd2dScene *v) {
 // The clearing and the cut: nothing stands between the camera and the battle.
 // whether map pixel (x, z) is where a line of battlers stands (a strip across the arena)
 static bool in_line(float x, float z) {
-  float pz = battle.cz + PARTY_Z, ez = battle.cz + ENEMY_Z;
-  return fabsf(x - battle.cx) < 56 && ((z > pz - 16 && z < pz + 7) || (z > ez - 16 && z < ez + 7));
+  float pz = battle.cz + PARTY_Z, ez = battle.cz + battle.enemy_z, w = battle.gap < PARTY_GAP ? battle.enemy_gap + 12.0f : 56;
+  // (whole tiles: a wall cut in the middle of one kept the floor's picture on what was left standing, a
+  // strip of floor along the top of every dungeon's wall, and a pale shelf in the sea; 12-23, round 23)
+  if (battle.fill) {
+    // (levelled, it is one floor from line to line)
+    if (z >= ez && z <= pz) z = ez;
+  }
+  if (battle.tiles) {
+    int tx = (int)floorf(x / 8), tz = (int)floorf(z / 8);
+    return tx >= (int)floorf((battle.cx - w) / 8) && tx < (int)ceilf((battle.cx + w) / 8) &&
+           ((tz >= (int)floorf((pz - battle.back) / 8) && tz < (int)ceilf((pz + 7) / 8)) || (tz >= (int)floorf((ez - battle.back) / 8) && tz < (int)ceilf((ez + 7) / 8)));
+  }
+  return fabsf(x - battle.cx) < w && ((z > pz - battle.back && z < pz + 7) || (z > ez - battle.back && z < ez + 7));
 }
 
 // the same for a hedge over its trunks (hedge_hang): whole trees across, no half trunk at the line's end
@@ -6660,25 +8075,102 @@ static bool tile_in_line(int tx, int ty) {
 static bool wall_by_line(const Hd2dScene *v, int tx, int ty) {
   if (v->hangs || v->moat || v->room || kind[ty * (v->w / 8) + tx] != K_WALL) return false;
   float x = tx * 8 + 4.0f, z = ty * 8 + 4.0f;
-  return fabsf(x - battle.cx) < 64 && z - 4 > battle.cz + ENEMY_Z - 10 && z < battle.cz + PARTY_Z + 24;
+  if (battle.tiles && z < battle.cz + PARTY_Z) return false;   // (between the lines all is floor by now: only before the party)
+  return fabsf(x - battle.cx) < 64 && z - 4 > battle.cz + battle.enemy_z - 10 && z < battle.cz + PARTY_Z + 24;
+}
+
+// a floor tile beside water: the shore's edge is drawn in it (3d: a line of it went on over the levelled lake)
+static bool shore_tile(const Hd2dScene *v, int tx, int ty) {
+  if (v->room || v->hangs || v->moat || tile_mat(tx, ty) != HD2D_TM_NONE) return false;
+  int TWm = v->w / 8;
+  for (int d = 0; d < 4; d++) {
+    int x = tx + (d == 0) - (d == 1), y = ty + (d == 2) - (d == 3);
+    if (x >= 0 && y >= 0 && x < TWm && y < v->h / 8 && (kind[y * TWm + x] == K_WATER || kind[y * TWm + x] == K_BANK)) return true;
+  }
+  return false;
 }
 
 // The ground the battle needs: where the two lines stand is levelled and paved with the nearest
 // floor's own tiles (no monster on a cut-down bush or rock), and everything else in front of the
 // enemies is cut down to stumps, so nothing stands between the camera and the battle. own: the
 // plane is the battle's own meadow (no map tiles to go by).
+// A gate floor's walls (GATE_FACE) for a battle: whole blocks of them go from the battlers' lines, those in
+// front of the enemies are low, and what stays is built again as gate_walls does, with its own front and its
+// edge lines. (Cut a pixel at a time, the floor paved over them ran up the walls behind the enemies, and
+// scraps of wall lay about; 12-23, round 23)
+static void gate_arena(Hd2dScene *v, int ez) {
+  enum { LOW = 2, SCRAP = 4 };
+  static uint8_t part[sizeof gate_part], high[sizeof gate_part], seen[sizeof gate_part];
+  static int todo[sizeof gate_part];
+  int W = v->w, BW = W / 16, BH = v->h / 16, n = BW * BH;
+  memcpy(part, gate_part, sizeof part);
+  for (int i = 0; i < n; i++) {
+    int bx = i % BW * 16, bz = i / BW * 16;
+    seen[i] = 0, high[i] = gate_part[i] > GATE_TOP ? bz + 8 > ez - 10 ? LOW : 16 : 0;
+    bool line = false;
+    for (int q = 0; q < 4 && high[i]; q++) line |= tile_in_line(bx / 8 + q % 2, bz / 8 + q / 2) || wall_by_line(v, bx / 8 + q % 2, bz / 8 + q / 2);
+    if (line) high[i] = 0;
+  }
+  // (a low piece of a few blocks goes too)
+  for (int i = 0; i < n; i++) {
+    if (high[i] != LOW || seen[i]) continue;
+    int got = 0, at = 0;
+    todo[got++] = i, seen[i] = 1;
+    for (; at < got; at++) {
+      int c = todo[at];
+      const int nb[4] = {c % BW ? c - 1 : -1, c % BW + 1 < BW ? c + 1 : -1, c - BW, c + BW < n ? c + BW : -1};
+      for (int k = 0; k < 4; k++) if (nb[k] >= 0 && high[nb[k]] == LOW && !seen[nb[k]]) seen[nb[k]] = 1, todo[got++] = nb[k];
+    }
+    if (got < SCRAP) for (int k = 0; k < got; k++) high[todo[k]] = 0;
+  }
+  // (the edge lines where a wall ends or is lower: gate_lid asks gate_part; put back below)
+  for (int h = LOW; h <= 16; h += 16 - LOW) {
+    for (int i = 0; i < n; i++) gate_part[i] = high[i] >= h ? GATE_MID : 0;
+    for (int i = 0; i < n; i++) {
+      if (high[i] != h) continue;
+      int bx = i % BW * 16, bz = i / BW * 16, lid = gate_lid(i, BW), lkey = tile_key(lid % BW * 2, lid / BW * 2);
+      bool front = i + BW >= n || high[i + BW] < h;
+      bool l = i % BW && !gate_part[i - 1], r = i % BW + 1 < BW && !gate_part[i + 1];
+      int fkey = l && r ? 0x20 : l ? 0x06 : r ? 0x0a : 0x08;
+      if (gate_first[fkey] < 0) fkey = 0x08;
+      for (int p = 0; p < 256; p++) {
+        int d = (bz + p / 16) * W + bx + p % 16;
+        bool known = lkey >= 0 && lkey < 64;
+        if (known) v->rgba[d] = gate_pic[lkey][p];
+        v->height[d] = (int16_t)h;
+        if (front && gate_first[fkey] >= 0) v->foliage_rgba[d] = (gate_pic[fkey][p] & 0xffffffu) | 0xfe000000u;
+      }
+      memset(&v->step[(bz + 15) * W + bx], front ? 3 : 0, 16);
+    }
+  }
+  memcpy(gate_part, part, sizeof part);
+  for (int i = 0; i < n; i++) {
+    if (high[i] || part[i] <= GATE_TOP) continue;
+    for (int p = 0; p < 256; p++) {
+      int d = (i / BW * 16 + p / 16) * W + i % BW * 16 + p % 16;
+      if (gate_ground_ok) v->rgba[d] = gate_ground[p];
+      v->height[d] = 0;
+    }
+    memset(&v->step[(i / BW * 16 + 15) * W + i % BW * 16], 0, 16);
+  }
+}
+
+static void pave_block(Hd2dScene *v, int bx, int bz);
 static void clear_arena(Hd2dScene *v, bool own) {
-  int W = v->w, TWm = W / 8, THm = v->h / 8, ez = (int)battle.cz + ENEMY_Z;
-  bool paved = false;
-  if (!own) {
+  int W = v->w, TWm = W / 8, THm = v->h / 8, ez = (int)battle.cz + battle.enemy_z;
+  bool paved = false, gate = gate_form() == GATE_FACE;
+  battle.tiles = !own && !v->hangs && !v->moat;
+  battle.fill = false;
+  if (battle.tiles) ez = v->room ? (int)floorf((ez - battle.back) / 8.0f) * 8 + 9 : (int)floorf((ez - 10) / 8.0f) * 8 + 10;   // (what is cut to stumps too)
+  if (!own && !gate) {
     int pz = (int)battle.cz + PARTY_Z;
     int src = plain_floor_tile(v, (int)battle.cx - 96, ez - 32, (int)battle.cx + 96, pz + 32, false);
     if (src >= 0) {
       int sx = (src % TWm) * 8, sy = (src / TWm) * 8;
-      paved = true;
+      paved = battle.fill = true;
       for (int ty = 0; ty < THm; ty++)
         for (int tx = 0; tx < TWm; tx++) {
-          if (kind[ty * TWm + tx] == K_FLOOR || (!tile_in_line(tx, ty) && !wall_by_line(v, tx, ty))) continue;
+          if ((kind[ty * TWm + tx] == K_FLOOR && !shore_tile(v, tx, ty)) || (!tile_in_line(tx, ty) && !wall_by_line(v, tx, ty))) continue;
           for (int y = 0; y < 8; y++)
             for (int x = 0; x < 8; x++)
               // (a hedge over its trunks only where it is levelled: what stays of its tiles keeps its
@@ -6690,6 +8182,7 @@ static void clear_arena(Hd2dScene *v, bool own) {
         }
     }
   }
+  battle.fill = false;
   int kept = 0;
   for (int f = 0; f < v->foliage; f++) {
     float fx = v->foliage_at[f].x + 8.0f, fz = v->foliage_at[f].z + 8.0f;
@@ -6698,10 +8191,32 @@ static void clear_arena(Hd2dScene *v, bool own) {
   }
   v->foliage = kept;
   v->foliage_version++;
+  // (a gate floor's columns and peaks: open floor where one goes)
+  kept = 0;
+#define GATE_STAYS(bx, bz) ((bz) + 16 < ez - 12 || fabsf((bx) + 8.0f - battle.cx) > 200)
+  for (int k = 0; k < v->heaps; k++) {
+    int bx = v->heap[k].x, bz = v->heap[k].z;
+    if (!GATE_STAYS(bx, bz)) continue;
+    // (the last row left is seen whole, and stands on floor: built as inner ones they were lids over a dark pit)
+    if (v->heap[k].form == HD2D_HEAP_DRUM && !(GATE_STAYS(bx, bz + 16) && GATE_STAYS(bx - 16, bz) && GATE_STAYS(bx + 16, bz))) v->heap[k].inner = false;
+    v->heap[kept++] = v->heap[k];
+  }
+  // (a column's block and the open one behind it, also where none was built: dark squares lay about)
+  for (int i = 0; i < W / 16 * (v->h / 16) && !own && gate_ground_ok && gate_form() > GATE_FACE; i++) {
+    int bx = i % (W / 16) * 16, bz = i / (W / 16) * 16;
+    int foot = bz + (gate_form() == HD2D_HEAP_DRUM ? 16 : 0);
+    if (!gate_part[i] || GATE_STAYS(bx, foot)) continue;
+    for (int p = 0; p < 256; p++) v->rgba[(bz + p / 16) * W + bx + p % 16] = gate_ground[p];
+  }
+#undef GATE_STAYS
+  if (kept != v->heaps) v->heaps = kept, v->props_version++;
   kept = 0;
   for (int m = 0; m < v->mounds; m++) {
     float mx = v->mound_at[m].x + 8.0f, mz = v->mound_at[m].z + 8.0f;
-    if (in_line(mx, mz) || in_line(mx, mz - 8) || in_line(mx, mz + 8)) continue;
+    if (in_line(mx, mz) || in_line(mx, mz - 8) || in_line(mx, mz + 8)) {
+      if (!own) pave_block(v, (int)v->mound_at[m].x & ~15, (int)v->mound_at[m].z & ~15);   // (its picture lay flat there, 05's rocks)
+      continue;
+    }
     if (kept != m) {
       v->mound_at[kept] = v->mound_at[m];
       memcpy(v->mound_h[kept], v->mound_h[m], sizeof v->mound_h[0]);
@@ -6710,6 +8225,7 @@ static void clear_arena(Hd2dScene *v, bool own) {
   }
   v->mounds = kept;
   v->mounds_version++;
+  battle.fill = !own;
   // (the moat where the picture it reads is paved now: its own block)
   for (int i = 0; i + v->moat * W < W * v->h && v->moat; i++) {
     int z = i / W + v->moat;
@@ -6717,7 +8233,8 @@ static void clear_arena(Hd2dScene *v, bool own) {
   }
   static uint8_t cut[HD2D_MAX_W * HD2D_MAX_H / 64];   // hedge tiles with a tree cut down
   memset(cut, 0, sizeof cut);
-  for (int z = 0; z < v->h; z++)
+  if (gate) gate_arena(v, ez);
+  for (int z = 0; z < v->h && !gate; z++)
     for (int x = 0; x < W; x++) {
       int i = z * W + x, h = v->height[i];
       if (h == HD2D_VOID) continue;
@@ -6757,7 +8274,15 @@ static void clear_arena(Hd2dScene *v, bool own) {
 // too tight for that is levelled as the open maps are (clear_arena). So too on a platform in a moat (44, 4b:
 // slabs of its floor lay across the lava): a battler past its edge has one block of it under its feet.
 enum { BATTLE_SLOTS = 6 };
-static const int8_t slot_x[BATTLE_SLOTS] = {-ENEMY_GAP, 0, ENEMY_GAP, -PARTY_GAP, 0, PARTY_GAP};
+// How the two lines stand (12-23, round 23): in a small room, a corridor or on a ledge closer together, down to
+// their pictures side by side (the party's boxes are 17 wide), instead of in a wall or on a slab over the dark
+enum { BATTLE_FORMS = 4, LEDGE_FORMS = 6, PILLAR_GAP = 48 };
+static const struct { int8_t gap, enemy_gap, enemy_z, cost; } battle_form[LEDGE_FORMS] = {{PARTY_GAP, ENEMY_GAP, ENEMY_Z, 0}, {24, 26, -24, 8}, {19, 20, -18, 16}, {19, 20, -12, 22}, {22, 22, -18, 10}, {PILLAR_GAP, PILLAR_GAP, -10, 22}};
+static void take_form(int f) { battle.gap = battle_form[f].gap, battle.enemy_gap = battle_form[f].enemy_gap, battle.enemy_z = battle_form[f].enemy_z; }
+static int slot_x(int i) { return (i % 3 - 1) * (i < 3 ? battle.enemy_gap : battle.gap); }
+static int slot_z(int i) { return i < 3 ? battle.enemy_z : PARTY_Z; }
+// (one enemy stands in the middle; allies are mostly three)
+static float slot_weight(int i) { return i >= 3 || i == 1 ? 1 : battle.foes == 1 ? 0.15f : battle.foes > 1 ? 1 : 0.6f; }
 
 static bool big_prop(const Hd2dScene *v, int k) {
   const Hd2dProp *pd = &hd2d_props[v->prop[k].id];
@@ -6782,11 +8307,42 @@ static bool prop_hides(const Hd2dScene *v, int k, const Sight *q) {
   float ox = v->prop[k].x, oz = v->prop[k].z;
   // (most things are nowhere near: past them on every line)
   if (ox > q->p[2][0] + 60 || ox + v->prop[k].w < q->p[0][0] - 60 || oz + v->prop[k].h < q->p[6][2]) return false;
+  // (nor does a line that misses the box round its mesh meet any of it: 3c's eggs took a second)
+  static float box[256][6];
+  static uint8_t boxed[256];
+  int id = v->prop[k].id;
+  float now[6], *bx = id < 256 ? box[id] : now;
+  if (id >= 256 || !boxed[id]) {
+    for (int i = 0; i < 3; i++) bx[i] = 1e9f, bx[i + 3] = -1e9f;
+    for (int i = 0; i < n; i++) {
+      const float at[3] = {m[i].x, m[i].y, m[i].z};
+      for (int a = 0; a < 3; a++) bx[a] = fminf(bx[a], at[a] - 0.01f), bx[a + 3] = fmaxf(bx[a + 3], at[a] + 0.01f);
+    }
+    if (id < 256) boxed[id] = 1;
+  }
+  int line[9], lines = 0;
+  const float o[3] = {ox, 0, oz};
+  for (int i = 0; i < 9; i++) {
+    float from = 0, to = 1e9f;
+    for (int a = 0; a < 3; a++) {
+      float d = q->e[a] - q->p[i][a], at = q->p[i][a] - o[a];
+      if (fabsf(d) < 1e-4f) { if (at < bx[a] || at > bx[a + 3]) to = -1; continue; }
+      float t0 = (bx[a] - at) / d, t1 = (bx[a + 3] - at) / d;
+      from = fmaxf(from, fminf(t0, t1)), to = fminf(to, fmaxf(t0, t1));
+    }
+    if (from <= to) line[lines++] = i;
+  }
+  if (!lines) return false;
   for (int t = 0; t + 2 < n; t += 3) {
     const Hd2dPropVert *a = &m[t], *b = &m[t + 1], *c = &m[t + 2];
+    // (all of it on one side of every line, 45's columns: most of a big mesh; round 23)
+    float bx = q->e[0] - ox, tx0 = q->p[0][0] < q->e[0] ? q->p[0][0] - ox : bx, tx1 = q->p[2][0] > q->e[0] ? q->p[2][0] - ox : bx;
+    if ((a->x > tx1 && b->x > tx1 && c->x > tx1) || (a->x < tx0 && b->x < tx0 && c->x < tx0)) continue;
+    if (oz + a->z < q->p[6][2] && oz + b->z < q->p[6][2] && oz + c->z < q->p[6][2]) continue;
     float ax = ox + a->x, ay = a->y, az = oz + a->z;
     float ux = b->x - a->x, uy = b->y - a->y, uz = b->z - a->z, wx = c->x - a->x, wy = c->y - a->y, wz = c->z - a->z;
-    for (int i = 0; i < 9; i++) {
+    for (int l = 0; l < lines; l++) {
+      int i = line[l];
       float dx = q->e[0] - q->p[i][0], dy = q->e[1] - q->p[i][1], dz = q->e[2] - q->p[i][2];
       float hx = dy * wz - dz * wy, hy = dz * wx - dx * wz, hz = dx * wy - dy * wx, det = ux * hx + uy * hy + uz * hz;
       if (fabsf(det) < 1e-4f) continue;
@@ -6859,27 +8415,89 @@ static bool outside(const Hd2dScene *v, float x, float z) {
   return true;
 }
 
+// a tile of the things built up out of a room's floor: a table, a stool, a chest (not a counter: all of it)
+static bool furniture(const Hd2dScene *v, int tx, int ty) {
+  if (tx < 0 || ty < 0 || tx >= v->w / 8 || ty >= v->h / 8) return false;
+  int m = tile_mat(tx, ty), h = v->height[(ty * 8 + 4) * v->w + tx * 8 + 4];
+  // (a table's front, under its labelled top)
+  if (m == HD2D_TM_NONE && ty > 0 && h >= 0 && h <= 12 && kind[ty * (v->w / 8) + tx] == K_WALL) m = tile_mat(tx, ty - 1), h = v->height[(ty * 8 - 4) * v->w + tx * 8 + 4];
+  // (13's shelves in the middle of the room: all their height is at their foot)
+  if (m == HD2D_TM_STAND && h > 16 && ty > 0 && tile_mat(tx, ty - 1) == m) h = v->height[(ty * 8 - 4) * v->w + tx * 8 + 4] == 0 ? 0 : h;
+  return (m == HD2D_TM_LOW || m == HD2D_TM_STAND) && h != HD2D_VOID && h <= 16;
+}
+
+// What stands between the two lines (12-23, round 23: 05's hay, 06's and 0c's tables, 42's hedge): the fight
+// should be across open floor. (between: whether a thing on x0..x1 with its foot at z is)
+static bool between(float cx, float cz, float x0, float x1, float z) {
+  int w = battle.gap + 6;
+  return x1 > cx - w && x0 < cx + w && z > cz + battle.enemy_z + 1 && z < cz + PARTY_Z;
+}
+
+static int walls_between_at(const Hd2dScene *v, float cx, float cz);
+static float between_cost(const Hd2dScene *v, float cx, float cz, float best) {
+  float cost = v->room && walls_between_at(v, cx, cz) > 2 ? 40 : 0;
+  int w = battle.gap + 4;
+  for (float z = cz + battle.enemy_z + 5; z < cz + PARTY_Z - 4 && cost < best; z += 8)
+    for (float x = cx - w + 4; x < cx + w; x += 8) {
+      int h = ground_at(v, x, z), k = h == HD2D_VOID ? K_VOID : kind[(int)z / 8 * (v->w / 8) + (int)x / 8];
+      cost += h == HD2D_VOID ? (v->bare ? 0 : 1) : k == K_WATER || k == K_SKY || k == K_BANK || h < -2 ? 0.3f : furniture(v, (int)x / 8, (int)z / 8) ? 0.8f : h > 2 && k != K_FLOOR ? (v->room ? 3 : 0.8f) : 0;
+    }
+  for (int k = 0; k < v->cards; k++) cost += between(cx, cz, v->card[k].x0, v->card[k].x1, v->card[k].z) ? 5 : 0;
+  for (int k = 0; k < v->props; k++)
+    if (!hd2d_props[v->prop[k].id].wall && between(cx, cz, v->prop[k].x, v->prop[k].x + v->prop[k].w, v->prop[k].z + v->prop[k].h - 2)) cost += big_prop(v, k) ? 14 : 7;
+  return cost;
+}
+
+// how many tiles of wall stand between the lines
+static int walls_between_at(const Hd2dScene *v, float cx, float cz) {
+  int n = 0, w = battle.gap + 4;
+  for (float z = cz + battle.enemy_z + 5; z < cz + PARTY_Z - 4; z += 8)
+    for (float x = cx - w + 4; x < cx + w; x += 8) {
+      int h = ground_at(v, x, z);
+      n += h != HD2D_VOID && h > 7 && kind[(int)z / 8 * (v->w / 8) + (int)x / 8] != K_FLOOR && !furniture(v, (int)x / 8, (int)z / 8);
+    }
+  return n;
+}
+
+// no floor in a prop that leaves nothing in its tiles but its mesh, where nobody stands on that: 2f's front wall
+// and flower beds, its party stood out there before the house (45 is all such props, its steps walked on); 12-23, round 23
+static bool no_floor(const Hd2dScene *v, float x, float z) {
+  for (int k = 0; k < v->props; k++) {
+    const Hd2dProp *pd = &hd2d_props[v->prop[k].id];
+    if (pd->pave == 3 && !pd->tops && !v->sky_rows && x >= v->prop[k].x && x < v->prop[k].x + v->prop[k].w && z >= v->prop[k].z && z < v->prop[k].z + v->prop[k].h &&
+        prop_owns(pd, ((int)x - v->prop[k].x) / 8, ((int)z - v->prop[k].z) / 8)) return true;
+  }
+  return !v->bare;
+}
+
 // how bad a place is in a room (place_cost): what a battler would stand in, and what stands before it
 static float room_cost(const Hd2dScene *v, float cx, float cz, float best) {
-  float cost = 0;
+  float cost = between_cost(v, cx, cz, best);
   int TWm = v->w / 8;
   for (int i = 0; i < BATTLE_SLOTS && cost < best; i++) {
-    float x = cx + slot_x[i], z = cz + (i < 3 ? ENEMY_Z : PARTY_Z), c = 0, seat = seat_at(v, x, z - 1);
+    float x = cx + slot_x(i), z = cz + slot_z(i), c = 0, seat = seat_at(v, x, z - 1);
     for (int a = -8; a <= 8; a += 8) {
       if (i < 3 && !a && seat > 10) c += seat;   // (up on 48's dais their heads left the picture)
       int h = ground_at(v, x + a, z - 1), k = h == HD2D_VOID ? K_VOID : kind[((int)z - 1) / 8 * TWm + (int)(x + a) / 8];
       if (h != HD2D_VOID && (v->moat || v->sea ? h < -2 : outside(v, x + a, z - 1))) c += a ? 5 : 30;
-      else if (h == HD2D_VOID ? v->bare : k == K_FLOOR || h <= seat + 1) c += k == K_WATER ? 3 : k == K_FLOOR && tile_mat((int)(x + a) / 8, ((int)z - 1) / 8) == HD2D_TM_NONE ? 0 : 2;
+      else if (h == HD2D_VOID ? !no_floor(v, x + a, z - 1) : k == K_FLOOR || h <= seat + 1) c += k == K_WATER ? 3 : k == K_FLOOR && tile_mat((int)(x + a) / 8, ((int)z - 1) / 8) == HD2D_TM_NONE ? 0 : 2;
       else c += a ? 5 : 30;
+      if (k == K_WATER || k == K_BANK || (h < -1 && h != HD2D_VOID && !(v->moat || v->sea) && k != K_FLOOR)) c += a ? 1 : 6;
     }
+    int px = (int)x, pz = (int)z - 1;
+    if (px >= 0 && pz >= 0 && px < v->w && pz < v->h && v->props && prop_top[pz * v->w + px] > 1) c += 10;   // (06's slime on a stool)
+    if (fabsf(dais_rise(x - 6, z - 1) - dais_rise(x + 6, z - 1)) > 2) c += 24;   // (on the sloping side of a dais, 2e)
+    else if (fabsf(dais_rise(x, z - 7) - dais_rise(x, z + 5)) > 2) c += 14;   // (or on its stairs, lost in their stripes: 28)
+    float w = slot_weight(i);
+    if (cost + c * w >= best) return best;   // (the lines of sight cost the time)
     Sight q = sight_of(cx, cz, x, seat, z);
     // (all of it on one floor, 12's library or the room under it, nobody on the stairs)
     if (v->upper && (hd2d_floor_at(v, x, z - 1) != hd2d_floor_at(v, cx, cz) || (v->upper_stair[(int)x / 8] && z > v->upper_a && z < v->upper_b))) c += 200;
     if (walls_hide(v, &q, z, false, 0)) c += walls_hide(v, &q, z, false, 8) ? 40 : 8;
     for (int k = 0; k < v->cards; k++) if (card_hides(v, k, &q)) { c += 10; break; }
     for (int k = 0; k < v->props; k++)
-      if (!hd2d_props[v->prop[k].id].wall && prop_hides(v, k, &q)) { c += !big_prop(v, k) ? 12 : slot_x[i] ? 60 : 200; break; }
-    cost += i < 3 && slot_x[i] ? c * 0.6f : c;   // (one enemy stands in the middle; allies are mostly three)
+      if (!hd2d_props[v->prop[k].id].wall && prop_hides(v, k, &q)) { c += !big_prop(v, k) ? 12 : slot_x(i) ? 60 : 200; break; }
+    cost += c * w;
   }
   return cost;
 }
@@ -6887,11 +8505,11 @@ static float room_cost(const Hd2dScene *v, float cx, float cz, float best) {
 // whether the place chosen in a room has a battler in a wall or behind one
 static bool room_tight(const Hd2dScene *v) {
   for (int i = 0; i < BATTLE_SLOTS; i++) {
-    if (i < 3 && slot_x[i]) continue;
-    float x = battle.cx + slot_x[i], z = battle.cz + (i < 3 ? ENEMY_Z : PARTY_Z), seat = seat_at(v, x, z - 1);
+    if (slot_weight(i) < 1) continue;
+    float x = battle.cx + slot_x(i), z = battle.cz + slot_z(i), seat = seat_at(v, x, z - 1);
     int h = ground_at(v, x, z - 1);
     Sight q = sight_of(battle.cx, battle.cz, x, seat, z);
-    if (h == HD2D_VOID ? !v->bare : outside(v, x, z - 1) || h > seat + 1 || walls_hide(v, &q, z, false, 8)) return true;
+    if (h == HD2D_VOID ? no_floor(v, x, z - 1) : outside(v, x, z - 1) || h > seat + 1 || walls_hide(v, &q, z, false, 8)) return true;
   }
   return false;
 }
@@ -6905,15 +8523,15 @@ static float off_island(const Hd2dScene *v, float x, float z) {
 // how bad a place (cx, cz) is: battlers hidden by something big, ground that isn't floor
 static float place_cost(const Hd2dScene *v, float cx, float cz, float best) {
   if (battle.whole) return room_cost(v, cx, cz, best);
-  float cost = 0;
+  float cost = between_cost(v, cx, cz, best);
   int TWm = v->w / 8;
   for (int i = 0; i < BATTLE_SLOTS && cost < best; i++) {
-    float x = cx + slot_x[i], z = cz + (i < 3 ? ENEMY_Z : PARTY_Z);
+    float x = cx + slot_x(i), z = cz + slot_z(i);
     bool in = x >= 0 && x < v->w && z >= 1 && z <= v->h;
     int k = in ? kind[((int)z - 1) / 8 * TWm + (int)x / 8] : K_VOID;
     if (k != K_FLOOR && !seat_at(v, x, z)) cost += k == K_VOID || k == K_SKY || k == K_WATER ? 12 : 4;
     if (v->leaf_x >= 0) cost += off_island(v, x, z);
-    if (big_hides(v, cx, cz, x, z)) cost += !slot_x[i] ? 200 : i < 3 ? 40 : 60;   // (one enemy stands in the middle; allies are mostly three)
+    if (big_hides(v, cx, cz, x, z)) cost += !slot_x(i) ? 200 : i < 3 ? 40 : 60;   // (one enemy stands in the middle; allies are mostly three)
   }
   return cost;
 }
@@ -6921,47 +8539,206 @@ static float place_cost(const Hd2dScene *v, float cx, float cz, float best) {
 // 4e's pillar (12-22, round 20): levelled like open ground its ledges were cut to slabs, and on its top the
 // battlers hung before the cave with the platform gone. The battle goes to the ledge with room for both
 // lines (the pillar's top, 64 x 40: they stand closer there), at its own height (battle_y), and nothing is cut. cx, cz stay the picture's (its row is z - y)
+enum { STEP_GAP = 16 };   // (the enemies on a narrow ledge of their own stand closer)
+// a mountain with a narrow path (4a): the party on one stretch of it, the enemies on the next one up or the same
+static float step_cost(const Hd2dScene *v, float cx, float cz, float best, int *up) {
+  float cost = 0;
+  int y = hd2d_lift_at(v, cx, cz + PARTY_Z - 1), e = ground_at(v, cx, cz + (float)y + LEDGE_ENEMY_Z - 1);
+  if (e < y || e > y + 16) return 1e9f;
+  *up = e - y;
+  for (int i = 0; i < BATTLE_SLOTS * 3 && cost < best; i++) {
+    bool foe = i / 3 < 3;
+    float x = cx + (i / 3 % 3 - 1) * (foe ? STEP_GAP : LEDGE_GAP) + (i % 3 - 1) * 6, z = cz + (foe ? LEDGE_ENEMY_Z : PARTY_Z) + (float)y;
+    int h = foe ? e : y;
+    if (ground_at(v, x, z - 1) != h || ground_at(v, x, z - 5) != h) cost += i % 3 == 1 ? 30 : 5;
+    else if (kind[((int)z - 1 - h) / 8 * (v->w / 8) + (int)x / 8] != K_FLOOR) cost += 4;   // (the rock beside the path)
+  }
+  return cost;
+}
+
 static float ledge_cost(const Hd2dScene *v, float cx, float cz, float best) {
   float cost = 0;
-  int y = hd2d_lift_at(v, cx, cz + PARTY_Z - 1);
+  int y = (int)hd2d_lift_at(v, cx, cz + PARTY_Z - 1);
   for (int i = 0; i < BATTLE_SLOTS * 3 && cost < best; i++) {
-    float x = cx + (i / 3 % 3 - 1) * LEDGE_GAP + (i % 3 - 1) * 6, z = cz + (i / 3 < 3 ? LEDGE_ENEMY_Z : PARTY_Z) + (float)y;
-    if (ground_at(v, x, z - 1) != y || ground_at(v, x, z - 7) != y) cost += i % 3 == 1 ? 30 : 5;
+    float x = cx + slot_x(i / 3) + (i % 3 - 1) * 6, z = cz + slot_z(i / 3);
+    if (battle.gap == PILLAR_GAP) y = (int)hd2d_lift_at(v, cx + slot_x(i / 3), z - 1);   // (each on a pillar of its own height)
+    z += (float)y;
+    float w = i / 3 < 3 ? slot_weight(i / 3) : 1;
+    if (ground_at(v, x, z - 1) != y || ground_at(v, x, z - 7) != y) cost += w * (i % 3 == 1 ? 30 : 5);
     else if (kind[((int)z - 1 - y) / 8 * (v->w / 8) + (int)x / 8] != K_FLOOR) cost += 4;   // (the rock beside the paving)
   }
   return cost;
 }
 
+static void clear_furniture(Hd2dScene *v);
+static void place_in_corridor(Hd2dScene *v, float x0, float z0);
+
+// 4c's pillars have room for one battler and its enemy each (spread over them it didn't read as a fight) (12-23, round 23): for the battle they are one ledge,
+// as high as the middle one and in its ice, and the lines stand on it as anywhere
+static void one_ledge(Hd2dScene *v) {
+  int W = v->w, y = (int)hd2d_lift_at(v, battle.cx, battle.cz), sx = -1, sz = -1, best = 1 << 30;
+  int back = battle_form[1].enemy_z, x0 = ((int)battle.cx - 56) & ~7, x1 = x0 + 112, z0 = ((int)battle.cz + y + back - 14) & ~7, z1 = ((int)battle.cz + y + PARTY_Z + 12) & ~7;
+  for (int z = 0; z + 16 <= v->h; z += 8)
+    for (int x = 0; x + 16 <= W; x += 8) {
+      int far = abs(x + 8 - (int)battle.cx) + abs(z + 8 - (int)battle.cz - y);
+      if (far >= best || z - y < 0 || z - y + 16 > v->h) continue;
+      bool top = true;
+      for (int i = 0; i < 256 && top; i++) {
+        uint32_t c = v->rgba[(z - y + i / 16) * W + x + i % 16];
+        top = v->height[(z + i / 16) * W + x + i % 16] == y;
+        far += (c & 255) + (c >> 8 & 255) < 100 ? 8 : 0;   // (not the cracks at its rim)
+      }
+      if (top && far < best) best = far, sx = x, sz = z;
+    }
+  v->battle_y = (float)y;
+  if (sx < 0) return;
+  take_form(1);
+  // (as wide as the outer pillars)
+#define PILLAR(x) (abs(v->height[((int)battle.cz + y) * W + (x)] - y) <= 16)
+  while (x0 >= 8 && PILLAR(x0 - 1)) x0 -= 8;
+  while (x1 + 8 <= W && PILLAR(x1)) x1 += 8;
+#undef PILLAR
+  enum { ROCK = 48 };
+  static uint32_t ice[256], rock[ROCK * 16];
+  static uint8_t shown[HD2D_MAX_W * HD2D_MAX_H];
+  for (int i = 0; i < 256; i++) ice[i] = v->rgba[(sz - y + i / 16) * W + sx + i % 16];
+  int foot = sz;
+  while (foot < v->h && v->height[foot * W + sx + 8] == y) foot++;
+  for (int i = 0; i < ROCK * 16; i++) rock[i] = foot - y + i / 16 < v->h ? v->rgba[(foot - y + i / 16) * W + sx + i % 16] : ice[i % 256];
+  // (never under level 0, where the battlers' feet are in the dark)
+  if (y < 0) z0 -= y, z1 -= y, y = 0;
+  v->battle_y = (float)y;
+  for (int z = z0 < 0 ? 0 : z0; z < z1 && z < v->h; z++)
+    for (int x = x0 < 0 ? 0 : x0; x < x1 && x < W; x++) {
+      v->height[z * W + x] = (int16_t)y, v->step[z * W + x] = 0;
+      if (z - y >= 0 && z - y < v->h) v->rgba[(z - y) * W + x] = ice[(z & 15) * 16 + (x & 15)];
+    }
+  // (its front: the middle pillar's, but for what is the top of something further down)
+  memset(shown, 0, sizeof shown);
+  for (int i = 0; i < W * v->h; i++) {
+    int row = v->height[i] == HD2D_VOID ? -1 : i / W - v->height[i];
+    if (row >= 0 && row < v->h) shown[row * W + i % W] = 1;
+  }
+  for (int k = 0; k < ROCK && z1 - y + k < v->h; k++)
+    for (int x = x0 < 0 ? 0 : x0; x < x1 && x < W; x++)
+      if (z1 - y + k >= 0 && !shown[(z1 - y + k) * W + x]) v->rgba[(z1 - y + k) * W + x] = rock[k * 16 + (x & 15)];
+  v->heights_version++, v->colours_version++;
+}
+
 static void place_on_ledge(Hd2dScene *v) {
   float x0 = battle.cx, z0 = battle.cz, best = 1e9f;
-  for (int z = -LEDGE_ENEMY_Z; z + PARTY_Z <= v->h; z++)
+  // (4a's mountain: the enemies may stand a step up the path, close together)
+  for (int z = -LEDGE_ENEMY_Z; z + PARTY_Z <= v->h && v->far_w; z++)
     for (int x = LEDGE_GAP; x + LEDGE_GAP <= v->w; x += 2) {
-      float far = hypotf(x - x0, z - z0) * 0.1f, c = far >= best ? far : far + ledge_cost(v, (float)x, (float)z, best - far);
-      if (c < best) best = c, battle.cx = (float)x, battle.cz = (float)z;
+      int up = 0;
+      float far = hypotf(x - x0, z - z0) * 0.1f, c = far >= best ? far : far + step_cost(v, (float)x, (float)z, best - far, &up);
+      if (c < best) best = c, battle.cx = (float)x, battle.cz = (float)z, battle.up = up;
     }
-  v->battle_y = (float)hd2d_lift_at(v, battle.cx, battle.cz + PARTY_Z - 1);
+  if (best < 1e9f) battle.gap = LEDGE_GAP, battle.enemy_gap = battle.up ? STEP_GAP : LEDGE_GAP, battle.enemy_z = LEDGE_ENEMY_Z;
+  else {
+    int form = 0;
+    // (the last two forms: the pillar's top, and one on each of 4c's three pillars)
+    for (int f = 0; f < LEDGE_FORMS; f++) {
+      take_form(f);
+      for (int z = -battle.enemy_z; z + PARTY_Z <= v->h; z += 2)
+        for (int x = battle.enemy_gap; x + battle.enemy_gap <= v->w; x += 2) {
+          float far = hypotf(x - x0, z - z0) * 0.1f + battle_form[f].cost, c = far >= best ? far : far + ledge_cost(v, (float)x, (float)z, best - far);
+          if (c < best) best = c, battle.cx = (float)x, battle.cz = (float)z, form = f;
+        }
+      if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena: form %d best %.0f at %.0f,%.0f\n", form, best, battle.cx, battle.cz);
+    }
+    take_form(form);
+  }
+  if (battle.gap == PILLAR_GAP) one_ledge(v);
+  else v->battle_y = (float)hd2d_lift_at(v, battle.cx, battle.cz + PARTY_Z - 1);
   if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena %.0f,%.0f -> %.0f,%.0f, %.0f high, cost %.0f\n", x0, z0, battle.cx, battle.cz, v->battle_y, best);
 }
 
-static void place_battle(Hd2dScene *v) {
-  bool any = battle.whole = v->room || v->moat || v->sea;
-  for (int i = 0; i < BATTLE_SLOTS && !any; i++)
-    any = big_hides(v, battle.cx, battle.cz, battle.cx + slot_x[i], battle.cz + (i < 3 ? ENEMY_Z : PARTY_Z));
-  // (nor over the open sky beside an island: 02's edge had five of them standing on nothing)
-  for (int i = 0; i < BATTLE_SLOTS && !any && v->leaf_x >= 0; i++)
-    any = off_island(v, battle.cx + slot_x[i], battle.cz + (i < 3 ? ENEMY_Z : PARTY_Z)) > 0;
-  if (!any) return;
-  float x0 = battle.cx, z0 = battle.cz, best = place_cost(v, x0, z0, 1e9f);
-  for (int dz = -64; dz <= 64; dz += 4)
-    for (int dx = -96; dx <= 96; dx += 8) {
-      float x = x0 + dx, z = z0 + dz, far = sqrtf((float)(dx * dx + dz * dz)) * 0.4f;
-      if (x < 46 || x > v->w - 46 || z < 44 || z > v->h - PARTY_Z - 4 || far >= best) continue;
-      float c = far + place_cost(v, x, z, best - far);
-      if (c < best) best = c, battle.cx = x, battle.cz = z;
+// An arena (12-23, round 23: 5d's stage, 52's sand): the match is in the middle of it, wherever the player stood
+// (52's third ally stood on the wall), and all round it stays as it is, the crowd with it. Where it is narrower than
+// the lines they stand closer.
+static void place_in_arena(Hd2dScene *v) {
+  int cx = v->w / 2, cz = v->h / 2, z0 = cz, z1 = cz, half = 0;
+  while (cx + half < v->w && ground_at(v, (float)(cx + half), (float)cz) != HD2D_VOID && ground_at(v, (float)(cx - half - 1), (float)cz) != HD2D_VOID) half++;
+#define WIDE(z) (ground_at(v, (float)(cx + half - 1), (float)(z)) != HD2D_VOID && ground_at(v, (float)(cx - half), (float)(z)) != HD2D_VOID)
+  while (WIDE(z0 - 1)) z0--;
+  while (WIDE(z1)) z1++;
+#undef WIDE
+  battle.whole = battle.arena = true, battle.narrow = half < PARTY_GAP + 9;
+  // (on the stage as far forward as it goes: the enemies' heads on its floor, not among the crowd)
+  battle.cx = (float)cx, battle.cz = battle.narrow ? (z0 + z1 - PARTY_Z - ARENA_ENEMY_Z) * 0.5f : z1 - PARTY_Z - 5.0f;
+  battle.enemy_z = ARENA_ENEMY_Z;
+  if (battle.narrow) battle.gap = battle.enemy_gap = LEDGE_GAP;
+  if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena: the middle, %.0f,%.0f, rows %d to %d, %d to each side\n", battle.cx, battle.cz, z0, z1, half);
+}
+
+// Rooms with a place of their own (12-23, round 23). 2e: three abreast, the party's right one stood on the stub of the
+// front wall. 0a, a corridor with room for nobody: its back wall goes `up` rows further back while the battle lasts,
+// with the walls at its sides and its own floor (levelled it was a bare slab over the dark).
+static const struct { uint8_t map, foes, form; int16_t cx, cz; uint8_t x0, x1, wall, floor, up; } battle_room[] = {
+    {0x2e, 2, 3, 41, 84, 0, 0, 0, 0, 0},
+    {0x12, 1, 0, 96, 120, 0, 0, 0, 0, 0}, {0x1b, 1, 1, 72, 94, 0, 0, 0, 0, 0},   // (the middle of the floor: a new rail and throne pushed them aside)
+    {0x0a, 1, 0, 168, 90, 12, 30, 6, 12, 6},   // (columns 12-29; the wall's picture from row 6, the floor's two rows 12 and 13)
+};
+
+static bool place_in_own_room(Hd2dScene *v) {
+  for (size_t k = 0; k < sizeof battle_room / sizeof battle_room[0]; k++) {
+    if (map_floor || battle_room[k].map != map_id || !v->room || (battle.foes && battle.foes < battle_room[k].foes)) continue;
+    int up = battle_room[k].up * 8, z0 = battle_room[k].wall * 8, zf = battle_room[k].floor * 8, W = v->w;
+    if (battle_room[k].x1 * 8 > W || zf + 16 > v->h || z0 < up) continue;
+    take_form(battle_room[k].form);
+    battle.cx = battle_room[k].cx, battle.cz = battle_room[k].cz, battle.whole = true;
+    for (int z = z0 - up; z < zf + 16 && up; z++) {
+      int from = z + up < zf + 16 ? z + up : zf + ((z - zf) & 15);
+      for (int x = battle_room[k].x0 * 8; x < battle_room[k].x1 * 8; x++) {
+        int to = z * W + x, i = from * W + x;
+        v->height[to] = v->height[i], v->rgba[to] = v->rgba[i], v->foliage_rgba[to] = v->foliage_rgba[i], v->step[to] = v->step[i], v->lift[to] = v->lift[i], v->dusk[to] = v->dusk[i];
+      }
     }
-  if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena %.0f,%.0f -> %.0f,%.0f cost %.0f\n", x0, z0, battle.cx, battle.cz, best);
-  // (no room for it anywhere: levelled where the battle was, 37's narrow stair)
-  if ((v->room || v->sea) && room_tight(v)) battle.whole = false, battle.cx = x0, battle.cz = z0;
+    if (up) v->heights_version++, v->colours_version++, v->foliage_version++;
+    if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena %.0f,%.0f form %d: the room's own\n", battle.cx, battle.cz, battle_room[k].form);
+    return true;
+  }
+  return false;
+}
+
+static void place_battle(Hd2dScene *v) {
+  if (place_in_own_room(v)) return;
+  bool any = battle.whole = v->room || v->moat || v->sea;
+  // (out of doors it stays where it started if all of it is on open ground: 12-23, round 23)
+  if (!any && place_cost(v, battle.cx, battle.cz, 1e9f) <= 0) return;
+  float x0 = battle.cx, z0 = battle.cz, best = 1e9f;
+  int form = 0;
+  for (int f = 0; f < BATTLE_FORMS; f++) {
+    take_form(f);
+    // (from the middle outwards: the near ones end the far ones early)
+    for (int ring = 0; ring <= 16; ring++)
+      for (int iz = -ring; iz <= ring; iz++)
+        for (int ix = -ring; ix <= ring; ix += iz == -ring || iz == ring || !ring ? 1 : 2 * ring) {
+          int dx = ix * 8, dz = iz * 4;
+          float x = x0 + dx, z = z0 + dz, far = sqrtf((float)(dx * dx + dz * dz)) * 0.4f + battle_form[f].cost;
+          if (abs(dx) > 96 || x < battle.enemy_gap + 12 || x > v->w - battle.enemy_gap - 12 || z < 14 - battle.enemy_z || z > v->h - PARTY_Z - 4 || far >= best) continue;
+          float c = far + place_cost(v, x, z, best - far);
+          if (c < best - 0.01f) best = c, battle.cx = x, battle.cz = z, form = f;
+        }
+  }
+  take_form(form);
+  if (best >= 1e9f) take_form(0);
+  // (hedges and banks whichever way it goes, 60: where it started, levelled)
+  if (!any && v->leaf_x < 0 && best > 50 && best < 200) {
+    float x = battle.cx, z = battle.cz;
+    take_form(0), battle.cx = x0, battle.cz = z0;
+    if (place_cost(v, x0, z0, 1e9f) >= 200) take_form(form), battle.cx = x, battle.cz = z;   // (something big in the way there)
+  }
+  // (nor on both sides of a wall: 57's maze, 41's cells. Costs up to 8 a line are what all of them have)
+  bool tight = (v->room || v->sea) && (room_tight(v) || walls_between_at(v, battle.cx, battle.cz) > 2);
+  if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena %.0f,%.0f -> %.0f,%.0f form %d cost %.0f%s\n", x0, z0, battle.cx, battle.cz, form, best, tight ? " tight" : "");
+  // (nor in a hedge's front: 60's terraces and 42's maze are opened up)
+  if (v->room && climb_tileset() && best > 60) tight = true;
+  // (no room for it anywhere: levelled, 37's narrow stair)
+  if (tight) battle.whole = false;
+  if (tight && v->room && !v->upper) place_in_corridor(v, x0, z0);
+  if (v->room) clear_furniture(v);
 }
 
 // whether the floor tile at (x, z) is part of the thing standing above it: a picture the map has four times at most
@@ -7034,6 +8811,132 @@ static void pave_thing(Hd2dScene *v, int tx, int ty) {
   for (int i = 0; i < n; i++) pave_tile(v, at[i][0], at[i][1]);
 }
 
+// tile (tx, ty) of a thing that goes (its tiles: at) in the floor most of its edge stands on (0c's table left a
+// patch of boards in the carpet), of the same place in the floor's 16 x 16 pattern where there is one
+// (fresh: another thing than the call before; its edge is read once). Returns how high that floor is (3e's dais)
+static int pave_like_edge(Hd2dScene *v, const int16_t (*at)[2], int n, bool fresh, int tx, int ty) {
+  int W = v->w, TWm = W / 8, best = 0, sx = -1, sy = -1;
+  static int16_t e[256][4];
+  static int m;
+  if (fresh) m = 0;
+  // (where the floor round it is labelled itself, 3e's dais, that)
+  for (int own = 0; own < 2 && fresh && !m; own++)
+    for (int i = 0; i < n; i++)
+      for (int d = 0; d < 4 && m < 256; d++) {
+        int x = at[i][0] + (d == 0) - (d == 1), y = at[i][1] + (d == 2) - (d == 3);
+        if (x < 0 || y < 0 || x >= TWm || y >= v->h / 8 || furniture(v, x, y) || kind[y * TWm + x] != K_FLOOR || tile_mat(x, y) != (own ? HD2D_TM_FLAT : HD2D_TM_NONE) || rare_tile(v, x * 8, y * 8)) continue;
+        e[m][0] = (int16_t)x, e[m][1] = (int16_t)y, e[m][3] = d < 2, m++;
+      }
+  for (int i = 0; i < m && fresh; i++) {
+    e[i][2] = 0;
+    for (int k = 0; k < m; k++) {
+      bool eq = true;
+      for (int q = 0; q < 64 && eq; q++) eq = !((v->rgba[(e[i][1] * 8 + q / 8) * W + e[i][0] * 8 + q % 8] ^ v->rgba[(e[k][1] * 8 + q / 8) * W + e[k][0] * 8 + q % 8]) & 0xffffffu);
+      e[i][2] += eq;
+    }
+  }
+  for (int i = 0; i < m; i++) {
+    int same = e[i][2] * 20 + e[i][3] * 10;   // (its sides before what is under it: 0c's rug has its border there)
+    if (((e[i][0] ^ tx) | (e[i][1] ^ ty)) & 1) same = same * 9 / 10;
+    if (same > best) best = same, sx = e[i][0], sy = e[i][1];
+  }
+  if (sx < 0) { pave_tile(v, tx, ty); return 0; }
+  for (int i = 0; i < 64; i++) v->rgba[(ty * 8 + i / 8) * W + tx * 8 + i % 8] = v->rgba[(sy * 8 + i / 8) * W + sx * 8 + i % 8];
+  v->colours_version++;
+  return v->height[(sy * 8 + 4) * W + sx * 8 + 4];
+}
+
+// A table, a stool or a chest under a battler or between the lines goes until the field is put back (12-23,
+// round 23: 06's slime stood on a stool, 0c's and 1f's fought across a table), one bigger than 48 tiles stays
+static void clear_furniture(Hd2dScene *v) {
+  static uint8_t seen[HD2D_MAX_W * HD2D_MAX_H / 64];
+  static int16_t at[HD2D_MAX_W * HD2D_MAX_H / 64][2];
+  int TWm = v->w / 8, w = battle.gap + 9;
+  if (getenv("DWM_ARENA_TRACE") && atoi(getenv("DWM_ARENA_TRACE")) > 1)   // tiles of the place: kind, material, height
+    for (int ty = 0; ty < v->h / 8 && ty < 40; ty++, fputc('\n', stderr))
+      for (int tx = 0; tx < TWm && tx < 48; tx++) fprintf(stderr, " %d.%x.%d", kind[ty * TWm + tx], tile_mat(tx, ty), v->height[(ty * 8 + 4) * v->w + tx * 8 + 4]);
+  memset(seen, 0, sizeof seen);
+  for (int ty = (int)(battle.cz + battle.enemy_z - 6) / 8; ty <= (int)(battle.cz + PARTY_Z + 2) / 8; ty++)
+    for (int tx = (int)(battle.cx - w) / 8; tx <= (int)(battle.cx + w) / 8; tx++) {
+      if (!furniture(v, tx, ty) || seen[ty * TWm + tx]) continue;
+      int n = 1, x0 = tx, x1 = tx, y0 = ty, y1 = ty;
+      at[0][0] = (int16_t)tx, at[0][1] = (int16_t)ty, seen[ty * TWm + tx] = 1;
+      for (int i = 0; i < n; i++)
+        for (int d = 0; d < 4; d++) {
+          int x = at[i][0] + (d == 0) - (d == 1), y = at[i][1] + (d == 2) - (d == 3);
+          if (!furniture(v, x, y) || seen[y * TWm + x]) continue;
+          seen[y * TWm + x] = 1, at[n][0] = (int16_t)x, at[n][1] = (int16_t)y, n++;
+          x0 = x < x0 ? x : x0, x1 = x > x1 ? x : x1, y0 = y < y0 ? y : y0, y1 = y > y1 ? y : y1;
+        }
+      if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena: furniture %d,%d-%d,%d n %d h %d mat %d\n", x0, y0, x1, y1, n, v->height[(ty * 8 + 4) * v->w + tx * 8 + 4], tile_mat(tx, ty));
+      if (n > 48 || y1 * 8 + 8 <= battle.cz + battle.enemy_z - 2) continue;
+      // (its top's outline may be drawn in the floor's tiles behind it, 40 and 1f)
+      bool fresh = true;
+      for (int i = 0; i < n; i++)
+        for (int d = -1; d < 2; d += 2)
+          if (at[i][1] + d >= 0 && at[i][1] + d < v->h / 8 && !furniture(v, at[i][0], at[i][1] + d) && rare_tile(v, at[i][0] * 8, (at[i][1] + d) * 8)) pave_like_edge(v, at, n, fresh, at[i][0], at[i][1] + d), fresh = false;
+      for (int i = 0; i < n; i++) {
+        int px = at[i][0] * 8, pz = at[i][1] * 8;
+        int floor = pave_like_edge(v, at, n, fresh, at[i][0], at[i][1]);
+        fresh = false;
+        for (int k = 0; k < 64; k++) {
+          int q = (pz + k / 8) * v->w + px + k % 8;
+          v->height[q] = (int16_t)floor, v->step[q] = 0;
+        }
+      }
+      v->heights_version++;
+    }
+  // a thing drawn on the floor between them, two to four tiles nothing else has (16's stool); a rug's corner is one
+  memset(seen, 0, sizeof seen);
+  for (int ty = (int)(battle.cz + battle.enemy_z) / 8; ty <= (int)(battle.cz + PARTY_Z + 2) / 8; ty++)
+    for (int tx = (int)(battle.cx - w) / 8; tx <= (int)(battle.cx + w) / 8; tx++) {
+      if (tx < 0 || ty < 0 || tx >= TWm || ty >= v->h / 8) continue;
+      if (!battle.whole && tile_mat(tx, ty) == HD2D_TM_FLAT) { pave_tile(v, tx, ty); continue; }
+      if (seen[ty * TWm + tx] || !rare_tile(v, tx * 8, ty * 8)) continue;
+      int n = 1;
+      at[0][0] = (int16_t)tx, at[0][1] = (int16_t)ty, seen[ty * TWm + tx] = 1;
+      for (int i = 0; i < n; i++)
+        for (int d = 0; d < 4; d++) {
+          int x = at[i][0] + (d == 0) - (d == 1), y = at[i][1] + (d == 2) - (d == 3);
+          if (x < 0 || y < 0 || x >= TWm || y >= v->h / 8 || seen[y * TWm + x] || !rare_tile(v, x * 8, y * 8)) continue;
+          seen[y * TWm + x] = 1, at[n][0] = (int16_t)x, at[n][1] = (int16_t)y, n++;
+        }
+      if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena: drawn on the floor %d,%d n %d\n", tx, ty, n);
+      for (int i = 0; i < n && n > 1 && n <= 4; i++) pave_like_edge(v, at, n, !i, at[i][0], at[i][1]);
+    }
+  // (nor a warp's swirl under the boxes of a party in an opened maze, 42)
+  for (int ty = (int)(battle.cz + PARTY_Z + 2) / 8 + 1; ty <= (int)(battle.cz + PARTY_Z + 18) / 8 && !battle.whole; ty++)
+    for (int tx = (int)(battle.cx - w) / 8; tx <= (int)(battle.cx + w) / 8; tx++)
+      if (tx >= 0 && tx < TWm && ty >= 0 && ty < v->h / 8 && tile_mat(tx, ty) == HD2D_TM_FLAT) pave_tile(v, tx, ty);
+}
+
+// A corridor 16 wide (0a, 24) or a cell (41) has no room at all. There the enemies stand on its floor with its back
+// wall behind them, and it opens up towards the camera: one floor from them to the party (clear_arena)
+static void place_in_corridor(Hd2dScene *v, float x0, float z0) {
+  float best = 1e9f;
+  int form = 0, TWm = v->w / 8;
+  for (int f = 0; f < 3; f++) {
+    take_form(f);
+    for (int z = 16 - battle.enemy_z; z + PARTY_Z + 8 <= v->h; z += 4)
+      for (int x = battle.enemy_gap + 12; x + battle.enemy_gap + 12 <= v->w; x += 8) {
+        float c = hypotf(x - x0, z - z0) * 0.3f + battle_form[f].cost * 0.5f;
+        for (int i = 0; i < BATTLE_SLOTS; i++)
+          for (int a = -8; a <= 8; a += 8) {
+            float px = (float)(x + slot_x(i) + a), pz = (float)(z + slot_z(i) - 1);
+            if (kind[(int)pz / 8 * TWm + (int)px / 8] != K_FLOOR) c += i >= 3 ? 1.5f : slot_weight(i) * (a ? 5 : 20);
+          }
+        // (the wall that has to go, and one behind the enemies)
+        for (int tz = (z + battle.enemy_z) / 8; tz < (z + PARTY_Z) / 8 && c < best; tz++)
+          for (int tx = (x - battle.enemy_gap - 8) / 8; tx <= (x + battle.enemy_gap + 8) / 8; tx++) c += v->height[(tz * 8 + 4) * v->w + tx * 8 + 4] > 7 ? 0.4f : 0;
+        int hb = ground_at(v, (float)x, (float)(z + battle.enemy_z - 12));
+        if (hb == HD2D_VOID || hb < 8) c += 6;
+        if (c < best) best = c, form = f, battle.cx = (float)x, battle.cz = (float)z;
+      }
+  }
+  take_form(form);
+  if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena opened up: %.0f,%.0f form %d cost %.0f\n", battle.cx, battle.cz, form, best);
+}
+
 // under the feet of a battler in a room: a pool, or a wall's edge, becomes floor
 static void pave_feet(Hd2dScene *v, float x, float z) {
   float seat = seat_at(v, x, z - 1);
@@ -7041,8 +8944,16 @@ static void pave_feet(Hd2dScene *v, float x, float z) {
     int bz = (int)(z - 1) & ~15;
     if (bx < 0 || bz < 0 || bx + 16 > v->w || bz + 16 > v->h) continue;
     int mx = (int)fminf(fmaxf(x, (float)bx), bx + 15.0f), k = kind[(int)(z - 1) / 8 * (v->w / 8) + mx / 8], h = ground_at(v, (float)mx, z - 1);
-    if (k != K_WATER && fabsf(mx - x) > (v->moat ? 6 : 4)) continue;   // (a sleeve against a wall is drawn over it, the wall left whole)
-    if (h == HD2D_VOID ? !v->bare : k == K_WATER || h > seat + 1 || (v->moat && h < -2)) pave_block(v, bx, bz);
+    bool wet = k == K_WATER || k == K_BANK;
+    if (!wet && fabsf(mx - x) > (v->moat ? 6 : 0)) continue;   // (a sleeve against a wall is drawn over it, the wall left whole)
+    if (h == HD2D_VOID ? !v->bare : wet || h > seat + 1 || (v->moat && h < -2)) pave_block(v, bx, bz);
+  }
+  // (nor a pool right behind its feet, under its picture: 28's stood on the water; round 23)
+  for (int bx = (int)(x - 7) & ~15; bx <= x + 7 && v->room; bx += 16) {
+    int bz = (int)(z - 10) & ~15, mx = (int)fminf(fmaxf(x, (float)bx), bx + 15.0f);
+    if (bx < 0 || bz < 0 || bx + 16 > v->w || bz + 16 > v->h) continue;
+    int k = kind[(int)(z - 10) / 8 * (v->w / 8) + mx / 8];
+    if (k == K_WATER || k == K_BANK) pave_block(v, bx, bz);
   }
 }
 
@@ -7051,16 +8962,19 @@ static bool clear_sight(Hd2dScene *v, float x, float z) {
   static bool out[sizeof ((Hd2dScene *)0)->card / sizeof ((Hd2dScene *)0)->card[0]];
   int cards = v->cards, props = v->props;
   Sight q = sight_of(battle.cx, battle.cz, x, seat_at(v, x, z - 1), z);
-  for (int k = 0; k < v->cards; k++) out[k] = card_hides(v, k, &q) || underfoot(v->card[k].x0, v->card[k].x1, v->card[k].z, x, z);
+  for (int k = 0; k < v->cards; k++) out[k] = card_hides(v, k, &q) || between(battle.cx, battle.cz, v->card[k].x0, v->card[k].x1, v->card[k].z) || underfoot(v->card[k].x0, v->card[k].x1, v->card[k].z, x, z);
   for (int k = 0; k < v->props;)
-    if (!big_prop(v, k) && !hd2d_props[v->prop[k].id].wall && (prop_hides(v, k, &q) || (hd2d_props[v->prop[k].id].tops <= 1 && underfoot(v->prop[k].x, v->prop[k].x + v->prop[k].w, v->prop[k].z + v->prop[k].h, x, z)))) {
-      // (the ground where it stood: the floor beside it; 49's was a bare patch)
-      for (int bz = v->prop[k].z & ~15; v->room && bz < v->prop[k].z + v->prop[k].h && bz + 16 <= v->h; bz += 16)
+    if (!big_prop(v, k) && !hd2d_props[v->prop[k].id].wall && (prop_hides(v, k, &q) || between(battle.cx, battle.cz, v->prop[k].x, v->prop[k].x + v->prop[k].w, v->prop[k].z + v->prop[k].h - 2) || ((hd2d_props[v->prop[k].id].tops <= 1 || hd2d_props[v->prop[k].id].tops > 63) && underfoot(v->prop[k].x, v->prop[k].x + v->prop[k].w, v->prop[k].z + v->prop[k].h, x, z)))) {   // (nobody fights on a bed)
+      // (the ground where it stood: the floor beside it; 49's was a bare patch. Not where it lies there already, 2f's rug)
+      for (int bz = v->prop[k].z & ~15; v->room && hd2d_props[v->prop[k].id].pave != 4 && bz < v->prop[k].z + v->prop[k].h && bz + 16 <= v->h; bz += 16)
         for (int bx = v->prop[k].x & ~15; bx < v->prop[k].x + v->prop[k].w && bx + 16 <= v->w; bx += 16)
           if (bx >= 0 && bz >= 0) pave_block(v, bx, bz);
       v->prop[k] = v->prop[--v->props];
     }
-    else k++;
+    else {
+      if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena: prop %d stays: %d,%d %dx%d, tops %d, big %d\n", v->prop[k].id, v->prop[k].x, v->prop[k].z, v->prop[k].w, v->prop[k].h, hd2d_props[v->prop[k].id].tops, big_prop(v, k));
+      k++;
+    }
   // (a thing two columns wide goes whole)
   for (bool more = true; more;) {
     more = false;
@@ -7080,11 +8994,11 @@ static bool clear_sight(Hd2dScene *v, float x, float z) {
   if (getenv("DWM_ARENA_TRACE")) fprintf(stderr, "arena: %d of %d cards, %d of %d props left out at %.0f,%.0f\n", cards - kept, cards, props - v->props, props, x, z);
   if (getenv("DWM_ARENA_TRACE")) for (int k = 0; k < v->cards; k++) fprintf(stderr, "arena: card %d-%d at %d, %d high\n", v->card[k].x0, v->card[k].x1, v->card[k].z, v->card[k].h);
   if (battle.whole) pave_feet(v, x, z);
-  // (nor a small thing drawn flat on open ground half under its feet, 04's hatch; a room's carpet stays)
-  for (int ty = (int)(z - 12) / 8; ty <= (int)(z + 12) / 8 && !v->room; ty++)
+  // (nor a small thing drawn flat on open ground half under its feet, 04's hatch; a room's carpet stays, and 5d's pinwheels)
+  for (int ty = (int)(z - 12) / 8; ty <= (int)(z + 12) / 8 && !v->room && !battle.arena; ty++)
     for (int tx = (int)(x - 15) / 8; tx <= (int)(x + 15) / 8; tx++)
       if (tx >= 0 && ty >= 0 && tx < v->w / 8 && ty < v->h / 8 && rare_tile(v, tx * 8, ty * 8)) pave_thing(v, tx, ty);
-  return big_hides(v, battle.cx, battle.cz, x, z) || (battle.whole && (walls_hide(v, &q, z, true, 0) || walls_hide(v, &q, z, false, 0)));
+  return big_hides(v, battle.cx, battle.cz, x, z) || ((battle.whole || v->room) && (walls_hide(v, &q, z, true, 0) || walls_hide(v, &q, z, false, 0)));
 }
 
 // The windows (between the game's corner tiles $fa..$fd) and the sprites (effects, cursors) of the
@@ -7161,13 +9075,15 @@ static float battler_x(int s, const int *order, int n) {
   int k = 0;
   for (int i = 0; i < n; i++)
     if (order[i] == s) k = i;
-  return battle.cx + (k - (n - 1) * 0.5f) * (battle.ledge ? LEDGE_GAP : s < 4 ? PARTY_GAP : ENEMY_GAP);
+  return battle.cx + (k - (n - 1) * 0.5f) * (s < 4 ? battle.gap : battle.enemy_gap);
 }
 
 static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) {
   // the game's own time: the battle's moves keep to its pace (and to fast-forward)
   float now = (float)(gb->frame_count / 59.7275);
   if (!battle.on) {
+    struct timespec t0;
+    trace_clock(&t0);
     // the battle starts: where the player stood, or a meadow
     battle.on = true;
     battle.start = now;
@@ -7188,21 +9104,33 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
       battle.cx = 160, battle.cz = 150;
       v->focus_x = battle.cx, v->focus_z = battle.cz;
     }
-    if (v->w >= 136) battle.cx = fminf(fmaxf(battle.cx, 68), v->w - 68.0f);
+    // (a gate floor's further from the map's sides: all its places look alike, and the black past the map
+    // filled a corner of the picture; round 23)
+    float side = field && !v->flat && v->w >= 320 && gate_form() == GATE_FACE ? 128 : 68;
+    if (v->w >= 136) battle.cx = fminf(fmaxf(battle.cx, side), v->w - side);
     else battle.cx = v->w * 0.5f;
     if (v->h >= 84) battle.cz = fminf(fmaxf(battle.cz, 44), v->h - 40.0f);
     else battle.cz = v->h * 0.5f;
     field_copy.ok = false;
     // (HD Enhanced: the map stays a picture; its people aren't drawn in the battle)
     if (field && built_version == cache.version && !v->flat) keep_field(v);
-    battle.whole = false;
-    v->battle_y = 0;
-    battle.ledge = !v->flat && field && v->wall_rows;
+    battle.whole = battle.arena = battle.narrow = false;
+    v->battle_y = 0, battle.up = 0;
+    battle.ledge = !v->flat && field && cliff_map(v);
+    battle.tiles = false, battle.back = v->room ? 1 : 16;   // (a room keeps the wall behind the enemies, 58)
+    battle.foes = rd(gb, W_ENEMY_COUNT) < 3 ? rd(gb, W_ENEMY_COUNT) + 1 : 0;
+    take_form(0);
     if (battle.ledge) place_on_ledge(v), v->focus_x = battle.cx, v->focus_z = battle.cz;   // (another ledge than the player's: in the dark)
+    else if (!v->flat && field && v->bare && v->props && v->prop[0].w > 128) place_in_arena(v);
     else if (!v->flat && field) place_battle(v);
     memset(battle.front, 0, sizeof battle.front);
     for (int s = 0; s < 8; s++) battle.front_x[s] = -1e9f;
     if (!v->flat && !battle.whole && !battle.ledge) clear_arena(v, battle.own_plane);
+    if (getenv("DWM_ARENA_TRACE")) {
+      struct timespec t1;
+      trace_clock(&t1);
+      fprintf(stderr, "arena: placed in %.1f ms\n", (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6);
+    }
     // the ground comes back up out of the dark, the middle first (after the field crumbled)
     rise_from = crumble_from ? game_time(gb) : 0;
     crumble_from = 0;
@@ -7259,11 +9187,11 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
   }
   // each one's place clear, as they come in (the game fills in their number during its first frames)
   bool front = false;
-  int enemy_z = battle.ledge ? LEDGE_ENEMY_Z : ENEMY_Z;
+  int enemy_z = battle.enemy_z;
   for (int s = 0; s < 8 && !battle.own_plane && !v->flat; s++) {
     if (battle.species[s] < 0 || battle.species[s] == 0xff) continue;
     float x = battler_x(s, s < 4 ? allies : enemies, s < 4 ? na : ne);
-    if (battle.front_x[s] != x) battle.front_x[s] = x, battle.front[s] = !battle.ledge && clear_sight(v, x, battle.cz + (s < 4 ? PARTY_Z : ENEMY_Z));
+    if (battle.front_x[s] != x) battle.front_x[s] = x, battle.front[s] = !battle.ledge && clear_sight(v, x, battle.cz + (s < 4 ? PARTY_Z : enemy_z));
     front |= battle.front[s];
   }
   // the cards
@@ -7275,8 +9203,9 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
     if (battle.species[s] < 0 || battle.species[s] == 0xff || !battle.frames_ok[s] || battle.status[s] == 0xff) continue;
     bool ally = s < 4;
     float x = battler_x(s, ally ? allies : enemies, ally ? na : ne), z = battle.cz + v->battle_y + (ally ? PARTY_Z : enemy_z);
-    float seat = battle.own_plane ? 0 : v->battle_y > 0 ? v->battle_y : seat_at(v, x, z - 1);
-    if (s < 3) v->ally_on[s] = true, v->ally_x[s] = x, v->ally_z[s] = z;
+    float seat = battle.own_plane ? 0 : v->battle_y > 0 ? v->battle_y + (ally ? 0 : battle.up) : seat_at(v, x, z - 1);
+    if (battle.ledge && battle.gap == PILLAR_GAP) seat = hd2d_lift_at(v, x, z - v->battle_y - 1), z += seat - v->battle_y;   // (4c: each on its own pillar)
+    if (s < 3) v->ally_on[s] = true, v->ally_x[s] = x, v->ally_z[s] = battle.ledge && battle.gap == PILLAR_GAP ? battle.cz + v->battle_y + PARTY_Z : z;   // (the boxes in one row)
     int f = (int)((now - battle.start) * 3.2f + s * 0.37f) & 1;
     float lift = f ? 1.0f : 0.0f, flash = 0, alpha = 1;
     // acting: a lunge at the target (the other side), or a hop (its own side: healing, a boost)
@@ -7289,6 +9218,7 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
         float tz = battle.cz + v->battle_y + (target < 4 ? PARTY_Z : enemy_z);
         x += (tx - x) * 0.42f * k;
         z += (tz - z) * 0.42f * k;
+        if (battle.up && ally != (target < 4)) seat += (ally ? battle.up : -battle.up) * 0.42f * k;
       } else lift += 7 * k;
     }
     float th = now - battle.hit[s];
@@ -7323,11 +9253,11 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
     o->u0 = cx / (float)HD2D_ATLAS_W, o->v0 = CARD_ROW / (float)HD2D_ATLAS_H;
     o->u1 = (cx + AVATAR_W) / (float)HD2D_ATLAS_W, o->v1 = (CARD_ROW + AVATAR_H) / (float)HD2D_ATLAS_H;
     o->flash = flash, o->alpha = alpha, o->depth_z = front ? 150.0f : 0, o->leaf_x = o->leaf_z = -1, o->leaf_h = o->leaf_row = 0, o->refl_dz = 0;
-    o->flat = 0;
+    o->flat = 0, o->behind = false;
   }
   build_battle_ui(v, gb, lcdc, colour);
   v->flat_battle = v->flat;
-  v->flat_cam_x = battle.cx, v->flat_cam_z = battle.cz + (PARTY_Z + ENEMY_Z) / 2.0f;
+  v->flat_cam_x = battle.cx, v->flat_cam_z = battle.cz + (PARTY_Z + battle.enemy_z) / 2.0f;
   v->player_x = battle.cx, v->player_z = battle.cz;
   v->focus_x += (battle.cx - v->focus_x) * 0.12f;
   v->focus_z += (battle.cz - v->focus_z) * 0.12f;
@@ -7595,12 +9525,17 @@ static int none_at(GB *gb, int line) {
   return HD2D_NONE;
 }
 
+
 static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   uint8_t lcdc = gb->mem[0xff40], flags = rd(gb, W_FIELD_FLAGS), mode = rd(gb, W_GAME_MODE);
   // A battle hands back to the field a few frames before the field is drawn again (the LCD goes off
   // for that): until then VRAM holds the battle's tile pictures, and kinds read from them would
   // turn the water into walls. Hold the battle's picture until the LCD has gone off, or a second.
+  // (12-23, round 23: verified C puts the field back within one frame, with no frame of the LCD off to
+  // see: the picture faded to white and then came back as the battle for 40 frames. Settled too when the
+  // fade has been all the way and is on its way back: what fades in is the field)
   static bool in_battle, settling;
+  static float faded;
   static uint32_t battle_end;
   if (!(lcdc & 0x80)) {
     settling = false;
@@ -7609,6 +9544,7 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   if (v->flat && mode != FIELD_MODE && mode != BATTLE_MODE) return none_at(gb, __LINE__);   // HD Enhanced: menus as the game draws them
   if (mode == BATTLE_MODE) {
     in_battle = true;
+    faded = fabsf(fade_now(gb));
     v->figures_field = false;
     v->warp_lines = 0, v->warp_wipe = 0;
     return build_battle(v, gb, lcdc, colour) ? shown(gb) : hold(v, gb, false);
@@ -7628,6 +9564,18 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
       set_fade(v, gb);
       return HD2D_HELD;
     }
+  }
+  if (settling && !v->flat) {
+    float f = fabsf(fade_now(gb));
+    if (faded > 0.9f && f < faded) settling = false;
+    else faded = fmaxf(faded, f);
+  }
+  // (lost, and carried to another map: the LCD went off before the mode changed. Once the picture comes out of the
+  // white that map is drawn; the arena stood there again for a second, the King's message already printing)
+  if (settling && !v->flat && described && rd(gb, W_CUR_MAP) != map_id && mode == FIELD_MODE) {
+    uint16_t want[32];
+    for (int i = 0; i < 32; i++) want[i] = (uint16_t)rd16(gb, (uint16_t)(W_BG_PALS + i * 2));
+    if (fabsf(fade_amount(gb->bg_pal, want)) < 0.9f) settling = false;
   }
   if (settling && (uint32_t)gb->frame_count - battle_end < BATTLE_SETTLE) return hold(v, gb, true);
   settling = false;
@@ -7656,15 +9604,20 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
     cache.valid = true;
     cache.key = key;
   }
+  under_window = NULL;
   // the screen the game holds is the truth: a door opened, a floor's exit placed (not while a menu
   // or a message is up: the game draws those into the same buffer)
-  if (!scrolling && !(flags & (FLAG_MENU | FLAG_MESSAGE))) {
+  if (!scrolling && (!(flags & (FLAG_MENU | FLAG_MESSAGE)) || (!v->flat && flags == FLAG_MESSAGE && rd(gb, W_CUR_MAP) == 0x5e))) {
     int idx = rd(gb, W_SCREEN_INDEX);
     if (idx < 16 && idx % 4 < cache.sw && idx / 4 < cache.sh) {
       static Screen live;
       read_screen(gb, &live);
       Screen *c = &cache.s[idx];
-      if (!c->ok || memcmp(live.tile, c->tile, sizeof live.tile) || memcmp(live.attr, c->attr, sizeof live.attr) ||
+      // (nor one a script has left open over a change of map, with no flag set for it: 5e's, as an egg is
+      // handed over, was laid on the floor as part of the map; its corner tile is no map's. 12-23, round 23)
+      bool window = !v->flat && rd(gb, W_SCRIPT_FLAGS) && c->ok && memchr(live.tile, 0xfa, sizeof live.tile) && !memchr(c->tile, 0xfa, sizeof c->tile);
+      if (window) under_window = c;
+      else if (!c->ok || memcmp(live.tile, c->tile, sizeof live.tile) || memcmp(live.attr, c->attr, sizeof live.attr) ||
           memcmp(live.pal, c->pal, sizeof live.pal)) {
         *c = live;
         cache.version++;
@@ -7702,6 +9655,11 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   ck = fnv(ck, probe, sizeof probe);
   ck = fnv(ck, &lcdc, 1);
   ck = fnv(ck, &v->flat, 1);
+  // (a light's palettes; under a message too, from the tile pictures load_map left)
+  bool light = !v->flat && light_on(gb);
+  static bool was_light;
+  bool relight = !v->flat && (light || was_light) && cache.vram_ok;
+  if (light) ck = fnv(ck, gb->bg_pal, 64);
   // ...but not while a menu or a message is up: they load the font over tile pictures the map uses
   // (the floor would be lettered); the colours of the frame before stay
   bool over = build_ui(v, gb, lcdc, scrolling, colour);
@@ -7711,13 +9669,16 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   // picture without them)
   bool font_up = over || (flags & (FLAG_MENU | FLAG_MESSAGE));
   if (!coloured_key && font_up && !cache.vram_ok) return none_at(gb, __LINE__);
-  if (ck != coloured_key && !font_over) {
+  if (ck != coloured_key && (!font_over || relight)) {
+    was_light = light;
     if (font_up) tile_vram[0] = cache.vram[0], tile_vram[1] = cache.vram[1];
     if (v->flat) build_flat_colours(v, gb, lcdc, colour);
     else build_colours(v, gb, lcdc, colour);
     tile_vram[0] = tile_vram[1] = NULL;
     coloured_key = ck;
   }
+  static uint64_t crowd_key;
+  if (font_over && !v->flat && (flags & FLAG_MESSAGE) && !(flags & FLAG_MENU) && crowd_key != ck) crowd_moves(v, gb, lcdc, colour), crowd_key = ck;
   // HD Enhanced: the colours the palette registers have now (a fade or a flash, a message up or not)
   if (v->flat && coloured_key && memcmp(flat_built_hw, gb->bg_pal, 64)) flat_recolour(v, gb, colour);
   // the camera the sprites were drawn with: the hardware's OAM is the frame before's (the game
@@ -7736,6 +9697,10 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   if (service) plain &= (uint8_t)~FLAG_SERVICE;
   // a script waits while its message or service is up: its people stand as the game draws them
   bool script = rd(gb, W_SCRIPT_FLAGS) && !(service || (flags & FLAG_MESSAGE));
+  // a script that moves the player over a room's walls (each step of the player's by script: bit 4; and
+  // from then on for as long as they are over them: the script ends as he lands)
+  script_leap = v->room && !v->oblique && ((rd(gb, W_SCRIPT_FLAGS) & 0x10) || script_leap) && !(flags & FLAG_SCROLL) &&
+                walls_at(v, rd16(gb, H_PLAYER_X), rd16(gb, H_PLAYER_Y));
   field_tiles_on = false;
   // The field menu: the game stops the field and takes the player and the party out of OAM (the
   // menu's portraits and icons go there, and over the party's tile pictures): the figures of the
@@ -7767,7 +9732,10 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
     // on the field (a screen scroll) the party's pieces are known by their tiles (fraction_of);
     // the people and treasures there are drawn with tiles from $50 on
     static int8_t member[40];
-    bool field = !(flags & ~FLAG_SCROLL) && !rd(gb, W_SCRIPT_FLAGS);
+    // (in a script and with a message up too: the party standing on one spot, as after a warp, made one figure of
+    // all their pieces, a monster over the player. Maps 08 and 45 have their people's pictures there; 12-23, round 23)
+    uint8_t m = rd(gb, W_CUR_MAP);
+    bool field = v->flat ? !(flags & ~FLAG_SCROLL) && !rd(gb, W_SCRIPT_FLAGS) : !(flags & ~(FLAG_SCROLL | FLAG_MESSAGE | FLAG_WARP)) && (rd(gb, W_CUR_MAP_IS_FLOOR) || (m != SCENE_MAP && m != 0x45));
     for (int i = 0; i < 40; i++) member[i] = field ? party_member_of(gb, gb->mem[0xfe00 + i * 4 + 2]) : -1;
     SpriteList list = {&gb->mem[0xfe00], 40, cam_x, cam_y, true, NULL, NULL, member};
     if (v->flat) build_flat_sprites(v, gb, lcdc, &list, 1, colour);
@@ -7776,15 +9744,50 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   // the player and the camera, between pixels (see fraction_of): the camera follows a smooth path
   float px = rd16(gb, H_PLAYER_X) + rd(gb, H_PLAYER_X_SUB) / 256.0f, pz = rd16(gb, H_PLAYER_Y) + rd(gb, H_PLAYER_Y_SUB) / 256.0f + 4;
   if (v->mark_on) px = (float)v->mark_x + 8, pz = (float)v->mark_z + 8;     // flag mode: the lit block
-  else if (fabsf(px - v->player_x) > 200 || fabsf(pz - v->player_z) > 200) v->focus_x = px, v->focus_z = pz;
+  bool cut = fabsf(px - v->player_x) > 200 || fabsf(pz - v->player_z) > 200;
+  float was_x = v->player_x, was_z = v->player_z;
   v->player_x = px, v->player_z = pz;
   v->flat_bg_master = (lcdc & 1) != 0;
-  v->focus_x += (px - v->focus_x) * 0.2f;
-  v->focus_z += (pz - v->focus_z) * 0.2f;
+  // While a script runs, the picture keeps to the screen the game shows: it stages its scenes for that one
+  // screen (the opening's Milayou is carried off across the kitchen while Terry stands at its left wall:
+  // she left past the picture's edge), and moves the player where the field shouldn't follow (up into the
+  // drawer: the camera lurched after him and back). It goes there and back over half a second; a script the
+  // map starts with has it from its first picture. 12-23, round 23
+  static int focus_map = -1;
+  static float staged;
+  int here = rd(gb, W_CUR_MAP) | rd(gb, W_CUR_MAP_IS_FLOOR) << 8 | rd(gb, W_DUNGEON_FLOOR) << 16;
+  // (a scene, not a floor's conveyor or switch: those are scripts too, over in a second (55: 64 frames))
+  static int stood;
+  bool script_on = rd(gb, W_SCRIPT_FLAGS) != 0;
+  stood = !script_on ? 0 : px == was_x && pz == was_z ? stood + 1 : stood;
+  bool stage = !v->mark_on && !v->flat && script_on && (stood > 80 || here != focus_map || staged >= 1);
+  if (here != focus_map) cut = !v->mark_on, focus_map = here;    // (another map: no glide over from the last one)
+  staged = cut ? (float)stage : fminf(fmaxf(staged + (stage ? 0.033f : -0.033f), 0), 1);
+  if (staged > 0) {
+    enum { STAGE_X = 14, STAGE_Z = 8 };     // how far off its middle it may look (a picture of 220 across shows 160 whole)
+    static float mx, mz;
+    float sx = rd16(gb, H_SCROLL_X) + 80.0f, sz = rd16(gb, H_SCROLL_Y) + 66.0f;
+    // (into the next screen at the pace of a run: the game's scroll may take no time at all)
+    if (stage && (cut || staged < 0.04f)) mx = sx, mz = sz;
+    else if (stage) mx += fminf(fmaxf(sx - mx, -4), 4), mz += fminf(fmaxf(sz - mz, -4), 4);
+    float k = smoothstep01(staged);
+    px += (fminf(fmaxf(px, mx - STAGE_X), mx + STAGE_X) - px) * k;
+    if (!v->oblique) pz += (fminf(fmaxf(pz, mz - STAGE_Z), mz + STAGE_Z) - pz) * k;   // (a cliff map's height goes with the player's ledge)
+  }
+  v->sharp_z = staged > 0 ? pz : v->player_z;
+  if (cut) v->focus_x = px, v->focus_z = pz;
+  // (lost, and carried to another map: its view starts there, it doesn't swing over from the battle's place)
+  if (v->battle > 0 && map_id >= 0 && map_id != rd(gb, W_CUR_MAP)) v->battle = 0, v->focus_x = px, v->focus_z = pz;
+  // (out of a battle as slowly as its camera goes: the view swung over to the player and back again)
+  float ease = v->battle > 0 ? 0.06f : 0.2f;
+  v->focus_x += (px - v->focus_x) * ease;
+  v->focus_z += (pz - v->focus_z) * ease;
+  // (the palace in the sky is seen whole from where it stands: Durran talked from behind the message window)
+  v->talk = v->sky_rows && v->bare && (flags & FLAG_MESSAGE) ? fminf(1, v->talk + 0.05f) : fmaxf(0, v->talk - 0.05f);
   described = true;
   field_px = v->player_x, field_pz = v->player_z;
   map_id = rd(gb, W_CUR_MAP), map_floor = rd(gb, W_CUR_MAP_IS_FLOOR), dungeon_floor = rd(gb, W_DUNGEON_FLOOR);
-  if (v->wall_rows && v->battle > 0) v->focus_x = px, v->focus_z = pz, v->battle_y = (float)hd2d_lift_at(v, px, pz);
+  if (cliff_map(v) && v->battle > 0) v->focus_x = v->player_x, v->focus_z = v->player_z, v->battle_y = (float)hd2d_lift_at(v, v->player_x, v->player_z);
   v->flat_battle = false;           // (the field again: its fade is what its colours haven't got)
   set_fade(v, gb);
   v->dark = false;
@@ -7806,6 +9809,23 @@ static void set_fade(Hd2dScene *v, GB *gb) {
   v->fade = hw < want ? -(float)(want - hw) / (float)(want ? want : 1) : hw > want ? (float)(hw - want) / (float)(top - want > 0 ? top - want : 1) : 0;
   if (v->fade < -1) v->fade = -1;
   if (v->fade > 1) v->fade = 1;
+  if (!v->flat && v->fade > 0 && light_on(gb)) v->fade = 0;     // (build_colours has it)
+  // The castle's healing (script commands $27, $35) flashes the picture with each palette's light and dark colours
+  // changed over for 8 frames: as light on the whole as before, so nothing showed. A soft white light here (12-23,
+  // round 23)
+  // (the game turns round its own copy of the palettes too: against those the map was read with)
+  // (a script's only: lava and swamp on a gate floor turn the palettes round at every step too, and the whole picture
+  // went white each time; tools/check_flicker.py "veil")
+  if (!v->flat && cache.valid && rd(gb, 0xd8d7) && !rd(gb, W_CUR_MAP_IS_FLOOR)) {
+    const int at = rd(gb, W_SCREEN_INDEX) & 15;
+    int turned = 0, same = 0;
+    for (int i = 0; i < 32 && cache.s[at].ok; i++) {
+      int now = (gb->bg_pal[i * 2] | gb->bg_pal[i * 2 + 1] << 8) & 0x7fff;
+      turned += now == (cache.s[at].pal[i ^ 2] & 0x7fff);
+      same += now == (cache.s[at].pal[i] & 0x7fff);
+    }
+    if (turned >= 28 && same < 20) v->fade = 0.45f;
+  }
   if (v->flat) {
     // round the map: black as the registers show it (white in a fade to white, black in a flash)
     uint16_t want[32];
@@ -7823,4 +9843,5 @@ static void set_fade(Hd2dScene *v, GB *gb) {
     for (int i = 0; i < 32; i++) built[i] = (uint16_t)(flat_built_hw[i * 2] | flat_built_hw[i * 2 + 1] << 8);
     v->fade = fade_amount(gb->bg_pal, built);
   }
+  if (blank_map && rd(gb, W_GAME_MODE) == FIELD_MODE) v->fade = -1, v->flat_margin = 0;
 }

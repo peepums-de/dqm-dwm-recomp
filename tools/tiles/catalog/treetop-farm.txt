@@ -9,4 +9,5 @@ family treetop-farm tilesets 29:01 view oblique
 054-057             ground  swirl
 058-05b             ground  hatch
 028-038             void    sky
-004-00d,014-01b,03b-03c fringe leaves
+040-04b             void    beanstalk       # grows at the edge in a scene (04_00): a card before the open sky
+004-00d,014-01b,03a-03d fringe leaves

@@ -223,7 +223,14 @@
   SGB borders, the verified routine count, the scene behind the title, the logo with a bar; on to the
   title 1.5 s after all are done). A on Visual Options sets the display and opens START_RA (sign in /
   play without; signed in: start / sign out; B back): `ra_open_login` calls DwmActivity.openLogin
-  over JNI on Android; on Windows it says to use `--ra-login`. `start_power_on` powers on from there.
+  over JNI on Android; on Windows it says to use `--ra-login`. `start_new_game` goes on from there.
+  12-23: NEW GAME goes straight to the opening (`START_GO`, `start_go_run`: the game's logos, title and menu are run
+  unseen with the buttons pressed for the player, original code, until game mode 1). With an old game `START_WARN` asks
+  first (No is the first answer); then `start_new_game` copies dwm.sav and the resume point to `old-games/DATE/` and the
+  resume point (or the Journal's game) into a free state slot. CONTINUE with only a Journal save, or a resume point left on
+  the game's own menu, loads the Journal's game the same way. `resume_worth`: the app never saves resume.state on the game's
+  title or menu (mode 0). VS MODE and BREEDING are greyed out, "coming soon" (the user, 12-23), the cursor skips them; in the
+  original both only say "Not ready for link up" on one device. `python tools/check_start.py` (22 s) presses through it all.
   Android build type `fresh` (`gradlew assembleFresh`: org.dwmthor.fresh, "DWM fresh test", beside
   the real app) is for first-run tests: LauncherActivity starts the game by itself once a USA ROM
   is picked on a first run. The panel's DISPLAY row (Menu tab) shows the current look and CHANGE:
@@ -456,9 +463,56 @@
   32's little town, one prop. `HD2D_PROP_SHADE` (13): a prop's face in shade. `DWM_NO_PEOPLE=1` leaves the figures out of a test
   render. Shadows on cream floors are a warm brown (`cream_floor` in hd2d_scene.c, how warm in `v->dusk`). Test runs (`--shot`,
   `--shot-every`, `--press`, `--poke`, `--flag-test`) print any error and exit 1, never a box; still give them a `timeout`.
+  12-23 round 23, scenes: while a script runs (over 80 frames, or on a new map) HD-2D's camera keeps to the game's own screen (`stage` in
+  scene_build, 4 px a frame, no glide between maps; `v->sharp_z` is the row in focus). `script_leap`: a script walks the player straight up
+  over a room's wall (Terry's leap into the drawer): in the air before the furniture; hops from the script's tables are `script_hops`.
+  `light_on`: palettes brighter with black still black: the map drawn in them
+  (08's pulses). `whole_at_edge`: a scene's people keep their last whole figure over the game's screen edge. world.c `acted`: a scene's actor isn't drawn again as another screen's person. app.c `message_on_top`: the message box
+  goes to the top when the game's own is there and the player would be under it. A service's windows that would cover
+  the people go to the display's left (`people_under`, `aside_left`). `dwm-thor --replay NAME --shot-every` renders a recording.
   12-22 round 21: `raise_upper` (map 12): a wall drawn twice with stairs beside it makes the room behind it an upper
   floor. Everything is built on one level; `v->lift` (each cell's floor) is added when drawn (`chunk_up` in the shaders,
   `hd2d_floor_at` for figures, cards, camera and battles). A shaft's open dark counts as the room's outside (18).
+  12-23 round 23 (materials.txt tokens): `air=L,R,TILES` (with place=sky: open sky between columns, 45's palace, `make_palace.py`),
+  `empty=N,..` (screens nobody comes to are the dark outside: 2f), `short` (back walls only two tiles tall stand upright: 09).
+  Gate floors (`gate=face` on 28:00-0f): a wall's front stands upright, its top is flat, its back row is open ground (`gate_walls`, `gate_lid`,
+  `gate_colours`), a battle clears whole blocks (`gate_arena`). A prop's light codes go up to 17: the vertex shader's limit is 0.069.
+  Props: ground `"beside"` (the ground to its left goes on under it: a table on a rug), `"tops": 64 + H` (a bed: whoever is
+  exactly on it lies in it), HD2D_PROP_DEEP (fades into the cloud below). `make_terry.py` (2f; reads its hand mask
+  cutmasks/2d-1a.txt), `make_halls.py` (09). A battle never stands in a prop with ground `"none"` nobody stands on (`no_floor`).
+  12-23 round 23: `tools/tiles/far.txt` (scenery behind a map drawn from its own tiles, `draw_far`: 4a's mountains, 3a's sky);
+  catalog roles `slope`, `brink=1` and scene fix `keep` (catalog/README.md); 4a is a roles map (a cascade of paths). A battle there
+  stands on two stretches of the path (`step_cost`, `battle.up`). `Hd2dScene.endless`: a map that is one tile over and over (5e, all
+  white) goes on out of sight, with little bloom. Water, clouds and swirls differ from run to run with the same program too.
+  12-23 round 23, polish (materials.txt tokens): `place=round` (44, 4b: the lava or swamp round a platform goes on all round the
+  map in its own tiles, `Hd2dScene.round`, with the bridge or path that leaves it; no token, it ends at the map's edge),
+  `sky.face` (47: rock hanging in the open sky under a room), `side=leaves` (02: the leaves down the meadow's right side lie along
+  its edge; 04 is left as approved), `head=N` (48: the field's camera looks N pixels further up, room for a tall boss).
+  Figures: `u_least` in sprite_fs, a figure takes a third of a shadow at most (its shadow on the ground is whole). A big monster
+  is one figure (`big` in build_sprites): three sprites or more in a row of one picture mark it, all that touches it in its
+  palette joins; in pieces each row stood on its own feet and it was squashed into the ground (43, 3c, 4a, 4c, 4e).
+  `cream_floor`: bright cream with grey lines is warm too, props' ground takes the room's average. `u_void` (composite_fs):
+  the dark round a room takes a third of its bright edges' bloom; 4a, 4b and 44 have 0.45 of the bloom. `mend_seams` (4e): faces go on across the screens' seam.
+  `scene.py check 4a` says S1 / S2 FAIL: its levels file is drawn by hand and the check compares with scene.py's own guess.
+- Coverage (12-23): `python tools/tiles/coverage.py check` lists every place, battle and scripted scene nobody has looked at (read from
+  the ROM's own tables; marks in `tools/tiles/reviewed.txt`). Never say everything is reviewed unless it exits 0. `watch_scenes.py run ID` plays a scene.
+  The message window goes to the top only where it hides fewer people there (`message_on_top`), never over an arena's crowd or in the sky palace.
+- Flashes as you walk (12-23): `python tools/check_flicker.py` (35 s, hidden; exit 1 on a flash) after any change to hd2d_gl.c's
+  light, water or post passes; no still shows them. The one found: the glare (composite_fs shafts and ghosts, towards a point off the
+  picture's lower right) read the bloom clamped at the edge, so one bright corner pixel stood for everything past it, and with each step of
+  the camera it was ground or not: the whole picture went 6 of 255 lighter and back. The picture's buffers now go on mirrored
+  (`target_make`). v0.1.3's guard against NaN in the bloom doesn't touch this (and the buffers are 8 bits a channel: no NaN is stored in them).
+  Test switches of the Windows app, hidden and silent: `--replay NAME` (the app's own recordings; `--skip N` game frames first), `--pace HZ[:real]`
+  (the app's real loop on a clock of that rate; `--shot` alone runs one game frame a picture), `--flicker FILE` (a line a picture, FILE.bin the
+  patches); `DWM_PROBE_FLOAT=1` counts values past white and NaN in half-float buffers.
+  12-23 round 23 figures (hd2d_scene.c build_sprites): only a warp's own swirl lies down (`world_swirl`: the object with sprite
+  $4d), on whatever block; one on a flight of steps (`flat.steps`) stands on its middle step (`steps_on`); the party is ordered by
+  its places, the player first; figures on one spot that aren't known apart keep the game's sprite order. `doorway()`: an
+  open doorway drawn in a wall stays in its front (03). `u_near_by` 20: who stands right behind a wall is drawn whole.
+  `python tools/tiles/figures.py OUTDIR STATE...` lists every figure the scenery hides, that lies down or whose feet are off the
+  ground (`DWM_FIG_SEEN=1`; FEET on steps and on two-part monsters is a false alarm). New warps' swirls are labelled `flat`.
+  12-23 round 23, later: `shade=none` (4c: faces keep the drawing's own colours in the shade, `u_plain`), `haze=TILES` (4c's dome: a far glow's
+  dither made one soft glow, `soften_haze`); a front wall up to a block wide is low, not whole, where a flat thing (24's warp) lies behind it.
 - HD-2D props (a throne) are modelled in Big Baba Asset Studio (`C:\big-baba-asset-studio`, the
   user's private repo, branch `dwm-art`; commit only when asked): `tiles.py art TS ANCHOR W H NAME`
   makes the picture (`local/models`, game graphics: never commit), the studio exports
@@ -497,6 +551,24 @@
   small thing drawn flat under a battler outdoors goes (`pave_thing`: a tile the map has four times at most). A
   platform in a moat (44, 4b) counts as a room: one block of floor under a battler past its edge. An
   island's crumble chunks are closed 20 deep, not to its cliffs' feet (`chunk_floor`, hd2d_gl.c).
+  12-23 round 23, gate floors (tilesets 28:00-0f, one set of block numbers; token `gate=face|drum|peak`, `gate_walls` in
+  hd2d_scene.c): walls as the picture draws them, 08's columns and 0b / 0c / 0f's mountains things of their own
+  (`Hd2dScene.heap`, `build_heap` in hd2d_gl.c). A floor's screens are made one by one, so a wall's first row can end at a
+  screen's edge with no front: it is a wall half as high there. `Hd2dScene.glow` turns the bloom and glare down (0f).
+  The mountains (12-23, the user's choice "6B"): steep spikes, two or three a block, higher the further in from open ground, each two
+  faces with the drawing's own colours (`build_heap`, `gate_colours`). One broad mountain a block (088ddeb) was built and turned
+  down by the user: a reviewer who finds the spikes busy doesn't undo that.
+  12-23 round 23, arenas (`make_arena.py`: 5d's tournament stage, 52's coliseum): one `"none"` prop as big as the screen, the
+  walkable floor the map's own (`---`). Keys `***` (KEY_CROWD) are the spectators' blocks: `crowd_colours` cuts whoever is drawn
+  there to the black outline each time the colours are made (no masks; both crowds and the animation follow) and writes the seats'
+  pattern under them, which HD2D_PROP_CLOTH faces show. A prop wider than 128 crumbles a face at a time. `place_in_arena`: the
+  match is in the middle, nothing levelled. In tests a battle needs real enemies (`--poke FRAME:da02=2`, templates from da03):
+  template 0 is all zeros, a DrakSlime with no HP that is never drawn. The crowd moves under a message too (`crowd_moves`: the
+  seats' tiles alone are read again; everything else keeps its colours then). HD2D_PROP_GROUND: a face with the floor's picture
+  and light, for sand past what is walked on (52). 5d's stands are steps (`TIERED` in make_arena.py; `--flat`
+  gives the earlier ones): their tops and fronts are pictures `crowd_colours` puts in rows 16-47 of the crowd's part of `rgba`. 52's three matches: teams at da03 (first), d9d1 and d9d9, two bytes each.
+  12-23 round 23: `make_cave.py` (06's gatehouse, a `"none"` prop): the drawing is kept whole, nearly flat, leaning back a little; as a dome
+  or with every stone rounded it was smeared (two blind reviews).
 - Sprite sheets: `tiles.py sheetdump` writes every map dump and the monsters to `tools/tiles/sheets/`
   (game graphics, in .gitignore: never commit or upload). The studio's File > Open Sprite Sheet
   (src/sheet.js) boxes a section: the model keeps the sheet path and `rect`, and a map section's

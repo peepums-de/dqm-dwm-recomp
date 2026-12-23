@@ -1,0 +1,34 @@
+# Far scenery (12-23, round 23): what the picture shows behind and below a high place (a mountain's plain and its
+# far mountains, a tower's clouds and trees), which the place itself covers most of. A strip of the tileset's own
+# tiles, over and over to both sides, upright behind everything (hd2d_gl.c far_fs); its tiles on the map are sky.
+#
+#   far BANK:ENTRY top=N [tone=T] [loop=N]     top: the map's tile row the strip's first row stands at; tone: its
+#                                              colours times this; loop: how many of its last rows go on below it
+#   KEY KEY ...                                a row of tiles, @PAL after a key for this and the ones after it
+far 23:0a top=7 loop=4
+028@2 029 027 028 029 027 027 027 028 029 027 027
+038 039 03e 037 039 027 027 03e 037 039 027 027
+036 037 038 039 036 037 036 037 038 039 036 037
+027 027 027 027 027 027 027 027 027 027 027 027
+027 027 027 027 027 027 027 027 027 027 027 027
+02f@1 02e 02f 02e 02f 02e 02f 02e 02f 02e 02f 02e
+02e 02f 02e 02f 02e 02f 02e 02f 02e 02f 02e 02f
+02c 02d 02c 02d 02c 02d 02c 02d 02c 02d 02c 02d
+02a 02b 02a 02b 02a 02b 02a 02b 02a 02b 02a 02b
+far 25:03 top=-1 loop=2 tone=0.9
+00d@3 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d
+010@3 011 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 00d 012 011 00d 00d 00d 00d 00d
+013 014 015 016 011 00d 012 011 01c 00d 012 015 010 013 014 015 016 015 016 011
+017 00e 00e 00e 017 00e 00e 00e 00e 00e 00e 017 00e 00e 00e 00e 00e 00e 00e 00e
+018 00e 00e 00e 018 00e 00e 00e 00e 00e 00e 018 00e 00e 00e 00e 00e 00e 00e 017
+019 00e 00e 00e 019 00e 00e 00e 00e 00e 00e 019 00e 00e 00e 00e 00e 00e 00e 018
+01a 00e 00e 00e 01a 00e 00e 00e 00e 00e 00e 01a 00e 00e 00e 00e 00e 00e 00e 019
+01b 00e 00e 00e 01b 00e 00e 00e 00e 00e 00e 01b 00e 00e 00e 00e 00e 00e 00e 01a
+00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 01b
+00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e
+00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e
+00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e
+00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e 00e
+01d@1 01e 01d 01e 01d 01e 01d 01e 01d 01e 01d 01e 01d 01e 01d 01e 01d 01e 01d 01e
+01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f
+01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f 01f

@@ -12,3 +12,5 @@ fix c16-17 r10-11 face cliff level=0
 fix c6-7 r12-13 face cliff level=0
 fix c14-15 r12-13 face cliff level=0
 fix c8-13 r14-15 face cliff level=0
+# (with the bridge's rail in its own colours: 12-23, round 23)
+fix c0-3 r5-5 face bridge-back-rail level=0 ver=0_0_v1

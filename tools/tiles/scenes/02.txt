@@ -3,3 +3,8 @@
 fix c2 r22-23 fringe leaves
 fix c43 r24 fringe leaves
 fix c45 r24 fringe leaves
+# The stall's screen (2,0's second version): the leaves down the meadow's right side are its shore. Hung
+# from it a step at a time they stood out as a loose spike of leaves in the sky.
+fix c54-57 r10-12 shore leaves ver=2_0_v1
+fix c54-56 r13 shore leaves ver=2_0_v1
+fix c54-55 r14-15 shore leaves ver=2_0_v1

@@ -109,7 +109,7 @@ def main():
     top(0, 64, 0.06, 0, FRONT, *GOLD)     # the dais's gold floor round it
     # (lit as the curtain behind it, a room's upright wall: in that wall's shade its white went grey, its gold brown)
     for v in tris: v[8] = propmesh.WALL
-    propmesh.write("throne", "2a:00", KEYS, tris, "tools/tiles/make_throne.py")
+    propmesh.write("throne", "2a:00", KEYS, tris, "tools/tiles/make_throne.py", tops=SEAT)   # (raised straight up onto it: slid up the picture, the King sat on its back; 12-23, round 23)
 
 
 if __name__ == "__main__":

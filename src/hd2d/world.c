@@ -219,13 +219,20 @@ static bool build(GB *gb, uint64_t key, uint64_t id) {
 // bed), or on any record while a script runs. The live game's wins: the ghost's isn't drawn.
 enum { REC = 32, REC_OFF = 0x40, REC_SPRITE = 1, REC_EVENT = 4 };
 static uint8_t live_rec[MAP_OBJECTS_SIZE];
+// A scene's actor (no event: $ff) is put on the list of every screen it will walk through: the old man who
+// leads Terry out of the throne's hall and up the tree stood on each ladder ahead as well as beside him.
+// While a script runs, whoever has been on the player's screen in it is only there. 12-23, round 23
+static bool acted[256];
+static uint64_t acted_id;
+bool world_actors_once;                 // (HD-2D only: hd2d_scene_build sets it)
 static const uint8_t *live_init;        // the player's screen's records as LoadMapObjects made them (or NULL)
 static bool live_script;
 
 static bool rec_on(const uint8_t *r) { return r[0] != 0xff && !(r[0] & REC_OFF) && r[REC_SPRITE] != 0xff; }
 
 static bool live_has(const uint8_t *g) {
-  if (!rec_on(g) || g[REC_EVENT] == 0xff) return false;
+  if (!rec_on(g)) return false;
+  if (g[REC_EVENT] == 0xff) return world_actors_once && live_script && acted[g[REC_SPRITE]];
   for (int i = 0; i < 8 && live_rec[i * REC] != 0xff; i++) {
     const uint8_t *l = &live_rec[i * REC], *n = live_init ? &live_init[i * REC] : NULL;
     if (!rec_on(l) || l[REC_EVENT] != g[REC_EVENT]) continue;
@@ -235,8 +242,19 @@ static bool live_has(const uint8_t *g) {
   return false;
 }
 
+int world_swirl(GB *gb) {
+  for (int i = 0; i < 8; i++) {
+    uint8_t r[REC];
+    rd_block(gb, (uint16_t)(W_MAP_OBJECTS + i * REC), r, REC);
+    if (r[0] == 0xff) break;
+    if (!(r[0] & REC_OFF) && r[1] == 0x4d && !r[0x0f]) return r[0x16];
+  }
+  return -1;
+}
+
 // one ghost on the machine: its people take a step (when the field's did), then are drawn with the
 // scroll at its screen's corner
+static bool trace_people;       // DWM_WORLD_TRACE=2: every record, each time one is switched
 static void run_ghost(GB *gb, int s, bool move, WorldGhost *out) {
   Ghost *g = &w.g[s];
   int px = rd16(gb, H_PLAYER_X), py = rd16(gb, H_PLAYER_Y);
@@ -265,6 +283,13 @@ static void run_ghost(GB *gb, int s, bool move, WorldGhost *out) {
     if (r[0] == 0xff) break;
     if (live_has(r)) was[i] = r[0], hid[i] = true, wr(gb, a, (uint8_t)(r[0] | REC_OFF));
   }
+  if (trace_people)
+    for (int i = 0; i < 8; i++) {
+      uint8_t r[REC];
+      rd_block(gb, (uint16_t)(W_MAP_OBJECTS + i * REC), r, REC);
+      if (r[0] == 0xff) break;
+      trace("  ghost %d.%d: %02x sprite %02x event %02x at %d,%d%s", s, i, r[0], r[1], r[4], r[8] | r[9] << 8, r[10] | r[11] << 8, hid[i] ? " (the live game's)" : "");
+    }
   bus_write(gb, 0x2000, 1);
   out->n = 0;
   out->screen = s;
@@ -279,6 +304,7 @@ static void run_ghost(GB *gb, int s, bool move, WorldGhost *out) {
     memcpy(out->vram[1], gb_vram_bank(gb, 1), 0x1000);
     for (int i = 0; i < 32; i++) out->ob_pal[i] = (uint16_t)rd16(gb, (uint16_t)(W_OB_PALS + i * 2));
     out->tall = (gb->mem[0xff40] & 0x04) != 0;
+    out->swirl = world_swirl(gb);
   }
   for (int i = 0; i < 8; i++)
     if (hid[i]) wr(gb, (uint16_t)(W_MAP_OBJECTS + i * REC), was[i]);
@@ -349,6 +375,28 @@ void world_step(GB *gb) {
   rd_block(gb, W_MAP_OBJECTS, live_rec, MAP_OBJECTS_SIZE);
   live_init = cur < 16 && w.g[cur].exists && !stale ? w.g[cur].initial : NULL;
   live_script = rd(gb, W_SCRIPT_FLAGS) != 0;
+  if (!live_script || acted_id != id) memset(acted, 0, sizeof acted), acted_id = id;
+  for (int i = 0; i < 8 && live_rec[i * REC] != 0xff; i++)
+    if (rec_on(&live_rec[i * REC]) && live_rec[i * REC + REC_EVENT] == 0xff) acted[live_rec[i * REC + REC_SPRITE]] = true;
+  {
+    static uint8_t last[8][3];
+    static long at;
+    const char *t = getenv("DWM_WORLD_TRACE");
+    at++;
+    trace_people = false;
+    for (int i = 0; i < 8 && t && t[0] == '2'; i++)
+      if (last[i][0] != live_rec[i * REC] || last[i][1] != live_rec[i * REC + 1] || last[i][2] != live_rec[i * REC + 4]) trace_people = true;
+    for (int i = 0; i < 8; i++) last[i][0] = live_rec[i * REC], last[i][1] = live_rec[i * REC + 1], last[i][2] = live_rec[i * REC + 4];
+    if (trace_people) {
+      trace("step %ld, screen %d%s%s, player %d,%d", at, cur, live_init ? "" : " no initial", live_script ? " script" : "", rd16(gb, H_PLAYER_X), rd16(gb, H_PLAYER_Y));
+      for (int i = 0; i < 8 && live_rec[i * REC] != 0xff; i++) {
+        const uint8_t *r = &live_rec[i * REC];
+        char h[REC * 3 + 1];
+        for (int k = 0; k < REC; k++) snprintf(h + k * 3, 4, "%02x ", r[k]);
+        trace("  live %d: %s", i, h);
+      }
+    }
+  }
   gb_state_save(gb, live);
   drawn_n = 0;
   for (int s = 0; s < 16; s++) {

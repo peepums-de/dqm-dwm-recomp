@@ -115,7 +115,7 @@ somewhere else. Nothing from it is copied into this repository: `src/gen` (gener
 This uses the Docker image and volumes from the Oracles port:
 
 ```
-docker run --rm -v C:/dwm-thor:/src -v oracles-gradle:/root/.gradle -v oracles-android-home:/root/.android -w /src/android oracles-android:latest sh ./gradlew assembleDebug
+docker run --rm -v "$PWD":/src -v oracles-gradle:/root/.gradle -v oracles-android-home:/root/.android -w /src/android oracles-android:latest sh ./gradlew assembleDebug
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 

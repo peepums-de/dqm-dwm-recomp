@@ -210,7 +210,7 @@
   ],
   "animations": [],
   "dwm": {
-    "art": "C:/dwm-thor/local/models/throne.png",
+    "art": "local/models/throne.png",
     "name": "throne",
     "tileset": "2a:00",
     "anchor": "000",

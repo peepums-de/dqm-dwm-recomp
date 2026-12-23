@@ -115,12 +115,41 @@ enum {
   X(void, VertexAttribPointer, (GLuint_, GLint_, GLenum_, GLboolean_, GLsizei_, const void *)) \
   X(void, EnableVertexAttribArray, (GLuint_)) \
   X(void, DrawElements, (GLenum_, GLsizei_, GLenum_, const void *)) \
-  X(void, DrawArrays, (GLenum_, GLint_, GLsizei_))
+  X(void, DrawArrays, (GLenum_, GLint_, GLsizei_)) \
+  X(void, ReadPixels, (GLint_, GLint_, GLsizei_, GLsizei_, GLenum_, GLenum_, void *))
 
 #define GL_DECLARE(ret, name, args) typedef ret(VGL_API *PFN_##name) args; static PFN_##name gl##name;
 GL_FUNCS(GL_DECLARE)
 
 static bool loaded, usable, es;
+
+// DWM_FIG_SEEN=1 (a test render): how many samples of each card of a figure pass the scenery's depth, of
+// how many it has, to stderr (tools/tiles/figures.py; 12-23, round 23)
+static void figures_seen(int n) {
+  static void(VGL_API *gen)(GLsizei_, GLuint_ *), (VGL_API *begin)(GLenum_, GLuint_), (VGL_API *end)(GLenum_), (VGL_API *get)(GLuint_, GLenum_, GLuint_ *);
+  static GLuint_ q;
+  if (!q) {
+    gen = (void(VGL_API *)(GLsizei_, GLuint_ *))SDL_GL_GetProcAddress("glGenQueries");
+    begin = (void(VGL_API *)(GLenum_, GLuint_))SDL_GL_GetProcAddress("glBeginQuery");
+    end = (void(VGL_API *)(GLenum_))SDL_GL_GetProcAddress("glEndQuery");
+    get = (void(VGL_API *)(GLuint_, GLenum_, GLuint_ *))SDL_GL_GetProcAddress("glGetQueryObjectuiv");
+    if (!gen || !begin || !end || !get) return;
+    gen(1, &q);
+  }
+  enum { SAMPLES_PASSED = 0x8914, QUERY_RESULT = 0x8866, ALWAYS = 0x0207 };
+  glDepthMask(0), glColorMask(0, 0, 0, 0);
+  for (int i = 0; i < n; i++) {
+    GLuint_ r[2] = {0, 0};
+    for (int k = 0; k < 2; k++) {
+      glDepthFunc(k ? ALWAYS : GL_LESS_);
+      begin(SAMPLES_PASSED, q), glDrawArrays(GL_TRIANGLES_, i * 6, 6), end(SAMPLES_PASSED);
+      get(q, QUERY_RESULT, &r[k]);
+    }
+    fprintf(stderr, "figs %d %u %u\n", i, (unsigned)r[0], (unsigned)r[1]);
+  }
+  fprintf(stderr, "figs end\n");
+  glDepthFunc(GL_LESS_), glDepthMask(1), glColorMask(1, 1, 1, 1);
+}
 
 static bool load_gl(void) {
   bool ok = true;
@@ -181,7 +210,7 @@ static Vec transform(Mat m, Vec p) {
 static const char *const crumble_glsl =
   "uniform vec4 u_crumble;\n"   // how far (0 whole, 1 all fallen), the centre x and z, the reach
   // (a room's upper floor, Hd2dScene.upper: how high it is comes in the chunk's x, chunk_up)
-  "float chunk_up(vec2 chunk) { return floor((chunk.x + 16.0) / 800.0); }\n"
+  "float chunk_up(vec2 chunk) { return floor((chunk.x + 144.0) / 800.0); }\n"
   "vec3 crumble(vec3 p, vec2 chunk, inout vec3 n) {\n"
   "  float up = chunk_up(chunk);\n"
   "  chunk.x -= up * 800.0; p.y += up;\n"
@@ -208,6 +237,7 @@ static const char *const terrain_vs =
   "uniform mat4 u_vp, u_light, u_view;\n"
   "uniform vec2 u_inv_size;\n"
   "uniform vec4 u_sea;\n"
+  "uniform float u_round;\n"
   "uniform vec3 u_eye;\n"
   "out vec3 v_world; out vec3 v_n; out vec4 v_light; out vec2 v_uv; out float v_viewz; out vec3 v_ground;\n"
   "out float v_front; out float v_far; out float v_sky; flat out vec4 v_side;\n"
@@ -250,7 +280,7 @@ static const char *const terrain_vs =
   // a cave behind it all (N_CAVE, Hd2dScene.wall_rows)
   "  if (ni == 7 && u_oblique != 0) v_side.y = 1.0;\n"
   "  v_ground = a_pos.xyz; v_groundc = v_ground; v_uvc = v_uv;\n"
-  "  vec3 w = u_sea.w > 0.5 && ni == 0 && fk == 3 ? a_pos.xyz : crumble(a_pos.xyz, a_chunk, n);\n"
+  "  vec3 w = (u_sea.w > 0.5 || u_round > 0.5) && ni == 0 && fk == 3 ? a_pos.xyz : crumble(a_pos.xyz, a_chunk, n);\n"
   // a backdrop (N_FAR): out along the eye's ray, the same on the screen, behind it all, in the haze
   "  v_far = ni == 6 ? 1.0 : 0.0;\n"
   "  v_sky = ni == 0 && fk == 3 ? 1.0 : 0.0;\n"   // (N_SKY)
@@ -290,13 +320,15 @@ static const char *const terrain_fs =
   "uniform vec2 u_leaf;\n"
   "uniform int u_oblique;\n"
   "uniform float u_shaft;\n"   // the height a shaft's edges end at (Hd2dScene.shaft + 16), 0 none
-  "uniform float u_lobed, u_warm;\n"   // Hd2dScene.lobed, warm
+  "uniform float u_lobed, u_warm, u_plain;\n"   // Hd2dScene.lobed, warm
   "uniform sampler2D u_world;\n"
   "uniform sampler2D u_shore;\n"  // r: water's distance to the shore (16ths of 16 pixels)
   "uniform vec2 u_inv_size;\n"
   "uniform vec3 u_eye;\n"
   "uniform float u_time;\n"
   "uniform float u_red;\n"
+  "uniform float u_round;\n"      // Hd2dScene.round
+  "uniform vec2 u_lava[24], u_spike;\n"
   "uniform vec4 u_sea;\n"         // Hd2dScene.sea_rgb; w: 1 a sea round the map, 2 as it crumbles
   "uniform float u_sunk;\n"        // the lowest floor (0, or Hd2dScene.sunk)
   "uniform vec4 u_mark;\n"        // flag mode's block: x0, z0, x1, z1 (x1 < x0: none)
@@ -358,10 +390,27 @@ static const char *const terrain_fs =
   // (a room's wall going on down at the map's edge, under the floor's level: its front's rows back up
   // again, not its last row drawn out in stripes; 12-22, round 20)
   "  if (u_oblique == 0 && v_front > 1.5 && v_groundc.y < -3.5) uv.y += 2.0 * v_groundc.y * u_inv_size.y;\n"
+  // (a wall's outer face over the open sky, past the picture's bottom: its last tile row again; round 23)
+  "  if (u_oblique == 0 && v_front > 0.5 && v_front < 1.5 && uv.y > 1.0) uv.y = 1.0 - (8.0 - mod((uv.y - 1.0) / u_inv_size.y, 8.0)) * u_inv_size.y;\n"
   "  vec4 w = v_front > 0.5 || cave ? texture(u_facade, uv) : texture(u_world, uv);\n"
   // a room's patterned sky, all round the room and under it: faint, and one colour further off, so the
   // room stays what one looks at
-  "  if (v_sky > 0.5 && u_sea.w > 0.5) w = vec4(u_sea.rgb, 0.5);\n"   // (the sea round the map)
+  // (a moat's sheet round the map: its own tiles at random, a spike now and then; a path that leaves the map goes
+  // on in the picture's last two tiles; round 23)
+  "  if (u_round > 0.5) {\n"
+  "    vec2 g = floor(v_ground.xz), b = floor(g / 16.0), s = 1.0 / u_inv_size;\n"
+  "    if (v_sky > 0.5) {\n"
+  "      float h = fract(sin(dot(b, vec2(12.9898, 78.233))) * 43758.5453), h2 = fract(sin(dot(floor(g / 8.0), vec2(39.346, 11.135))) * 24634.6345);\n"
+  "      vec2 at = h < 0.045 && u_spike.x >= 0.0 ? u_spike + mod(g, 16.0) : u_lava[int(h2 * 23.99)] + mod(g, 8.0);\n"
+  "      w = texelFetch(u_world, ivec2(at), 0), uv = (at + 0.5) * u_inv_size;\n"
+  "    } else if (v_ground.x < 0.0 || v_ground.x > s.x || v_ground.z > s.y) {\n"
+  "      vec2 q = floor(v_uv * s);\n"
+  "      if (q.x < 0.0) q.x = mod(q.x, 16.0); else if (q.x >= s.x) q.x = s.x - 16.0 + mod(q.x - s.x, 16.0);\n"
+  "      if (q.y >= s.y) q.y = s.y - 16.0 + mod(q.y - s.y, 16.0);\n"
+  "      w = texelFetch(u_world, ivec2(q), 0), uv = (q + 0.5) * u_inv_size;\n"
+  "    }\n"
+  "  }\n"
+  "  else if (v_sky > 0.5 && u_sea.w > 0.5) w = vec4(u_sea.rgb, 0.5);\n"   // (the sea round the map)
   "  else if (v_sky > 0.5) {\n"
   "    if (u_sky_at.x < 0.0 || (v_ground.y > -8.0) != (u_sky_h > 0.0) || (u_sky_h > 0.0 && abs(v_ground.z) > u_sky_h)) discard;\n"
   "    if (u_sky_h > 0.0) {\n"
@@ -378,7 +427,8 @@ static const char *const terrain_fs =
   "    }\n"
   "  }\n"
   // (its own cells far below the room: the plain sky shows, not a second sunset)
-  "  if (u_sky_h > 0.0 && v_sky < 0.5 && v_ground.y < -40.0) discard;\n"
+  // (and a pattern's cells the same: brighter stripes under 47's front corners, round 23)
+  "  if ((u_sky_h > 0.0 || u_sky_at.x >= 0.0) && v_sky < 0.5 && v_n.y > 0.5 && v_ground.y < -40.0) discard;\n"
   // and in under the trunk: its own leaves, 16 columns at a time to the right
   "  for (int k = 0; v_far > 0.5 && k < 4 && (w.a < 0.7 || w.a > 0.8); k++) { uv.x += 16.0 * u_inv_size.x; w = texture(u_world, uv); }\n"
   // below the picture the trunk goes on in its column's lowest bark (16 rows at a time up from the
@@ -454,7 +504,7 @@ static const char *const terrain_fs =
   // oblique: off the picture, or its sky (the sky colour is behind), is nothing
   "  if (u_oblique != 0 && v_front < 3.5 && (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || (uv.y > 1.0 && !below) || (mat > 0.15 && mat < 0.35))) discard;\n"
   // below the picture only bark goes on (no leaves, water or sky)
-  "  if (u_oblique != 0 && v_front < 0.5 && v_far < 0.5 && v_uv.y > 1.0 && mat < 0.9 && v_side.y < 0.5) discard;\n"
+  "  if (u_oblique != 0 && u_round < 0.5 && v_front < 0.5 && v_far < 0.5 && v_uv.y > 1.0 && mat < 0.9 && v_side.y < 0.5) discard;\n"
   "  vec3 n = v_n;\n"
   // an oblique map's walls seen from behind (through a slot in the trunk's top, the inside of a side
   // that goes on down deep) are nothing: round 10, a long strip leaning in the sky by the trunk
@@ -518,9 +568,15 @@ static const char *const terrain_fs =
   "    vec3 c = alb * (amb + u_sun * ndl * sh);\n"
   // (and the bark in shade keeps its grain: never below half its own colour; 12-18 round 8)
   "    if (u_oblique == 1 || (u_oblique == 2 && v_n.y < 0.5)) c = max(c, alb * 0.68);\n"
+  // (4c, blue pillars on black: the rock's dark blues went to a purple black; round 23)
+  "    if (u_plain > 0.5 && v_n.y < 0.9) c = max(c, alb * vec3(1.10, 1.12, 1.18));\n"
   // a room's upright walls and furniture fronts (v_front 2) in shade keep most of their colour: 06's
   // rock-face gate, the room's centrepiece, went murky brown under the sun's grazing light (round 11)
   "    if (u_oblique == 0 && v_front > 1.5 && v_front < 2.5) c = max(c, alb * 0.8);\n"
+  // (and a picture set in a wall: 3a's gold plaques were grey in it; round 23)
+  "    else if (u_room != 0 && n.z > 0.5 && v_front > 0.5 && v_front < 1.5 && v_ground.y > -1.0) c = max(c, alb * 0.76);\n"
+  // (46's throne, a room in the sea: its red cushions went dark brown under its bright red back; round 23)
+  "    if (u_room == 0 && u_red > 0.0 && v_ground.y > 1.5 && alb.r > alb.g * 2.6) c = max(c, alb * 0.74);\n"
   // (a lit sign on a wall's front, materials.txt inset.glow: its own colours, 36's "casino" went grey on
   // purple in the shade; 12-22 round 20)
   "    if (u_oblique == 0 && v_front > 0.5 && v_front < 2.5 && mat > 0.990 && mat < 0.994) c = max(c, alb * 1.02);\n"
@@ -625,7 +681,7 @@ static const char *const terrain_fs =
   "  if (v_sky > 0.5 && u_sky_h > 0.0) o.rgb = c;\n"   // (no haze on it: it is the air itself)
   "}\n";
 
-enum { SPRITE_FLOATS = 16 };   // a sprite card's vertex: a_foot, a_uv, a_fx, a_leaf, a_refl, a_flat, a_rise
+enum { SPRITE_FLOATS = 17 };   // a sprite card's vertex: a_foot, a_uv, a_fx, a_leaf, a_refl, a_flat, a_rise, a_behind
 
 static const char *const sprite_vs =
   "layout(location = 0) in vec4 a_foot;\n"   // foot x, foot z, dx, dy (dy up the card from the ground)
@@ -636,11 +692,12 @@ static const char *const sprite_vs =
   "layout(location = 6) in float a_rise;\n"   // Hd2dSprite.rise: the ground's height under it
   "layout(location = 5) in float a_flat;\n"  // Hd2dSprite.flat: 0 standing, else 1 + the ground it lies on  // Hd2dSprite.refl_dz   // Hd2dSprite.leaf_x/z + 1 (0 none: a bush card leaves it unset), leaf_h, leaf_row
   "layout(location = 7) in float a_deep;\n"  // a room's card: how far behind its foot its shadow is cast from (unset on figures)
+  "layout(location = 8) in float a_behind;\n"   // Hd2dSprite.behind: how much less near its depth is (unset on cards)
   "uniform mat4 u_vp, u_light, u_view;\n"
   "uniform vec3 u_up;\n"                     // the camera's up: the card faces the camera
   "uniform int u_upright;\n"                 // the shadow pass: cards stand straight up
   "uniform float u_sink;\n"                 // the shadow pass: how far a room's props stand in the ground
-  "uniform float u_near_by;\n"              // how much nearer than where it stands its depth is (12; an oblique map's cliffs, more)
+  "uniform float u_near_by;\n"              // how much nearer than where it stands its depth is (20; an oblique map's cliffs, more)
   "uniform vec3 u_eye;\n"
   "uniform float u_mirror, u_water_y, u_water_level;\n"   // the reflection pass; the mirror, the water's surface
   // centroid: with multisampling a pixel on a card's edge is shaded at its centre, outside the
@@ -660,9 +717,11 @@ static const char *const sprite_vs =
   "  vec4 cu = u_vp * vec4(upright - vec3(0.0, u_sink, a_deep), 1.0);\n"
   // depth: as if a little nearer the camera than where it stands. The game draws a figure over
   // the wall row in front of its block (it stands on a ledge, at a counter); only scenery well in
-  // front of it hides it
+  // front of it hides it (12 hid the legs of whoever stood right behind a wall, see-through: a third of
+  // the player in every dungeon corridor, more of a follower; 12-23, round 23)
+  // (right behind a wall 12, a_behind: its legs are behind the wall, faintly through it; the owner's choice, 12-23, "3B")
   "  vec3 at = upright + vec3(0.0, 0.0, a_fx.z);\n"
-  "  vec4 cb = u_vp * vec4(at + normalize(u_eye - at) * min(u_near_by, 0.7 * length(u_eye - at)), 1.0);\n"
+  "  vec4 cb = u_vp * vec4(at + normalize(u_eye - at) * min(u_near_by - a_behind, 0.7 * length(u_eye - at)), 1.0);\n"
   "  v_depth = cb.z / cb.w * 0.5 + 0.5;\n"
   // the reflection pass: the card as it is drawn (facing the camera), flipped down (an upright card
   // mirrored would be squashed to a sliver from this high camera): a figure's from the water's
@@ -689,6 +748,7 @@ static const char *const sprite_vs =
 
 static const char *const sprite_fs =
   "uniform sampler2D u_atlas;\n"
+  "uniform float u_least;\n"   // the least of the sun a figure gets (a card 0)
   "uniform int u_ghost;\n"     // the second pass: what scenery hides, as a see-through silhouette
   "centroid in vec2 v_uv; in vec4 v_light; in float v_viewz; in float v_depth; in vec2 v_fx;\n"
   "in vec2 v_card; flat in vec4 v_leaf;\n"
@@ -723,7 +783,9 @@ static const char *const sprite_fs =
   "  if (leaf.a > 0.5) t.rgb = leaf.rgb;\n"
   // see-through as a screen door, so depth stays simple
   "  if (v_fx.y < 0.999 && fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453) > v_fx.y) discard;\n"
-  "  float sh = shadow_at(v_light, 0.004);\n"
+  // (a figure takes a third of any shadow lying on it, its own on the ground stays: a room's boss in the shade of
+  // its throne or a column was the dimmest thing there, 49, 43, 3c, 46; 12-23, round 23)
+  "  float sh = mix(u_least, 1.0, shadow_at(v_light, 0.004));\n"
   "  vec3 c = t.rgb * (u_amb * 1.12 + u_sun * 0.55 * sh);\n"
   // (a card's flame, hd2d_scene.c alpha 0xfc: its own colour, bright in any light)
   "  if (t.a > 0.985 && t.a < 0.99) c = max(c, t.rgb * 1.05);\n"
@@ -783,19 +845,22 @@ static const char *const prop_vs =
   "uniform vec2 u_inv_size;\n"
   "uniform float u_mirror, u_water_y;\n"
   "uniform vec3 u_L;\n"
-  "out vec3 v_world; out vec3 v_n; out vec4 v_light; out vec2 v_uv; out float v_viewz; out vec3 v_col; out float v_tex; out float v_facing; out float v_warm; out float v_open; out float v_fade;\n"
+  "out vec3 v_world; out vec3 v_n; out vec4 v_light; out vec2 v_uv; out float v_viewz; out vec3 v_col; out float v_tex; out float v_facing; out float v_warm; out float v_open; out float v_fade; out float v_cloth;\n"
   "void main() {\n"
   "  v_tex = a_uv.x < -0.5 ? 0.0 : 1.0;\n"
   // (a face on a pixel's edge shows the pixel inside it, as the terrain's sides do)
   "  v_uv = (a_uv - a_n.xz * 0.5) * u_inv_size;\n"
   "  v_col = a_col;\n"
   // how a face with a picture is lit (hd2d.h HD2D_PROP_FLAME, _GLOW, _WALL, _FIGURE, _RIM): 2 ... 6; _WARM a wall (4) with v_warm, _OPEN one with v_open
-  "  if (v_tex > 0.5 && a_col.r + a_col.g < 0.001 && a_col.b < 0.053) v_tex = 1.0 + floor(a_col.b * 255.0 + 0.5);\n"
+  "  if (v_tex > 0.5 && a_col.r + a_col.g < 0.001 && a_col.b < 0.069) v_tex = 1.0 + floor(a_col.b * 255.0 + 0.5);\n"
+  "  bool rock = v_tex > 16.5 && v_tex < 17.5; if (rock) v_tex = 5.0;\n"   // (HD2D_PROP_ROCK)
+  "  v_cloth = v_tex > 17.5 ? 0.0 : v_tex > 15.5 ? 2.0 : v_tex > 14.5 ? 1.0 : 0.0; if (v_cloth > 0.5) v_tex = 1.0;\n"   // (HD2D_PROP_CLOTH, HD2D_PROP_GROUND)
   "  v_fade = v_tex > 11.5 ? v_tex - 11.0 : 0.0; if (v_tex > 11.5) v_tex = 4.0;\n"   // (HD2D_PROP_FADE 1, HD2D_PROP_LOW 2: a wall else)
   "  v_open = v_tex > 10.5 ? 1.0 : 0.0; if (v_tex > 10.5) v_tex = 4.0;\n"
-  "  if (v_fade > 2.5) v_fade = 0.0, v_open = 2.0;\n"   // (HD2D_PROP_SHADE)
+  "  if (v_fade > 3.5) v_fade = 3.0; else if (v_fade > 2.5) v_fade = 0.0, v_open = 2.0;\n"   // (HD2D_PROP_DEEP 3; HD2D_PROP_SHADE)
   "  if (v_tex > 9.5) v_tex = 5.25;\n"   // (HD2D_PROP_NO_SHADOW: a figure (5), left out by depth_prop_fs)
   "  v_warm = v_tex > 6.5 ? (v_tex - 6.0) / 3.0 : 0.0; if (v_tex > 6.5) v_tex = 4.0;\n"
+  "  if (rock) v_warm = -1.0;\n"
   "  vec3 n = a_n;\n"
   "  vec3 w = crumble(a_pos, a_chunk, n);\n"
   "  v_world = w; v_world.y -= chunk_up(a_chunk); v_n = n;\n"
@@ -810,15 +875,16 @@ static const char *const prop_vs =
   "  gl_Position = u_vp * vec4(w, 1.0);\n"
   "}\n";
 static const char *const prop_fs =
-  "uniform sampler2D u_facade;\n"
-  "in vec3 v_world; in vec3 v_n; in vec4 v_light; in vec2 v_uv; in float v_viewz; in vec3 v_col; in float v_tex; in float v_facing; in float v_warm; in float v_open; in float v_fade;\n"
+  "uniform sampler2D u_facade, u_ground;\n"
+  "in vec3 v_world; in vec3 v_n; in vec4 v_light; in vec2 v_uv; in float v_viewz; in vec3 v_col; in float v_tex; in float v_facing; in float v_warm; in float v_open; in float v_fade; in float v_cloth;\n"
   "uniform vec3 u_behind;\n"   // the colour behind it all
+  "uniform vec3 u_deep;\n"     // and of the clouds under it (Hd2dScene.bank_rgb)
   "uniform float u_warm;\n"   // Hd2dScene.warm
   "out vec4 o;\n"
   "void main() {\n"
   "  if (v_tex > 5.5 && v_facing > 0.0) discard;\n"
   "  vec3 alb = v_col;\n"
-  "  if (v_tex > 0.5) { vec4 t = texture(u_facade, v_uv); if (t.a < 0.5) discard; alb = t.rgb;\n"
+  "  if (v_tex > 0.5) { vec4 t = v_cloth > 0.5 ? vec4(texture(u_ground, v_uv).rgb, 1.0) : texture(u_facade, v_uv); if (t.a < 0.5) discard; alb = t.rgb;\n"
   "    if (v_tex > 1.5 && v_tex < 2.5 && abs(t.a - 252.0 / 255.0) > 0.002) discard; }\n"
   "  if (u_mirror > 0.5 && v_world.y < u_water_y + 0.05) discard;\n"
   "  vec3 n = normalize(v_n);\n"
@@ -826,13 +892,15 @@ static const char *const prop_fs =
   "  float sh = ndl > 0.0 ? shadow_at(v_light, 0.0015) : 0.0;\n"
   "  vec3 amb = u_amb;\n"
   // (ground a prop lays, 32's town: its shade as warm as the ground's beside it, terrain_fs)
-  "  if (u_warm > 0.5 && n.y > 0.999 && v_tex > 0.5 && v_tex < 1.5) amb *= mix(vec3(1.0), vec3(1.22, 1.02, 0.66), (1.0 - sh) * smoothstep(0.0, 0.14, alb.r - alb.b));\n"
+  "  if ((u_warm > 0.5 || v_cloth > 1.5) && n.y > 0.999 && v_tex > 0.5 && v_tex < 1.5) amb *= mix(vec3(1.0), vec3(1.22, 1.02, 0.66), (1.0 - sh) * smoothstep(0.0, 0.14, alb.r - alb.b));\n"
   "  vec3 c = alb * (amb + u_sun * ndl * sh);\n"
   "  if (v_tex > 3.5 && v_tex < 4.5) c = max(c, alb * 0.8);\n"   // (terrain_fs, a room's upright walls)
   // (a figure's light, sprite_fs; its tops a little brighter than its sides, so its steps show)
   "  if (v_tex > 4.5) {\n"
   "    c = alb * (u_amb * 1.12 + u_sun * (n.y > 0.5 ? 0.85 : 0.6) * shadow_at(v_light, 0.004));\n"
   "    c = max(c, alb * (n.y > 0.5 ? 0.8 : 0.7));\n"
+  // (a gate floor's columns and peaks: lit from the left, so they are round and folded; round 23)
+  "    if (v_warm < -0.5) c = alb * (u_amb + u_sun * (n.y > 0.9 ? 0.72 : 0.78 - 0.42 * n.x) * mix(0.7, 1.0, shadow_at(v_light, 0.004)));\n"
   "  }\n"
   // (08's roots: the wall grows out of the floor, so its foot has the floor's own light and turns to a
   // wall's over 40 pixels; a curved line showed where they meet. Round 19)
@@ -841,13 +909,17 @@ static const char *const prop_fs =
   "  if (v_open > 1.5) c = alb * (n.y > 0.5 ? vec3(0.9) : vec3(0.74, 0.68, 0.64));\n"
   // (a fire's light on the bricks behind it: orange, never as bright as the flame; round 19)
   "  if (v_warm > 0.0) c = mix(c, min(alb * vec3(1.95, 0.95, 0.28), vec3(0.92, 0.52, 0.14)), v_warm);\n"
+  // (an arena's tiers: a warm shade, the sky's made grey bands of their red and cream; round 23)
+  "  if (v_cloth > 0.5 && v_cloth < 1.5) c = alb * mix(vec3(0.78, 0.66, 0.60), vec3(1.0, 0.97, 0.92), min(ndl * sh / 0.7, 1.0));\n"
   // the terrain's dark band at the foot of anything standing
-  "  if (n.y < 0.5 && v_tex < 4.5 && v_open < 0.5) c *= mix(0.72, 1.0, clamp(v_world.y / 6.0 + 0.4, 0.0, 1.0));\n"
+  "  if (n.y < 0.5 && v_cloth < 0.5 && v_tex < 4.5 && v_open < 0.5) c *= mix(0.72, 1.0, clamp(v_world.y / 6.0 + 0.4, 0.0, 1.0));\n"
   // (a flame and the wall it lights: their own colour, as a card's flame)
   "  if (v_tex > 1.5 && v_tex < 3.5) c = max(c, alb * 1.05);\n"
   "  o = finish(c, v_viewz);\n"
   // (49's columns run up out of the picture: into the dark, no lid; 12-22, round 20)
   "  if (v_fade > 0.5 && v_fade < 1.5) o = mix(o, vec4(u_behind, 1.0), smoothstep(40.0, 88.0, v_world.y));\n"
+  // (45's palace stands in the clouds: what is under its floor goes down into them; 12-23, round 23)
+  "  if (v_fade > 2.5) o = mix(o, vec4(u_deep, 1.0), 0.94 * smoothstep(-12.0, -62.0, v_world.y));\n"
   "}\n";
 // clouds (Hd2dScene.cloud): soft puffs facing the camera, drifting through the rows the picture's
 // clouds were in. a_pos: world position; a_uv: 0..1 over the puff; a_seed: its own shape
@@ -920,11 +992,30 @@ static const char *const bank_fs =
   "  o = vec4(c, a * 0.94);\n"
   "}\n";
 
+// far scenery (Hd2dScene.far_rgba) over the whole picture before anything else: upright, its rows where the
+// map's rows are at the view's middle, over and over to both sides (12-23, round 23)
+static const char *const far_vs =
+  "layout(location = 0) in vec3 a_pos;\n"
+  "out vec2 v_ndc;\n"
+  "void main() { v_ndc = a_pos.xy; gl_Position = vec4(a_pos.xy, 0.0, 1.0); }\n";
+static const char *const far_fs =
+  "uniform sampler2D u_far;\n"
+  "uniform vec4 u_at;\n"       // the map's column and row at the picture's middle, and map pixels a half picture across and down
+  "uniform vec4 u_strip;\n"    // its width, height, first row on the map, rows that go on below
+  "in vec2 v_ndc;\n"
+  "out vec4 o;\n"
+  "void main() {\n"
+  "  vec2 p = vec2(u_at.x + v_ndc.x * u_at.z, u_at.y - v_ndc.y * u_at.w - u_strip.z);\n"
+  "  float row = p.y > u_strip.y ? u_strip.y - u_strip.w + mod(p.y - u_strip.y, u_strip.w) : max(p.y, 0.5);\n"
+  "  o = vec4(texelFetch(u_far, ivec2(int(mod(p.x, u_strip.x)), p.y < 0.0 ? 0 : int(row)), 0).rgb, 1.0);\n"
+  "}\n";
+
 static const char *const depth_prop_fs =
   "uniform sampler2D u_facade;\n"
-  "in vec2 v_uv; in vec3 v_world; in float v_tex; in float v_open; in float v_fade;\n"
+  "in vec2 v_uv; in vec3 v_world; in float v_tex; in float v_open; in float v_fade; in float v_cloth;\n"
   "out vec4 o;\n"
-  "void main() { if ((v_fade > 0.5 && v_world.y > (v_fade < 1.5 ? 40.0 : 24.0)) || v_open > 0.5 || v_tex > 5.1 || (v_tex > 1.5 && v_tex < 3.5) || (v_tex > 0.5 && texture(u_facade, v_uv).a < 0.5)) discard; o = vec4(1.0); }\n";
+  // (52's stands: their backs, over 36 high, throw no shadow across to the sand; 12-23, round 23)
+  "void main() { if ((v_cloth > 0.5 && v_world.y > 36.0) || (v_fade > 0.5 && v_world.y > (v_fade < 1.5 ? 40.0 : 24.0)) || v_open > 0.5 || v_tex > 5.1 || (v_tex > 1.5 && v_tex < 3.5) || (v_tex > 0.5 && v_cloth < 0.5 && texture(u_facade, v_uv).a < 0.5)) discard; o = vec4(1.0); }\n";
 
 static const char *const depth_terrain_vs =
   "layout(location = 0) in vec4 a_pos;\n"
@@ -995,7 +1086,7 @@ static const char *const composite_fs =
   "uniform sampler2D u_scene, u_blur, u_bloom;\n"
   "uniform float u_focus, u_focus_range, u_bloom_amount;\n"
   "uniform vec2 u_sun_uv;\n"       // where the sun is on the picture (off it, usually: above)
-  "uniform float u_aspect, u_glare, u_fade;\n"
+  "uniform float u_aspect, u_glare, u_fade, u_void;\n"   // u_void: 1 where nothing is drawn the picture is the dark round a room
   // a hole's screen effect (Hd2dScene.warp_*): per Game Boy line, where its picture comes from
   "uniform vec4 u_warp[32];\n"
   "uniform int u_warp_mode;\n"
@@ -1026,8 +1117,11 @@ static const char *const composite_fs =
   // the blur's own depth too, so a sharp near edge does not halo over a blurred background
   "  float d = max(abs(s.a - u_focus), abs(b.a - u_focus) * 0.5);\n"
   "  float coc = smoothstep(u_focus_range * 0.25, u_focus_range, d);\n"
-  "  vec3 c = mix(s.rgb, b.rgb, coc);\n"
-  "  c += texture(u_bloom, uv).rgb * u_bloom_amount;\n"
+  // (the dark round a room, nothing drawn there: a third of the blur and the bloom, or each bright edge
+  // against it had a glowing outline, 65's and 42's wall tops, 38's floor; 12-23, round 23)
+  "  float dim = 1.0 - 0.67 * u_void * smoothstep(0.985, 1.0, s.a);\n"
+  "  vec3 c = mix(s.rgb, b.rgb, coc * dim);\n"
+  "  c += texture(u_bloom, uv).rgb * u_bloom_amount * dim;\n"
   // sun glare. Light shafts: the bright parts smeared towards the sun
   "  vec2 dir = (u_sun_uv - v_uv) / 28.0;\n"
   "  vec2 p = v_uv;\n"
@@ -1035,8 +1129,7 @@ static const char *const composite_fs =
   "  float wgt = 1.0;\n"
   "  for (int i = 0; i < 28; i++) {\n"
   "    p += dir;\n"
-  "    vec2 cp = clamp(p, 0.0, 1.0);\n"
-  "    shafts += texture(u_bloom, cp).rgb * wgt;\n"
+  "    shafts += texture(u_bloom, p).rgb * wgt;\n"
   "    wgt *= 0.93;\n"
   "  }\n"
   "  c += shafts * vec3(1.0, 0.86, 0.62) * 0.09 * u_glare;\n"
@@ -1051,7 +1144,7 @@ static const char *const composite_fs =
   "  for (int i = 1; i <= 3; i++) {\n"
   "    vec2 gp = g + gd * (float(i) * 0.45);\n"
   "    float fall = 1.0 - smoothstep(0.0, 0.75, length(vec2(0.5) - gp));\n"
-  "    ghosts += texture(u_bloom, clamp(gp, 0.0, 1.0)).rgb * fall;\n"
+  "    ghosts += texture(u_bloom, gp).rgb * fall;\n"
   "  }\n"
   "  c += ghosts * vec3(0.55, 0.75, 1.0) * 0.12 * u_glare;\n"
   "  vec2 q = v_uv - 0.5;\n"
@@ -1072,6 +1165,8 @@ typedef struct { GLuint_ fbo, tex; int w, h; } Target;
 static struct {
   GLuint_ terrain, sprite, depth_terrain, depth_sprite, down, blur, composite, mound, prop, depth_prop, cloud, bank;
   int bank_version;   // the scene's bank bank_tex holds
+  int far_version;    // and the scene's far scenery far_tex holds
+  GLuint_ far, far_tex;
   GLuint_ vao_cloud, vbo_cloud;
   GLuint_ vao_prop, vbo_prop;                       // the props' meshes (Hd2dScene.prop)
   int prop_verts;
@@ -1158,12 +1253,25 @@ static void tex_params(GLenum_ filter) {
   glTexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_WRAP_T_, GL_CLAMP_TO_EDGE_);
 }
 
-static bool target_make(Target *t, int w, int h) {
+static bool probe_float(void) {
+  static int on = -1;
+  if (on < 0) on = getenv("DWM_PROBE_FLOAT") != NULL;
+  return on;
+}
+
+static bool target_make(Target *t, int w, int h, bool mirrored) {
   if (!t->tex) glGenTextures(1, &t->tex);
   if (!t->fbo) glGenFramebuffers(1, &t->fbo);
   glBindTexture(GL_TEXTURE_2D_, t->tex);
-  glTexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, w, h, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, NULL);
+  glTexImage2D(GL_TEXTURE_2D_, 0, probe_float() ? 0x881A : GL_RGBA8_, w, h, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, NULL);
   tex_params(GL_LINEAR_);
+  // past its edge a picture goes on mirrored (12-23): held at its last row (clamped), a bright row that the
+  // camera's step brought to the edge filled everything the glare looked for out there, and the whole
+  // picture lit up for one frame and went dark again the next (composite_fs's shafts and ghosts, the blurs)
+  if (mirrored) {
+    glTexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_WRAP_S_, 0x8370);   // GL_MIRRORED_REPEAT
+    glTexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_WRAP_T_, 0x8370);
+  }
   glBindFramebuffer(GL_FRAMEBUFFER_, t->fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_TEXTURE_2D_, t->tex, 0);
   t->w = w, t->h = h;
@@ -1184,6 +1292,7 @@ static bool init_objects(void) {
   g.depth_prop = program(prop_vss, 2, &depth_prop_fs, 1);
   g.cloud = program(&cloud_vs, 1, &cloud_fs, 1);
   g.bank = program(&cloud_vs, 1, &bank_fs, 1);
+  g.far = program(&far_vs, 1, &far_fs, 1);
   g.down = program(&post_vs, 1, &down_fs, 1);
   g.blur = program(&post_vs, 1, &blur_fs, 1);
   g.composite = program(&post_vs, 1, &composite_fs, 1);
@@ -1228,6 +1337,8 @@ static bool init_objects(void) {
   glVertexAttribPointer(5, 1, GL_FLOAT_, 0, STRIDE, (const void *)56);
   glEnableVertexAttribArray(6);
   glVertexAttribPointer(6, 1, GL_FLOAT_, 0, STRIDE, (const void *)60);
+  glEnableVertexAttribArray(8);
+  glVertexAttribPointer(8, 1, GL_FLOAT_, 0, STRIDE, (const void *)64);
   glGenVertexArrays(1, &g.vao_mound);
   glGenBuffers(1, &g.vbo_mound);
   glGenBuffers(1, &g.ibo_mound);
@@ -1281,6 +1392,7 @@ static bool init_objects(void) {
   glGenTextures(1, &g.world_tex);
   glGenTextures(1, &g.shore_tex);
   glGenTextures(1, &g.bank_tex);
+  glGenTextures(1, &g.far_tex);
   glGenTextures(1, &g.foliage_tex);
   glGenTextures(1, &g.atlas_tex);
   glBindTexture(GL_TEXTURE_2D_, g.atlas_tex);
@@ -1305,11 +1417,11 @@ static bool init_objects(void) {
 
 static bool size_targets(int w, int h) {
   if (g.scene_w == w && g.scene_h == h) return true;
-  bool ok = target_make(&g.scene, w, h);
-  for (int i = 0; i < 2; i++) ok = ok && target_make(&g.half[i], (w + 1) / 2, (h + 1) / 2) && target_make(&g.quarter[i], (w + 3) / 4, (h + 3) / 4);
+  bool ok = target_make(&g.scene, w, h, true);
+  for (int i = 0; i < 2; i++) ok = ok && target_make(&g.half[i], (w + 1) / 2, (h + 1) / 2, true) && target_make(&g.quarter[i], (w + 3) / 4, (h + 3) / 4, true);
   if (!g.msaa_fbo) { glGenFramebuffers(1, &g.msaa_fbo); glGenRenderbuffers(1, &g.msaa_color); glGenRenderbuffers(1, &g.msaa_depth); }
   glBindRenderbuffer(GL_RENDERBUFFER_, g.msaa_color);
-  glRenderbufferStorageMultisample(GL_RENDERBUFFER_, g.samples, GL_RGBA8_, w, h);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER_, g.samples, probe_float() ? 0x881A : GL_RGBA8_, w, h);
   glBindRenderbuffer(GL_RENDERBUFFER_, g.msaa_depth);
   glRenderbufferStorageMultisample(GL_RENDERBUFFER_, g.samples, GL_DEPTH_COMPONENT24_, w, h);
   glBindRenderbuffer(GL_RENDERBUFFER_, 0);
@@ -1317,7 +1429,7 @@ static bool size_targets(int w, int h) {
   glFramebufferRenderbuffer(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_RENDERBUFFER_, g.msaa_color);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER_, GL_DEPTH_ATTACHMENT_, GL_RENDERBUFFER_, g.msaa_depth);
   ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER_) == GL_FRAMEBUFFER_COMPLETE_;
-  ok = ok && target_make(&g.refl, (w + 1) / 2, (h + 1) / 2);
+  ok = ok && target_make(&g.refl, (w + 1) / 2, (h + 1) / 2, false);
   if (ok) {
     if (!g.refl_depth) glGenRenderbuffers(1, &g.refl_depth);
     glBindRenderbuffer(GL_RENDERBUFFER_, g.refl_depth);
@@ -1548,6 +1660,15 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
     int x1 = x + C < W ? x + C : W;
     chunk_of(x, 0), quad(x, -v->moat, -v->moat, x, -v->moat, 0, x1, -v->moat, 0, x1, -v->moat, -v->moat, N_UP);
   }
+  // (one floor tile over and over goes on out of sight: 5e was a white sheet lying in the dark, round 23)
+  if (v->endless && !split) {
+    enum { FAR_OUT = 1600 };
+    chunk_of(0, 0);
+    quad(-FAR_OUT, 0, -FAR_OUT, -FAR_OUT, 0, 0, W + FAR_OUT, 0, 0, W + FAR_OUT, 0, -FAR_OUT, N_UP);
+    quad(-FAR_OUT, 0, H, -FAR_OUT, 0, H + FAR_OUT, W + FAR_OUT, 0, H + FAR_OUT, W + FAR_OUT, 0, H, N_UP);
+    quad(-FAR_OUT, 0, 0, -FAR_OUT, 0, H, 0, 0, H, 0, 0, 0, N_UP);
+    quad(W, 0, 0, W, 0, H, W + FAR_OUT, 0, H, W + FAR_OUT, 0, 0, N_UP);
+  }
   // a room's open sky goes on round it, just under its own cells (Hd2dScene.sky_x: a pattern, else none)
   bool open_sky = false;
   for (int i = 0; i < W * H && v->room && !split && !open_sky; i++) open_sky = v->height[i] == -48;
@@ -1567,6 +1688,45 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
     quad(-FAR_OUT, h, 0, -FAR_OUT, h, H, 0, h, H, 0, h, 0, N_SKY);
     quad(W, h, 0, W, h, H, W + FAR_OUT, h, H, W + FAR_OUT, h, 0, N_SKY);
     if (split) quad(0, h, 0, 0, h, H, W, h, H, W, h, 0, N_SKY);
+  }
+  // a moat's sheet all round the map (Hd2dScene.round), as the sea; and what stands higher at the map's sides and
+  // front (44's bridge, 4b's path) goes on out over it
+  if (v->oblique && v->moat && v->round) {
+    enum { FAR_OUT = 1600 };
+    const int h = -v->moat - split, back = split ? 0 : -v->moat;
+    chunk_of(0, 0);
+    quad(-FAR_OUT, h, -FAR_OUT, -FAR_OUT, h, back, W + FAR_OUT, h, back, W + FAR_OUT, h, -FAR_OUT, N_SKY);
+    quad(-FAR_OUT, h, H, -FAR_OUT, h, H + FAR_OUT, W + FAR_OUT, h, H + FAR_OUT, W + FAR_OUT, h, H, N_SKY);
+    quad(-FAR_OUT, h, back, -FAR_OUT, h, H, 0, h, H, 0, h, back, N_SKY);
+    quad(W, h, back, W, h, H, W + FAR_OUT, h, H, W + FAR_OUT, h, back, N_SKY);
+    if (split) quad(0, h, 0, 0, h, H, W, h, H, W, h, 0, N_SKY);
+#define UP(X, Z) (v->height[(Z) * W + (X)] != HD2D_VOID ? v->height[(Z) * W + (X)] : -v->moat)
+    // (in pieces while the field crumbles: 8 chunks out, past the picture's edge; chunk_up takes a centre from -144 to 655)
+    const int pieces = split ? 8 : 1, piece = split ? CHUNK : FAR_OUT;
+    for (int k = 0; k < 2 * pieces; k++)
+      for (int z = 0, side = k % 2, x = side ? W - 1 : 0, a = side ? W + k / 2 * piece : -(k / 2 + 1) * piece, b = a + piece; z < H; z++) {
+        int t = UP(x, z), z0 = z, u;
+        while (z + 1 < H && UP(x, z + 1) == t && !(split && (z + 1) % CHUNK == 0)) z++;
+        if (t <= -v->moat) continue;
+        chunk_of(0, z0);
+        if (split) q_cx = a + CHUNK / 2;
+        quad(a, t, z0, a, t, z + 1, b, t, z + 1, b, t, z0, N_UP);
+        u = z + 1 < H ? UP(x, z + 1) : -v->moat;
+        if (u < t) quad(a, u, z + 1, b, u, z + 1, b, t, z + 1, a, t, z + 1, N_PZ | (t + 64) << 3);
+      }
+    for (int k = 0; k < pieces; k++)
+     for (int x = 0, z0 = H + k * piece, z1 = z0 + piece; x < W; x++) {
+      int t = UP(x, H - 1), x0 = x;
+      while (x + 1 < W && UP(x + 1, H - 1) == t && !(split && (x + 1) % CHUNK == 0)) x++;
+      if (t <= -v->moat) continue;
+      chunk_of(x0, z0);
+      quad(x0, t, z0, x0, t, z1, x + 1, t, z1, x + 1, t, z0, N_UP);
+      for (int s = 0; s < 2; s++) {
+        int e = s ? x + 1 : x0, u = s ? x + 1 < W ? UP(x + 1, H - 1) : -v->moat : x0 > 0 ? UP(x0 - 1, H - 1) : -v->moat;
+        if (u < t) quad(e, u, z0, e, t, z0, e, t, z1, e, u, z1, s ? N_PX : N_NX);
+      }
+    }
+#undef UP
   }
   // a backdrop has no sides, and the things beside it none towards it: the void for the rest
   static int16_t far_h[HD2D_MAX_W * HD2D_MAX_H];
@@ -1730,7 +1890,7 @@ static void build_shore(const Hd2dScene *v) {
     px[i] |= (uint32_t)v->dusk[i] << 8 | (uint32_t)(leaf && s < 2 ? 200 - s * 110 : 0) << 16;
   }
   // (a room's cream floor: how warm its shade is; round 21)
-  for (int i = 0; i < W * H && v->room && !v->moat && !v->hangs; i++) px[i] |= (uint32_t)v->dusk[i] << 8;
+  for (int i = 0; i < W * H && (v->room || v->sea) && !v->moat && !v->hangs; i++) px[i] |= (uint32_t)v->dusk[i] << 8;
   glBindTexture(GL_TEXTURE_2D_, g.shore_tex);
   glTexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, W, H, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, px);
   tex_params(GL_LINEAR_);
@@ -1874,7 +2034,7 @@ static bool fit_props(const Hd2dScene *v, float x, float z, float pitch, float f
     for (int k = 0; k < v->props && !tall; k++) {
       if (POST(k)) continue;
       const Hd2dPropVert *m = hd2d_prop_mesh(v->prop[k].id, &n);
-      for (int i = 0; i < n && !tall; i++) tall = m[i].y > 40;
+      for (int i = 0; i < n && !tall; i++) tall = m[i].y > (hd2d_prop_stood_on(v->prop[k].id) ? 56 : 40);   // (a throne's crest: 1b; round 23)
     }
     bool ok = !tall;
     for (int s = 0; s <= 20 && !ok; s++)
@@ -1973,6 +2133,96 @@ static int build_mounds(const Hd2dScene *v) {
   return ni;
 }
 
+// A gate floor's columns and peaks (Hd2dScene.heap, 12-23, round 23): how many vertices each has, and those
+enum { DRUM_SIDES = 6, DRUM_BANDS = 5, PEAK_FACES = 6 };
+static int heap_verts(const Hd2dScene *v, int k) {
+  if (v->heap[k].form == HD2D_HEAP_PEAK) return (v->heap[k].inner ? PEAK_FACES : PEAK_FACES - 2) * 3;
+  return DRUM_SIDES * 2 * 3 + DRUM_SIDES * 6 * (v->heap[k].inner ? 1 : DRUM_BANDS);
+}
+static float *heap_tri(float *o, const float p[3][3], const float uv[3][2], const float n[3]) {
+  for (int i = 0; i < 3; i++, o += PROP_VERT) {
+    // (prop_vs takes half a pixel off along the normal: put back, the pictures' edges are whole pixels)
+    const float f[PROP_VERT] = {p[i][0], p[i][1], p[i][2], uv[i][0] + n[0] * 0.5f, uv[i][1] + n[2] * 0.5f, n[0], n[1], n[2], 0, 0, HD2D_PROP_ROCK / 255.0f, (float)q_cx, (float)q_cz};
+    memcpy(o, f, sizeof f);
+  }
+  return o;
+}
+static float *heap_quad(float *o, float p[4][3], float uv[4][2], float nx, float ny, float nz) {
+  float l = sqrtf(nx * nx + ny * ny + nz * nz);
+  const float n[3] = {nx / l, ny / l, nz / l};
+  static const int t[2][3] = {{0, 1, 2}, {0, 2, 3}};
+  for (int i = 0; i < 2; i++) {
+    float q[3][3], w[3][2];
+    for (int c = 0; c < 3; c++) memcpy(q[c], p[t[i][c]], sizeof q[c]), memcpy(w[c], uv[t[i][c]], sizeof w[c]);
+    o = heap_tri(o, q, w, n);
+  }
+  return o;
+}
+static float *build_heap(const Hd2dScene *v, int k, float *o) {
+  float x0 = v->heap[k].x, z0 = v->heap[k].z;
+  chunk_of(v->heap[k].x + 8, v->heap[k].z + 8);
+  if (v->heap[k].form == HD2D_HEAP_PEAK) {
+    // (the user's choice, 12-23, "6B": steep spikes; one broad mountain a block was tried in their place)
+    // two peaks a block, the one drawn in front and the one behind its shoulder: each two faces that meet
+    // in a ridge coming down towards the front, the picture's rows up them. Where each is drawn, by the
+    // block's tile number: its top (x, row) and its foot (x to x)
+    static const struct { uint8_t kind; float p[2][4]; } shape[] = {
+      {0x00, {{4.5f, 1.5f, 0.5f, 10}, {10.5f, 3.5f, 3, 16}}}, {0x02, {{3.5f, 3.5f, 0, 9}, {10.5f, 0.5f, 3, 16}}},
+      {0x04, {{11, 3.5f, 6, 14.5f}, {5, 3.5f, 0, 11}}}, {0x0c, {{5.5f, 1.5f, 0.5f, 10}, {10.5f, 0, 4, 16}}},
+      {0x06, {{4.5f, 3.5f, 0, 9}, {10.5f, 1.5f, 3, 16}}}, {0x0a, {{2, 0, -2, 8}, {10.5f, 1.5f, 3, 15.5f}}},
+      {0x20, {{4.5f, 3.5f, 0.5f, 9}, {10.5f, 3.5f, 3, 15.5f}}}, {0x24, {{5.5f, 3.5f, 0, 10}, {11, 1.5f, 3, 16}}},
+      {0x2c, {{2, 0.5f, -2, 9}, {10.5f, 0.5f, 3, 15.5f}}}, {0x08, {{5, 0.5f, -0.5f, 10}, {10, 3.5f, 3, 16}}}};
+    int f = 0, last = (int)(sizeof shape / sizeof shape[0]) - 1;
+    while (f < last && shape[f].kind != v->heap[k].kind) f++;
+    float tx = v->heap[k].tx, tz = v->heap[k].tz;
+    for (int q = 0; q < (v->heap[k].inner ? 3 : 2); q++) {
+      // (the third the front one's picture again, lower, in the gap to the next block)
+      const float *s = shape[f].p[q ? 1 : 0], aside = q == 2 ? 6.5f : 0;
+      // (no two alike: a little higher or lower, forward or back)
+      int hash = (v->heap[k].x / 16 * 37 + v->heap[k].z / 16 * 101 + q * 53) % 97;
+      float high = 17.5f - s[1] * 0.6f + v->heap[k].tall * 3.0f + (v->heap[k].tall ? hash % 5 - 1.5f : 0);
+      if (q == 2) high *= 0.78f;
+      float zf = z0 + (q == 1 ? 15.5f : q ? 12.5f : 10.5f), zb = zf - 2.5f, xr = s[0] + 0.8f;
+      const float foot[3][2] = {{s[2] - 1.2f, zb}, {xr, zf}, {s[3] + 1, zb}};
+      for (int e = 0; e < 2; e++) {
+        float p[3][3] = {{x0 + aside + foot[e][0], 0, foot[e][1]}, {x0 + aside + foot[e + 1][0], 0, foot[e + 1][1]}, {x0 + aside + s[0], high, zb - 4}};
+        // (the picture inside its block: the foot of one at the edge goes a little past it)
+#define IN(X) (tx + ((X) < 0.02f ? 0.02f : (X) > 15.98f ? 15.98f : (X)))
+        float uv[3][2] = {{IN(foot[e][0]), tz + 15.98f}, {IN(foot[e + 1][0]), tz + 15.98f}, {IN(s[0]), tz + s[1]}};
+#undef IN
+        o = heap_tri(o, p, uv, e ? (const float[3]){0.72f, 0.35f, 0.6f} : (const float[3]){-0.72f, 0.35f, 0.6f});
+      }
+    }
+    return o;
+  }
+  // a column: its top a disc with the picture's oval over it, then bands from the top down, each its own
+  // rows of the picture, as wide as the picture has them (the half of it nobody sees left out)
+  enum { TALL = 20 };
+  static const struct { float y, r; int row; bool face; } ring[DRUM_BANDS + 2] = {
+    {TALL, 7.6f, 11, false}, {15, 7.6f, 16, false}, {15, 5.9f, 0, true}, {8, 5.9f, 7, true}, {7, 7.4f, 8, true}, {3, 7.7f, 12, true}, {0, 7.4f, 16, true}};
+  float cx = x0 + 8, cz = z0 + 8, up = v->heap[k].tall ? 0.5f : 1;   // (tall: the half one)
+  for (int s = 0; s < DRUM_SIDES * 2; s++) {
+    float a = s * 3.14159265f / DRUM_SIDES, b = (s + 1) * 3.14159265f / DRUM_SIDES, r = ring[0].r;
+    float p[3][3] = {{cx, TALL * up, cz}, {cx + r * sinf(a), TALL * up, cz + r * cosf(a)}, {cx + r * sinf(b), TALL * up, cz + r * cosf(b)}}, uv[3][2];
+    for (int i = 0; i < 3; i++) uv[i][0] = v->heap[k].tx + 8 + (p[i][0] - cx) * 0.95f, uv[i][1] = v->heap[k].tz + 5.5f + (p[i][2] - cz) * 0.66f;
+    o = heap_tri(o, p, uv, (const float[3]){0, 1, 0});
+  }
+  for (int g = 0, left = v->heap[k].inner ? 1 : DRUM_BANDS; left > 0; g++) {
+    if (ring[g].face != ring[g + 1].face) continue;
+    left--;
+    float ux = ring[g].face ? v->heap[k].fx : v->heap[k].tx, uz = ring[g].face ? v->heap[k].fz : v->heap[k].tz;
+    for (int s = 0; s < DRUM_SIDES; s++) {
+      float a = (s - DRUM_SIDES / 2.0f) * 0.68f, b = a + 0.68f, m = (a + b) / 2;
+      float rt = ring[g].r, rb = ring[g + 1].r, yt = ring[g].y * up, yb = ring[g + 1].y * up;
+      float p[4][3] = {{cx + rb * sinf(a), yb, cz + rb * cosf(a)}, {cx + rb * sinf(b), yb, cz + rb * cosf(b)}, {cx + rt * sinf(b), yt, cz + rt * cosf(b)}, {cx + rt * sinf(a), yt, cz + rt * cosf(a)}};
+      float uv[4][2];
+      for (int i = 0; i < 4; i++) uv[i][0] = ux + 8 + (p[i][0] - cx) * 0.98f, uv[i][1] = uz + (i < 2 ? ring[g + 1].row - 0.01f : ring[g].row + 0.01f);
+      o = heap_quad(o, p, uv, sinf(m), rt < rb ? 0.4f : 0, cosf(m));
+    }
+  }
+  return o;
+}
+
 // The props' meshes where they stand (Hd2dScene.prop), into vbo_prop: position, the picture's
 // pixel (map pixels; -1 none), normal, colour, the crumble chunk. Returns the vertices.
 static int build_props(const Hd2dScene *v) {
@@ -1985,6 +2235,7 @@ static int build_props(const Hd2dScene *v) {
     need += (size_t)n;
   }
   need += (size_t)v->lboxes * 30;
+  for (int k = 0; k < v->heaps; k++) need += (size_t)heap_verts(v, k);
   if (need * PROP_VERT > cap) {
     float *np = SDL_realloc(pv, need * PROP_VERT * sizeof *pv);
     if (!np) return 0;
@@ -1997,8 +2248,10 @@ static int build_props(const Hd2dScene *v) {
     float x0 = v->prop[k].x, z0 = v->prop[k].z;
     chunk_of(v->prop[k].x + v->prop[k].w / 2, v->prop[k].z + v->prop[k].h / 2);
     int up = floor_up(v, v->prop[k].x + v->prop[k].w / 2, v->prop[k].z + v->prop[k].h - 1);
+    bool pieces = v->prop[k].w > 128;   // (a whole screen, the arenas': it breaks up as the ground does, a face at a time; round 23)
     for (int i = 0; i < n; i++, o += PROP_VERT) {
       const Hd2dPropVert *p = &m[i];
+      if (pieces && i % 6 == 0 && i + 6 <= n) chunk_of((int)(x0 + (p[0].x + p[2].x) / 2), (int)(z0 + (p[0].z + p[2].z) / 2));
       bool tex = p->u >= 0;
       const float f[PROP_VERT] = {x0 + p->x, p->y, z0 + p->z, tex ? x0 + p->u : -1, tex ? z0 + p->v : -1, p->nx, p->ny, p->nz,
                                   ((p->rgb >> 16) & 255) / 255.0f, ((p->rgb >> 8) & 255) / 255.0f, (p->rgb & 255) / 255.0f,
@@ -2006,6 +2259,7 @@ static int build_props(const Hd2dScene *v) {
       memcpy(o, f, sizeof f);
     }
   }
+  for (int k = 0; k < v->heaps; k++) o = build_heap(v, k, o);
   // an oblique map's ladders (Hd2dScene.lbox): each rail and rung a box out of the face, its front
   // and sides in its picture's colour, lit as a prop
   for (int b = 0; b < v->lboxes; b++) {
@@ -2048,6 +2302,59 @@ static bool any_water(const Hd2dScene *v) {
   for (int i = 0; i < n; i++)
     if (v->rgba[i] >> 24 == HD2D_MAT_WATER) return true;
   return false;
+}
+
+// tests (app.c --flicker): what the buffers before the composite hold: the bloom's sum, and with
+// DWM_PROBE_FLOAT=1 (the scene in half floats, target_make) how many pixels are past white or no number
+Hd2dProbe hd2d_gl_probe;
+static void probe(int w, int h) {
+  static float *px;
+  static int cap;
+  if (cap < w * h) px = SDL_realloc(px, sizeof(float) * 4 * (size_t)w * h), cap = w * h;
+  hd2d_gl_probe.bloom = 0, hd2d_gl_probe.over = hd2d_gl_probe.nan = 0;
+  if (!px) return;
+  glBindFramebuffer(GL_FRAMEBUFFER_, g.quarter[0].fbo);
+  glReadPixels(0, 0, g.quarter[0].w, g.quarter[0].h, GL_RGBA_, GL_FLOAT_, px);
+  for (int i = 0; i < g.quarter[0].w * g.quarter[0].h; i++) hd2d_gl_probe.bloom += px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2];
+  if (!probe_float()) return;
+  glBindFramebuffer(GL_FRAMEBUFFER_, g.scene.fbo);
+  glReadPixels(0, 0, w, h, GL_RGBA_, GL_FLOAT_, px);
+  for (int i = 0; i < w * h; i++) {
+    const float *q = px + i * 4;
+    if (!isfinite(q[0] + q[1] + q[2])) hd2d_gl_probe.nan++;
+    else if (q[0] > 1.001f || q[1] > 1.001f || q[2] > 1.001f || q[0] < -0.001f || q[1] < -0.001f || q[2] < -0.001f) hd2d_gl_probe.over++;
+  }
+}
+
+// the far scenery (Hd2dScene.far_rgba), over the whole picture: a map row where the ground's row is at the
+// view's middle, the same scale across and down
+static void draw_far(const Hd2dScene *v, Mat vp, float fx, float fz) {
+#define NDC(a, X, Z) ((vp.m[a] * (X) + vp.m[8 + (a)] * (Z) + vp.m[12 + (a)]) / (vp.m[3] * (X) + vp.m[11] * (Z) + vp.m[15]))
+  float across = 1 / (NDC(0, fx + 1, fz) - NDC(0, fx, fz)), down = 1 / (NDC(1, fx, fz) - NDC(1, fx, fz + 1));
+  float at_x = fx - NDC(0, fx, fz) * across, at_z = fz + NDC(1, fx, fz) * down;
+#undef NDC
+  glActiveTexture(GL_TEXTURE0_);
+  glBindTexture(GL_TEXTURE_2D_, g.far_tex);
+  if (g.far_version != v->far_version) {
+    glTexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, v->far_w, v->far_h, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, v->far_rgba);
+    tex_params(GL_NEAREST_);
+    g.far_version = v->far_version;
+  }
+  static const float q[36] = {-1, -1, 0, 0, 0, 0, 1, -1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, -1, -1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, -1, 1, 0, 0, 0, 0};
+  glUseProgram(g.far);
+  glUniform1i(glGetUniformLocation(g.far, "u_far"), 0);
+  glUniform4f(glGetUniformLocation(g.far, "u_at"), at_x, at_z, across, down);
+  glUniform4f(glGetUniformLocation(g.far, "u_strip"), (float)v->far_w, (float)v->far_h, (float)v->far_top, (float)v->far_loop);
+  glBindVertexArray(g.vao_cloud);
+  glBindBuffer(GL_ARRAY_BUFFER_, g.vbo_cloud);
+  glBufferData(GL_ARRAY_BUFFER_, (GLsizeiptr_)sizeof q, q, GL_STREAM_DRAW_);
+  glDisable(GL_DEPTH_TEST_);
+  glDepthMask(0);
+  glColorMask(1, 1, 1, 0);   // (alpha is the depth: it stays the furthest, out of focus)
+  glDrawArrays(GL_TRIANGLES_, 0, 6);
+  glColorMask(1, 1, 1, 1);
+  glDepthMask(1);
+  glEnable(GL_DEPTH_TEST_);
 }
 
 bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
@@ -2125,9 +2432,9 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       float lx = s->leaf_x >= 0 ? s->leaf_x + 1 : 0, lz = s->leaf_x >= 0 ? s->leaf_z + 1 : 0, lh = s->leaf_h, lr = s->leaf_row;
       float rz = s->refl_dz > 0 ? s->refl_dz - 0.5f : -1;   // the card's z is half a pixel into its row; -1 none
       if (s->refl_dz > 0 && rz <= 0) rz = 0.01f;
-      float fz = s->flat, ry = s->rise;
-      float c[4][SPRITE_FLOATS] = {{x0, z, 0, b, s->u0, s->v1, fl, al, nr, lx, lz, lh, lr, rz, fz, ry}, {x0, z, s->w, b, s->u1, s->v1, fl, al, nr, lx, lz, lh, lr, rz, fz, ry},
-                                   {x0, z, s->w, t, s->u1, s->v0, fl, al, nr, lx, lz, lh, lr, rz, fz, ry}, {x0, z, 0, t, s->u0, s->v0, fl, al, nr, lx, lz, lh, lr, rz, fz, ry}};
+      float fz = s->flat, ry = s->rise, bh = s->behind ? 8 : 0;
+      float c[4][SPRITE_FLOATS] = {{x0, z, 0, b, s->u0, s->v1, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh}, {x0, z, s->w, b, s->u1, s->v1, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh},
+                                   {x0, z, s->w, t, s->u1, s->v0, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh}, {x0, z, 0, t, s->u0, s->v0, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh}};
       const int order[6] = {0, 1, 2, 0, 2, 3};
       for (int k = 0; k < 6; k++) memcpy(&sv[(ns * 6 + k) * SPRITE_FLOATS], c[order[k]], sizeof c[0]);
       ns++;
@@ -2239,12 +2546,16 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     span *= 1 - (1 - BATTLE_SPAN) * bt;
     float depth = span / aspect / sinf(pitch);       // the ground the picture's height covers, roughly
     float fx = v->focus_x, fz = v->focus_z;
-    if (v->battle <= 0) {
-      if (v->w > span) fx = fminf(fmaxf(fx, span * 0.5f), v->w - span * 0.5f);
-      else fx = v->w * 0.5f;
-      if (v->h > depth) fz = fminf(fmaxf(fz, depth * 0.5f - 8), v->h - depth * 0.5f + 12);
-      else fz = v->h * 0.5f;
+    {
+      // the field's view keeps to the map; on the way into a battle and out of it less and less (it went by where the
+      // player stood until the battle's camera was all gone, then jumped: seen after every match in 5d and 52, round 23)
+      float s0 = fmaxf(124.0f * aspect, 150), d0 = view_set ? depth : s0 / aspect / sinf(CAM_PITCH_DEG * 3.14159265f / 180);
+      float kx = v->w > s0 ? fminf(fmaxf(fx, s0 * 0.5f), v->w - s0 * 0.5f) : v->w * 0.5f;
+      float kz = v->h > d0 ? fminf(fmaxf(fz, d0 * 0.5f - 8), v->h - d0 * 0.5f + 12) : v->h * 0.5f;
+      if (v->battle <= 0) fx = kx, fz = kz;
+      else fx = kx + (fx - kx) * bt, fz = kz + (fz - kz) * bt;
     }
+    fz -= v->head * (1 - bt);
     float dist_ = span * 0.5f / (tanf(fov / 2) * aspect);
     // a building on a map seen whole (3f's church, 72 high at its bottom corner): through a longer lens
     // from further back (at the field's own 24 degrees its front leaned 20 degrees to the side), and as
@@ -2256,11 +2567,15 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       float back = 1, down = 0, lens = TALL_FOV_DEG * 3.14159265f / 180;
       // (08's hollow: its roots may touch the picture's edges and its carpet runs out at the bottom; as
       // big as the field's own view has it. At 24 degrees the roots at the sides splayed out)
-      if (v->bare) tall = true, back = 0.9f, down = 2;
+      // (the arenas, 52 and 5d: their back row's heads and the steps in front; 45's palace has columns behind its
+      // floor: a little further off and up, all of them in the picture; 12-23)
+      if (v->bare) tall = true, back = v->sky_rows || (v->props && v->prop[0].w > 128) ? 1.0f : 0.9f, down = v->sky_rows ? -7 : 2;
       else tall = fit_props(v, v->w * 0.5f, v->h * 0.5f - 2, pitch0, lens, aspect, span0 * 0.5f / (tanf(lens / 2) * aspect), &back, &down);
       if (tall) {
         fov = lens + (fov - lens) * bt;
         dist_ = span * 0.5f / (tanf(fov / 2) * aspect) * (1 + (back - 1) * (1 - bt)), fz += down * (1 - bt);
+        // (with a message up the picture goes up, who talks over its window: hd2d.h talk)
+        fz += 17 * v->talk * v->talk * (3 - 2 * v->talk) * (1 - bt);
       }
     }
     // (a shaft up out of a room, 18's well: the longer lens too, or it opened out towards its top)
@@ -2392,13 +2707,13 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     float shadow_texel = 1.0f / SHADOW_SIZE;
     // linear depth of the player's feet, for the focus
     float py = v->battle > 0 && v->battle_y > 0 ? v->battle_y : (float)hd2d_lift_at(v, v->player_x, v->player_z);
-    Vec player_view = transform(view, (Vec){v->player_x, py + hd2d_floor_at(v, v->player_x, v->player_z), v->player_z + py});
+    Vec player_view = transform(view, (Vec){v->player_x, py + hd2d_floor_at(v, v->player_x, v->player_z), (v->battle > 0 ? v->player_z : v->sharp_z) + py});
     float focus = (-player_view.z - n) / (f - n);
     // eased, so the focus glides (into a scroll it moves from Link to the picture's middle);
     // after a stretch of flat frames it starts where it is
     static float eased;
     static uint64_t last_ms;
-    uint64_t now_ms = SDL_GetTicks();
+    uint64_t now_ms = (uint64_t)((double)v->time * 1000);   // (v->time: the clock a test run paces, app.c now_ns)
     eased = now_ms - last_ms > 250 ? focus : eased + (focus - eased) * 0.12f;
     last_ms = now_ms;
     focus = eased;
@@ -2415,6 +2730,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       else glClearColor(v->dark ? 0.03f : 0.06f, v->dark ? 0.03f : 0.06f, v->dark ? 0.04f : 0.09f, 1.0f);
     }
     glClear(GL_COLOR_BUFFER_BIT_ | GL_DEPTH_BUFFER_BIT_);
+    if (!mirror && v->far_w && g.far) draw_far(v, vp, fx, fz);
     // an island's sky: a band of the screen in the colour the air has at the picture row that would
     // lie there, so a gap in its leaves (04's farm) shows the same sky as beside it (12-22, round 19)
     if (!mirror && v->sky_rows) {
@@ -2505,14 +2821,22 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
         glUniform1i(glGetUniformLocation(p, "u_world"), 0);
         glUniform1i(glGetUniformLocation(p, "u_oblique"), v->oblique ? v->leaf_x >= 0 ? 2 : 1 : 0);
         glUniform2f(glGetUniformLocation(p, "u_leaf"), (float)v->leaf_x, (float)v->leaf_z);
-        glUniform1f(glGetUniformLocation(p, "u_deep_rows"), v->wall_rows ? 48.0f : 16.0f);
+        glUniform1f(glGetUniformLocation(p, "u_deep_rows"), v->wall_rows ? 48.0f : v->far_w ? 15.98f : 16.0f);
         glUniform1f(glGetUniformLocation(p, "u_sunk"), v->sunk);
         glUniform2f(glGetUniformLocation(p, "u_sky_at"), v->sky_x, v->sky_z);
         glUniform1f(glGetUniformLocation(p, "u_sky_h"), v->sky_h);
-        glUniform1f(glGetUniformLocation(p, "u_red"), v->room ? v->red_floor : 0);
+        glUniform1f(glGetUniformLocation(p, "u_red"), v->room || v->sea ? v->red_floor : 0);
         glUniform3f(glGetUniformLocation(p, "u_sky"), v->sky[0], v->sky[1], v->sky[2]);
         glUniform4f(glGetUniformLocation(p, "u_sea"), v->sea_rgb[0], v->sea_rgb[1], v->sea_rgb[2], v->sea ? crumbling ? 2 : 1 : 0);
+        glUniform1f(glGetUniformLocation(p, "u_round"), v->round && v->moat);
+        if (v->round && v->moat)
+          for (int k = 0; k < 25; k++) {
+            char name[16];
+            snprintf(name, sizeof name, k < 24 ? "u_lava[%d]" : "u_spike", k);
+            glUniform2f(glGetUniformLocation(p, name), k < 24 ? v->lava[k][0] : v->spike[0], k < 24 ? v->lava[k][1] : v->spike[1]);
+          }
         glUniform1i(glGetUniformLocation(p, "u_room"), v->room);
+        glUniform1f(glGetUniformLocation(p, "u_plain"), v->plain);
         glUniform1f(glGetUniformLocation(p, "u_lobed"), v->lobed && !crumbling), glUniform1f(glGetUniformLocation(p, "u_warm"), v->warm), glUniform1f(glGetUniformLocation(p, "u_shaft"), v->shaft ? v->shaft + 16.0f : 0);
         glUniform2f(glGetUniformLocation(p, "u_under"), v->hangs || v->moat ? (float)v->hang_x : -1, (float)v->hang_z);
         if (v->side_pats > 0) {
@@ -2569,6 +2893,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
           glUniform3f(glGetUniformLocation(pp, "u_sun"), sun[0], sun[1], sun[2]);
           glUniform3f(glGetUniformLocation(pp, "u_amb"), amb[0], amb[1], amb[2]);
           glUniform3f(glGetUniformLocation(pp, "u_haze"), haze[0], haze[1], haze[2]);
+          glUniform3f(glGetUniformLocation(pp, "u_deep"), v->bank_rgb[0], v->bank_rgb[1], v->bank_rgb[2]);
           glUniform3f(glGetUniformLocation(pp, "u_behind"), v->has_sky ? v->sky[0] : v->dark ? 0.03f : 0.06f, v->has_sky ? v->sky[1] : v->dark ? 0.03f : 0.06f, v->has_sky ? v->sky[2] : v->dark ? 0.04f : 0.09f);
           glUniform2f(glGetUniformLocation(pp, "u_depth"), n, f);
           glUniform2f(glGetUniformLocation(pp, "u_fog"), dist_ * 1.15f, dist_ * 2.4f);
@@ -2576,6 +2901,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
           glUniform1i(glGetUniformLocation(pp, "u_shadow"), 1);
           glUniform1f(glGetUniformLocation(pp, "u_warm"), v->warm);
           glUniform1i(glGetUniformLocation(pp, "u_facade"), 3);
+          glUniform1i(glGetUniformLocation(pp, "u_ground"), 0);
           glUniform2f(glGetUniformLocation(pp, "u_inv_size"), 1.0f / v->w, 1.0f / v->h);
           glUniform4f(glGetUniformLocation(pp, "u_crumble"), crumbling ? v->crumble : 0, v->crumble_x, v->crumble_z, CRUMBLE_REACH);
           glBindVertexArray(g.vao_prop);
@@ -2621,15 +2947,17 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
         glUniform1f(glGetUniformLocation(p, "u_time"), v->time);
         glUniform1f(glGetUniformLocation(p, "u_rustle"), rustle);
         glUniform2f(glGetUniformLocation(p, "u_player"), v->player_x, v->player_z);
-        glUniform1f(glGetUniformLocation(p, "u_near_by"), v->oblique ? 400.0f : 12.0f);
+        glUniform1f(glGetUniformLocation(p, "u_near_by"), v->oblique ? 400.0f : 20.0f);
         glActiveTexture(GL_TEXTURE0_ + 3);
         glBindTexture(GL_TEXTURE_2D_, g.foliage_tex);
         glActiveTexture(GL_TEXTURE0_);
         glBindTexture(GL_TEXTURE_2D_, g.atlas_tex);
         glBindVertexArray(g.vao_sprite);
+        if (!mirror && getenv("DWM_FIG_SEEN")) figures_seen(ns);
         // first what a wall hides, faintly, as in the game a character behind scenery is never
         // lost; tested against the scenery only (no sprite drawn yet), so a follower behind
         // another figure is not shown through it (the depth in alpha is left alone)
+        glUniform1f(glGetUniformLocation(p, "u_least"), 0.67f);
         glUniform1i(glGetUniformLocation(p, "u_ghost"), 1);
         if (!mirror) {
         glDepthFunc(GL_GREATER_);
@@ -2646,12 +2974,22 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
         glUniform1i(glGetUniformLocation(p, "u_ghost"), 0);
         // the bushes, after the ghosts, back to front, writing no depth: the figures go over them
         // (one standing in a bush has its legs in the leaves: leaf_at)
+        glUniform1f(glGetUniformLocation(p, "u_least"), 0);
         glBindTexture(GL_TEXTURE_2D_, g.foliage_tex);
         glBindVertexArray(g.vao_foliage);
         glDepthMask(mirror ? 1 : 0);
         glDrawArrays(GL_TRIANGLES_, 0, nbush * 6);
         glDepthMask(1);
+        // (a room's things keep nearly half of the sun in a wall's shadow: one of 1c's four gold crosses was grey; round 23)
+        glUniform1f(glGetUniformLocation(p, "u_least"), v->room ? 0.45f : 0);
+        // (04's beanstalk, taller than any other card: not as near as the figures are taken, whoever climbs it
+        // was as near as can be, no nearer than it, and hidden; 12-23, round 23)
+        bool tall = false;
+        for (int k = 0; k < v->cards; k++) tall |= v->card[k].h > 64;
+        if (tall) glUniform1f(glGetUniformLocation(p, "u_near_by"), 40.0f);
         if ((mirror ? nwet : nf) > nbush) glDrawArrays(GL_TRIANGLES_, nbush * 6, ((mirror ? nwet : nf) - nbush) * 6);
+        if (tall) glUniform1f(glGetUniformLocation(p, "u_near_by"), v->oblique ? 400.0f : 12.0f);
+        glUniform1f(glGetUniformLocation(p, "u_least"), 0.67f);
         glBindTexture(GL_TEXTURE_2D_, g.atlas_tex);
         glBindVertexArray(g.vao_sprite);
         glDrawArrays(GL_TRIANGLES_, 0, ns * 6);
@@ -2761,6 +3099,8 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       post_pass(g.blur, &g.quarter[0], g.quarter[1].tex);
     }
 
+    if (hd2d_gl_probe.on) probe(w, h);
+
     // 4. together, into the game's rectangle
     glBindFramebuffer(GL_FRAMEBUFFER_, (GLuint_)saved.fb_draw);
     glViewport(x, fb_h - y - h, w, h);
@@ -2770,7 +3110,8 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     glUniform1i(glGetUniformLocation(g.composite, "u_bloom"), 2);
     glUniform1f(glGetUniformLocation(g.composite, "u_focus"), focus);
     glUniform1f(glGetUniformLocation(g.composite, "u_focus_range"), getenv("DWM_HD2D_VIEW") ? 100.0f : (v->oblique || tall) && v->battle <= 0 ? 0.3f : 0.11f + 0.12f * bt);   // both lines of a battle sharp; an oblique map's tall trunk sharp, its backdrop not; a building too
-    glUniform1f(glGetUniformLocation(g.composite, "u_bloom_amount"), v->dark ? 0.5f : 0.4f);
+    glUniform1f(glGetUniformLocation(g.composite, "u_bloom_amount"), v->endless ? 0.14f : (v->dark ? 0.5f : 0.4f) * (v->glow > 0 ? v->glow : 1) *
+                (v->oblique && (v->moat || v->far_w) ? 0.45f : 1));   // (4a, 4b, 44: one pale platform in the dark, washed out to white; round 23)
     // the sun's place on the picture: a point far along the light from the middle of the view
     {
       Mat pv = vp;
@@ -2784,8 +3125,9 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       glUniform2f(glGetUniformLocation(g.composite, "u_sun_uv"), sx, sy);
     }
     glUniform1f(glGetUniformLocation(g.composite, "u_aspect"), aspect);
-    glUniform1f(glGetUniformLocation(g.composite, "u_glare"), v->dark ? 0.15f : 1.0f);
+    glUniform1f(glGetUniformLocation(g.composite, "u_glare"), v->endless ? 0.3f : (v->dark ? 0.15f : 1.0f) * (v->glow > 0 ? v->glow : 1));
     glUniform1f(glGetUniformLocation(g.composite, "u_fade"), v->fade);
+    glUniform1f(glGetUniformLocation(g.composite, "u_void"), !v->has_sky);
     glUniform4fv(glGetUniformLocation(g.composite, "u_warp"), 32, v->warp_off);
     glUniform1i(glGetUniformLocation(g.composite, "u_warp_mode"), v->warp_lines);
     glUniform1f(glGetUniformLocation(g.composite, "u_wipe"), v->warp_wipe);

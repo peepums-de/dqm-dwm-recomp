@@ -10,3 +10,5 @@ fix c4-7 r14-15 ground pillar-top level=1
 fix c12-15 r14-15 ground pillar-top level=1
 fix c4-5 r13 face pillar level=0
 fix c14-15 r13 face pillar level=0
+# (its row 0 tile is empty: a stray blue line over the dome, 12-23, round 23)
+fix c0-19 r0 void black

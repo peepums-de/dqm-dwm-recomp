@@ -1,0 +1,20 @@
+# Map 4a (the mountain altar): the path is one piece of walkable ground with no ladder, so the levels are given
+# here: 12 px a turn of the path (each cliff between two turns is 16 rows of the picture), the short upright
+# stretches of it slopes (round 23).
+fix c5-14 r0-3 keep - level=36
+fix c5-14 r4-5 keep - level=36
+fix c12-13 r4-5 keep - level=24
+fix c6-9 r6-7 keep - level=24
+fix c10-11 r6-7 slope path level=36
+fix c12-15 r6-7 keep - level=24
+fix c4-17 r8-9 keep - level=24
+fix c2-3 r10-11 keep - level=18
+fix c2-3 r12-15 keep - level=18
+fix c4-5 r10-11 slope path level=24
+fix c6-17 r10-11 keep - level=24
+fix c4-15 r12-13 keep - level=12
+fix c4-13 r14-15 keep - level=12
+fix c14-15 r13-14 slope path level=12
+fix c16-17 r12-13 keep - level=0
+fix c14-15 r15 keep - level=0
+fix c16-19 r14-15 keep - level=0

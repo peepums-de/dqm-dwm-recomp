@@ -7,6 +7,7 @@ level B 176
 level C 80
 level D 32
 level E 0
+level F -32
 grid
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA....
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.....
@@ -137,3 +138,124 @@ ppgggggghhggggggppppppppppppppppppbbbbbb
 ppgggggghhggggggppppppppppppppppppbbbbbb
 ppffkkkkkkkkkkkkppppppppppppppppppbbbbbb
 ppffkkkkkkkkkkkkppppppppppppppppppbbbbbb
+screen 0_0 278b3ff7c6d98bcf5984dab34a5f75d16d9837cc29ee013d96a474214ff8bf0fa820fb474075225fb876847552e78974e0bdbe478b10151e003fd41958193c9484750c12753470f4a213b87fcd322216744242d984751170dc09de6f1ca784751dd0a1538475ae53a047910fbd29bd29a23f8475f9295b0e52e7b6ecb8870b891e32153a602d847589748475847552e7b88752e784758974897452e73a5063e6
+screen 1_0 02d29a6079e3b791cf474a5fe026d34d8ece4e2104514ca0160e73d56cd2eb5ce9868861c7ccc7cc52e798bf84754284b876743204b8c7cc6fe9545f84758974d1a6bd29910f521927dab001c7ccc7ccf66852e7b8870b89153aaebd242a2cf9de228a5d8475b876b887613dce9e8637e4f0c7cc0a8d966e84758974b8878231216e940aacd8c7ccde22caeb52e78974b8874d58c40da157699ccdf3f1e605a5
+screen 0_1 84758974b88752e78475897489748ec0f6cae9f38475b876b8878475333bb14d8475ec31bde947fc6a5d8b10b88789748ec1b8768ec18475b87652e73412f735b8878974dc09de6f8475a047c6d8c6d852e7897402b6910fbd29bd29910fbd29bd29bd298ec1b87602b6bd29bd29bd29bd295219153a7bc152e78974b8870b897bc1153a602d936f897484758ec1b876b88752e7b87684751091a822f61879fc
+screen 1_1 3bc9b876b887b87684758974c7ccc7ccc7ccc7cc54a83a2bb887897452e7b876a23fc7cc8916e4f08475897402b6910fb557c6d887cdc7cc9d0eacd8c6d8c6d8bd29bd29bd29bd295219c7ccc7ccc7ccbd29bd29bd2952197bc10b89153a04fec7ccc7cc7bc10b890b89153a847552e768c2c7cc23a8b001d1b7d66e4f3f8974432c84756f9d8ece9a8e49dc24e11988fdc389748475ae535d43c7ccc7ccc7cc
+screen 0_2 89748974b887847552e72cbe0b2e364e3bc9f19fcdb35196b88731f189749a726fb8586b54a8c80e20398974b88752e7b55e65d6897423fa8974b876b8761091b8878475897442848974c922a047910f52e7b6ec02b69f9c9f9cbd29c6d8c6d8bd29bd298475109102b6bd29bcc8bd29bd29bd29bd29bd2952e7b6ec02b6bd29bd29bd29bd29bd29bd29b876b8761091b8877bc1153a7bc1602d153a315a8974
+screen 1_2 968e78002a8fb87696916bee40b0c7ccc7ccc7ccec311988bf26b87684754284b8767432d882e01e40b0897484758974a047bd29c6d8bd297432c7cc910f910f910f910fbd29bd29bd29bd29bd29b557bd29bd29bd29bd29bd29bd29bd29bd297bc1153abd29bd29bd29bd29bd29bd29bd297bc1b876b8760b89153a0b89153a0b897bc144956827ea2d45fb8475897452e7b87652e78974ae53109145fbc7cc
+screen 0_3 b876ae53b887432ce29afd0bb876847552e784751091ae53b8878ec1847542848974432cb6ec432c897452e702b6b5579f9cbd29b557b557b557b557b876b876b8870b8900f67bc1b8870b8902b6bd2952e7ae53b88752e742848974b88784750b897bc18974a047bd299f9cbd299f9cbd29743252e7897452e702b6bd29bd2938d1bd29bd29521952e7b876b876e9700b897bc1153a7bc10b89153a84758974
+screen 1_3 ae5384758974ae53432cb8766827c7ccc7ccc7cc84758ec1428452e7847589741091c7ccc7ccc7cc910f910f521989748ec1b8768974c7ccc7ccc7cc52190b89153a8974847589746827c7ccc7ccc7cc7bc184758974b87652e7b8761091c7ccc7ccc7ccb6ec52e789748974847589748974f2faf2fa1a8084758ec1b876b6ec8475897410916b046b046b04ae5384758974ae538475897489746b046b046b04
+keys kkkkkkkkffffffffkkkkkkkkffffffffvvcvccce?cccccccddddddddddddecce
+keys mmmmmmmmmmmmmmmmgggggggggllgggg?dddddddddddhhhhddddhhhhdddd?????
+keys ????????????????????????????????????????????????????????????????
+keys ????????????????????????????????????????????????????????????????
+keys ????????????????????????????????????????????????????????????????
+keys ????????????????????????????????????????????????????????????????
+keys ????????????????????????????????????????????????????????????????
+keys ????????????????????????????????????????????????????????????????
+version 0_3_v2 b876ae53b887432ce29afd0bb876847552e784751091ae53b8878ec1847542848974432cb6ec432c897452e702b6b5579f9cbd29b557b557b557b557b876b876b8870b8900f67bc1b8870b8902b6bd2952e7ae53b88752e742848974b88784750b897bc18974a047bd299f9cbd299f9cbd29743252e7897452e702b6bd29bd2938d1bd29bd29bd29b557b557b876e9700b897bc1153a7bc10b89153a153a7bc1
+grid
+AAAADDDDDDDDDDDDDDDD
+AAAADDDDDDDDDDDDDDDD
+AAAADDDDDDDDDDDDDDDD
+AAAADDDDDDDDDDDDDDDD
+AAAADDDDDDDDDDDDDDDD
+AAAADDDDDDDDDDDDDDDD
+AAEEEEDDDDDDEEDDDDDD
+AAEEEEDDDDDDEEDDDDDD
+AAEEEEEEEEEEEEEEDDDD
+AAEEEEEEEEEEEEEEDDDD
+AAEEEEEEEEEEEEEEEEEE
+AAEEEEEEEEEEEEEEEEEE
+AAEEEEEEEEEEEEEEEEEE
+AAEEEEEEEEEEEEEEEEEE
+AAEEEEEEEEEEEEEEEEEE
+AAEEEEEEEEEEEEEEEEEE
+roles
+ppppllffffffffffffff
+ppppllffffffffffffff
+ppppllffffddffffffff
+ppppllffffddffffffff
+ppppgggggggggggggggg
+ppppgggggggggggggggg
+ppffllkkkkkkllkkgggg
+ppffllkkkkkkllkkgggg
+ppffllffddffllffkkkk
+ppffllffddffllffkkkk
+ppggggggggggggggffff
+ppggggggggggggggffff
+ppgggggghhgggggggggg
+ppgggggghhgggggggggg
+ppffkkkkkkkkkkkkkkkk
+ppffkkkkkkkkkkkkkkkk
+version 1_3_v1 ae5384758974ae53432cb8766827c7ccc7ccc7cc84758974428452e7847589741091c7ccc7ccc7cc910f910f521989748ec1b8768974c7ccc7ccc7cc52190b89153a8974847589746827c7ccc7ccc7cc7bc142848974b87652e7b8761091c7ccc7ccc7ccb6ec521989748974847589748974f2faf2fa1a80910f5219b876b6ec8475897410916b046b046b040b89153a8974ae538475897489746b046b046b04
+grid
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDEEEEDDDDDDDD......
+DDEEEEDDDDDDDD......
+EEEEEEDDDDDDDD......
+EEEEEEDDDDDDDD......
+EEEEEEDDDDDDDDEEEEEE
+EEEEEEDDDDDDDDEEEEEE
+EEEEEEDDDDDDDDEEEEEE
+EEEEEEDDDDDDDDEEEEEE
+roles
+ffffffppppppppvvvvvv
+ffffffppppppppvvvvvv
+ffffddppppppppvvvvvv
+ffffddppppppppvvvvvv
+ggggggppppppppvvvvvv
+ggggggppppppppvvvvvv
+ggkkkkppppppppvvvvvv
+ggkkkkppppppppvvvvvv
+kkddppppppppppvvvvvv
+kkddppppppppppvvvvvv
+ffggppppppppppvvvvvv
+ffggppppppppppvvvvvv
+ggggppppppppppbbbbbb
+ggggppppppppppbbbbbb
+kkkkppppppppppbbbbbb
+kkkkppppppppppbbbbbb
+version 1_3_v2 ae5384758974ae53432cb8766827c7ccc7ccc7cc84758974428452e7847589741091c7ccc7ccc7cc910f910f521989748ec1b8768974c7ccc7ccc7cc52190b89153a8974847589746827c7ccc7ccc7cc7bc142848974d1a6910fa23f1091c7ccc7ccc7ccb6ecbd29910f52197bc1b8878974f2faf2fa1a80910f52197bc1153a4284b88710916b046b046b040b89153a8974ae5302b6521989746b046b046b04
+grid
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDDDDDDDDDDDDD......
+DDDDDDEEEEEEDD......
+DDDDDDEEEEEEDD......
+DDDDDDEEEEEEDD......
+DDDDDDEEEEEEDD......
+DDEEEEEEEEEEDD......
+DDEEEEEEEEEEDD......
+EEEEEEEEEEFFDD......
+EEEEEEEEEEFFDD......
+EEEEEEEEFFFFDDEEEEEE
+EEEEEEEEFFFFDDEEEEEE
+EEEEEEEEFFFFDDEEEEEE
+EEEEEEEEFFFFDDEEEEEE
+roles
+ffffffppppppppvvvvvv
+ffffffppppppppvvvvvv
+ffffddppppppppvvvvvv
+ffffddppppppppvvvvvv
+ggggggffffffppvvvvvv
+ggggggffffffppvvvvvv
+ggkkkkffffffppvvvvvv
+ggkkkkffffffppvvvvvv
+kkddffggggggppvvvvvv
+kkddffggggggppvvvvvv
+ffggggggkkllppvvvvvv
+ffggggggkkllppvvvvvv
+ggggkkkkddllppbbbbbb
+ggggkkkkddllppbbbbbb
+kkkkppppggggppbbbbbb
+kkkkppppggggppbbbbbb

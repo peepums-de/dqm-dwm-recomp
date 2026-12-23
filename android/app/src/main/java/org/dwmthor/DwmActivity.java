@@ -64,6 +64,18 @@ public class DwmActivity extends SDLActivity {
     private Presentation panel;
     private DisplayManager.DisplayListener displayListener;
 
+    // the fresh test copy only (org.dwmthor.fresh): a test run's command line, a word a line in files/args.txt
+    @Override
+    protected String[] getArguments() {
+        if (getPackageName().endsWith(".fresh"))
+            try (java.util.Scanner in = new java.util.Scanner(new java.io.File(getFilesDir(), "args.txt"), "UTF-8")) {
+                java.util.ArrayList<String> a = new java.util.ArrayList<>();
+                while (in.hasNextLine()) a.add(in.nextLine());
+                return a.toArray(new String[0]);
+            } catch (java.io.IOException none) { /* no test run */ }
+        return super.getArguments();
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);

@@ -1,0 +1,13 @@
+# Map 4a (23:0a): a mountain, its path going to and fro up the cliffs to an altar on top (12-23, round 23).
+# The far mountains and the plain (027-02f, 036-039, 03e) are void here: tools/tiles/far.txt draws them.
+family mountain-altar tilesets 23:0a view oblique
+027-02f,036-039,03e         void    sky
+022-025,032-035             face    rock
+03a-03b,03c-03d             face    rock brink=1
+040-05a,060-063                    ground  path
+003-006,013-016             ground  altar-top
+002,007,012,017             ground  altar-top
+001,008,011,018             ground  snow
+000,009,010,019,00a,01a,021,031 ground snow brink=1
+00b-00c,01b-01c,00f,01f,020,030 box  lamp-front
+05b-05d                     box     altar-front

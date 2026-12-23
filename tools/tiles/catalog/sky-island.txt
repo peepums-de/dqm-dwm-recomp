@@ -9,3 +9,4 @@ family sky-island tilesets 2a:14 view oblique
 01a-01b             box     chest-front
 040-041             ground  stall-lid
 042-043             box     stall-front
+00c-00f,01c-01d     ground  counter             # the stall of 2,0's second version: a prop (make_counter.py)
