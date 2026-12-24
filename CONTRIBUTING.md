@@ -18,8 +18,8 @@ Never attach a ROM, a save file or a save state. They contain game data, and iss
 
 HD-2D has a built-in way to report a spot that renders badly:
 
-1. Flag it: press R3, or tap FLAG on the Thor's lower screen. Then pick the block that looks wrong.
-2. Open SETTINGS → Flag reports → Export, or EXPORT FLAGS on the Thor's lower screen. This copies your reports to the clipboard as plain text.
+1. Flag it: press R3, or tap FLAG on the lower screen on dual screen Android. Then pick the block that looks wrong.
+2. Open SETTINGS → Flag reports → Export, or EXPORT FLAGS on the lower screen on dual screen Android. This copies your reports to the clipboard as plain text.
 3. Paste the text into an issue, or send it to the maintainer in any message.
 
 The reports hold only map numbers, positions and short descriptions, no pictures or game data. Once you've sent them, CLEAR FLAGS starts you fresh.

@@ -8,9 +8,10 @@
 //
 // Desktop: dwm-thor [ROM] [--data DIR] [--hooks off|on|shadow] [--import-sav FILE] [--no-resume]
 //          [--ra-login USER PASSWORD]
-//   keys: arrows, Z = B, X = A, Enter = Start, Backspace = Select, Tab = fast forward (held),
-//         F2 = save state, F4 = load state, F3 = SGB border, F5 = hooks report, F6 = screen filter,
-//         F7 = HD-2D, R = rewind (held), F11 = full screen, Esc = quit
+//   Opened by a double click it asks for the ROM the first time (desktop_pages.h) and keeps where it is.
+//   keys (SETTINGS, Buttons changes them): arrows, Z = B, X = A, Enter = Start, Backspace = Select, C = menu,
+//         Tab = fast forward on or off, R = auto battle on or off (in a battle), F2 = save state, F4 = load state, F3 = SGB border,
+//         F5 = hooks report, F6 = screen filter, F7 = HD-2D, F11 = full screen, Esc = SETTINGS, or back
 //   tests: --state FILE (start there), --hd2d, --size WxH, --shot N:PNG (save the picture after N
 //          frames shown, then quit)
 #include "core/gb.h"
@@ -22,6 +23,8 @@
 #include "app/assist.h"
 #include "ra/ra.h"
 #include "hd2d/hd2d.h"
+#include "hd2d/battle_fx.h"
+#include "hd2d/battle_ahead.h"
 #include "hd2d/world.h"
 #include "app/png.h"
 #include <SDL3/SDL.h>
@@ -44,7 +47,7 @@ static const char *const filter_names[FILTER_COUNT] = {"Screen filter off", "GBC
 typedef struct {
   bool integer_scale, smooth, resume, show_fps, sgb_border;
   int hooks;                 // HookMode
-  int ff_speed;              // frames per frame while fast-forwarding
+  int ff_speed;              // how many times as fast a battle runs once its button turns fast forward on
   int filter;                // FILTER_*
   bool instant_text;         // always, not only while L1 is held
   bool record_play;          // keep recordings of play for tests (app/assist.h)
@@ -57,19 +60,26 @@ typedef struct {
                              // the field menu in the top left as other Dragon Quest games have it)
   bool menu_party;           // HD menus: the field menu's party panel (pictures, names, levels)
   bool item_list;            // the whole bag on one page (HD menus); Select in the list sorts three ways
-  bool start_menu;           // Start (and the Thor's X) opens the field menu
   bool run;                  // B held with a direction runs on the field (assist.h run_wanted)
   bool seamless;             // HD displays: no pause between screens, every screen's people kept
   bool start_screen;         // a start screen at launch (CONTINUE, NEW GAME, SETTINGS), not straight back in
   bool night_menus;          // the port's panels dark with light letters, not the game's cream and black
+  int minimap;               // the gate floor's map in the lower right; -1: on where there is no second screen (overlays.h)
+  // a PC's window (desktop.h) and sound
+  bool full_screen;
+  int volume;                // 0 off, 1 low, 2 medium, 3 full
+  int win_w, win_h, win_x, win_y;   // 0 x 0: never opened yet
 } Settings;
+enum { WIN_NOWHERE = -100000 };
 
 enum { MENUS_GAME, MENUS_PANELS, MENUS_COMPACT };
 static Settings settings = {true, false, true, false, true, HOOK_ON, 4, FILTER_OFF, false, true, false, true,
-                            MENUS_COMPACT, false, true, true, true, true, true, false};
+                            MENUS_COMPACT, false, true, true, true, true, false, -1, false, 3, 0, 0, WIN_NOWHERE, WIN_NOWHERE};
 static SDL_GLContext gl_context;  // the renderer's context when it is SDL's OpenGL (ES) one: HD-2D draws in it
 enum { DISPLAY_ORIGINAL = 0, DISPLAY_HD2D = 1, DISPLAY_ENHANCED = 2 };   // settings.hd2d
-static float flat_alpha = 1;       // HD Enhanced: how far the picture is from the frame before to the last one
+static float picture_lag;          // how far the picture's moment is behind the last game frame, 0..1 of a frame (HD Enhanced)
+static float shown_x, shown_y;     // where the last picture's camera was, on the map (DWM_PACE_TRACE)
+static float fast_lag;             // the same while fast forwarding, else 0 (HD-2D)
 static bool hd2d_failed;
 static struct { long frame, hold; uint8_t buttons; } test_press[64];   // --press (test runs)
 static int test_presses;
@@ -91,6 +101,7 @@ static bool shot_done, shot_failed;
 // some pictures have no new game frame and the water has the time it would have; --replay NAME plays a
 // recording of play (NAME.state and NAME.inputs, app/assist.h) and ends with it; --skip N runs its
 // first N game frames without pictures; --flicker FILE logs every picture (tools/check_flicker.py)
+static bool was_rewinding;
 static double pace_hz;
 static bool pace_real;
 static Uint64 pace_now;
@@ -134,16 +145,20 @@ static bool write_file_safely(const char *path, const void *data, size_t n) {
   return SDL_RenamePath(tmp, path);
 }
 
+#include "app/controls.h"
+
 static void load_settings(void) {
   char path[1100];
   path_in_data(path, sizeof path, "settings.ini");
   size_t n;
   char *text = (char *)read_file(path, &n);
   if (!text) return;
+  bool start_menu_off = false;
   for (char *line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
     char key[64];
     int v;
     if (sscanf(line, "%63[^=]=%d", key, &v) != 2) continue;
+    if (controls_line(key, strchr(line, '=') + 1)) continue;
     if (!strcmp(key, "integer_scale")) settings.integer_scale = v;
     else if (!strcmp(key, "smooth")) settings.smooth = v;
     else if (!strcmp(key, "resume")) settings.resume = v;
@@ -158,28 +173,41 @@ static void load_settings(void) {
     else if (!strcmp(key, "menus")) settings.menus = v < MENUS_GAME || v > MENUS_COMPACT ? MENUS_COMPACT : v;
     else if (!strcmp(key, "menu_party")) settings.menu_party = v;
     else if (!strcmp(key, "item_list")) settings.item_list = v;
-    else if (!strcmp(key, "start_menu")) settings.start_menu = v;
+    else if (!strcmp(key, "start_menu")) start_menu_off = !v;   // (up to 0.1.7)
     else if (!strcmp(key, "run")) settings.run = v;
     else if (!strcmp(key, "seamless")) settings.seamless = v;
     else if (!strcmp(key, "start_screen")) settings.start_screen = v;
     else if (!strcmp(key, "night_menus")) settings.night_menus = v;
+    else if (!strcmp(key, "minimap")) settings.minimap = v < 0 ? -1 : v != 0;
+    else if (!strcmp(key, "full_screen")) settings.full_screen = v;
+    else if (!strcmp(key, "volume")) settings.volume = v < 0 || v > 3 ? 3 : v;
+    else if (!strcmp(key, "win_w")) settings.win_w = v;
+    else if (!strcmp(key, "win_h")) settings.win_h = v;
+    else if (!strcmp(key, "win_x")) settings.win_x = v;
+    else if (!strcmp(key, "win_y")) settings.win_y = v;
     else if (!strcmp(key, "filter")) settings.filter = v < 0 || v >= FILTER_COUNT ? FILTER_OFF : v;
   }
+  controls_loaded(start_menu_off);
   SDL_free(text);
 }
 
 static void save_settings(void) {
-  char path[1100], text[512];
+  char path[1100], text[3072];
   path_in_data(path, sizeof path, "settings.ini");
   int n = snprintf(text, sizeof text,
                    "integer_scale=%d\nsmooth=%d\nresume=%d\nshow_fps=%d\nsgb_border=%d\nhooks=%d\nff_speed=%d\nfilter=%d\n"
                    "instant_text=%d\nrecord_play=%d\nhd2d=%d\nparty_cards=%d\nmenus=%d\nmenu_party=%d\nitem_list=%d\n"
-                   "start_menu=%d\nrun=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\n",
+                   "run=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\nminimap=%d\n",
                    settings.integer_scale, settings.smooth, settings.resume, settings.show_fps, settings.sgb_border, settings.hooks,
                    settings.ff_speed, settings.filter, settings.instant_text,
                    settings.record_play, settings.hd2d, settings.party_cards, settings.menus, settings.menu_party,
-                   settings.item_list, settings.start_menu, settings.run, settings.seamless, settings.start_screen,
-                   settings.night_menus);
+                   settings.item_list, settings.run, settings.seamless, settings.start_screen,
+                   settings.night_menus, settings.minimap);
+#ifndef __ANDROID__
+  n += snprintf(text + n, sizeof text - (size_t)n, "full_screen=%d\nvolume=%d\nwin_w=%d\nwin_h=%d\nwin_x=%d\nwin_y=%d\n", settings.full_screen,
+                settings.volume, settings.win_w, settings.win_h, settings.win_x, settings.win_y);
+#endif
+  n += controls_write(text + n, sizeof text - (size_t)n);
   write_file_safely(path, text, (size_t)n);
 }
 
@@ -315,6 +343,8 @@ static bool apply_state(const uint8_t *buf, size_t n, bool reset_ra) {
   rec_stop();
   hook_c_abandon();                   // a C call parked in the old machine is gone with it
   world_reset();                      // the other screens' people are the old machine's
+  battle_ahead_stop();                // and what a battle's effect was about to do
+  battle_fx_moved = true;
   if (!gb_state_load(&gb, buf, n)) return false;
   gb.rom = rom;
   gb_sram_get(&gb, sram_last);
@@ -431,7 +461,7 @@ enum {
   // The activity was paused (Home, the app switcher): save and hold the game until it resumes. With
   // the panel showing on the lower screen the activity stays visible, so SDL never sends its own
   // background event; DwmActivity sends these instead.
-  CMD_SUSPEND, CMD_RESUME, CMD_RECORD_TOGGLE, CMD_HD2D_TOGGLE, CMD_FLAG,
+  CMD_SUSPEND, CMD_RESUME, CMD_RECORD_TOGGLE, CMD_HD2D_TOGGLE, CMD_FLAG, CMD_CONTROLS,
 };
 static bool suspended, resync;
 static bool flag_asked;          // HD-2D's flag mode in or out (F9, R3, the panel), done by the main loop
@@ -440,14 +470,28 @@ static bool flag_asked;          // HD-2D's flag mode in or out (F9, R3, the pan
 // values come from nativeSettings.
 enum { CMD_SET = 1000 };
 enum { SET_FF, SET_FF_SPEED, SET_FILTER, SET_SCALE, SET_SMOOTH, SET_BORDER, SET_FPS, SET_INSTANT, SET_RECORD,
-       SET_HOOKS, SET_HD2D, SET_CARDS, SET_MENUS, SET_MENU_PARTY, SET_ITEM_LIST, SET_START_MENU, SET_RUN,
-       SET_SEAMLESS, SET_START_SCREEN, SET_NIGHT_MENUS, SET_KEYS };
+       SET_HOOKS, SET_HD2D, SET_CARDS, SET_MENUS, SET_MENU_PARTY, SET_ITEM_LIST, SET_START_MENU_GONE, SET_RUN,
+       SET_SEAMLESS, SET_START_SCREEN, SET_NIGHT_MENUS, SET_MINIMAP, SET_KEYS };
 static void set_setting(int key, int value);
+static bool minimap_on(void);
 static bool start_active(void);   // the start screen is up (its machine is the pictures', not a place to keep)
 
 static SDL_Mutex *share_lock;    // guards what the panel reads and the command queue
 static int cmd_queue[32], cmd_count;
-static bool ff_latched, ff_held;
+static int ff_halves;            // fast forward's speed in halves (3: x1.5), 0 off; off at launch
+static Uint64 ff_off_at;         // when it was last turned off (now_ns): the card says x1 for a second
+static bool in_battle_now(void);
+static Uint64 now_ns(void);
+static void ff_set(int halves) {
+  if (ff_halves && !halves) ff_off_at = now_ns();
+  ff_halves = halves;
+}
+// its button (12-23, the user): on the field x1.5, x2, x4, off; in a battle on, at the battles' own speed, and off. A
+// speed goes on into a battle and out of it; one that is no step here goes off
+static void ff_press(void) {
+  if (in_battle_now()) ff_set(ff_halves ? 0 : settings.ff_speed * 2);
+  else ff_set(ff_halves == 0 ? 3 : ff_halves == 3 ? 4 : ff_halves == 4 ? 8 : 0);
+}
 static int state_slot = 1;
 
 // settings.hooks: 0 the original code, 1 (HOOK_ON) the converted routines verified in play
@@ -493,6 +537,9 @@ static bool load_place(const char *name) {
   }
   return load_state(name);
 }
+
+static void controls_open(void);
+static void states_open(void);
 
 static void run_command(int cmd) {
   // the start screen's machine is its pictures', never a game to keep
@@ -543,7 +590,7 @@ static void run_command(int cmd) {
     ra_reset();
     note("Reset", NULL);
     break;
-  case CMD_FF_TOGGLE: ff_latched = !ff_latched; note(ff_latched ? "Fast forward on" : "Fast forward off", NULL); break;
+  case CMD_FF_TOGGLE: ff_press(); break;      // (its card says so: overlays.h)
   case CMD_SCALE_TOGGLE:
     settings.integer_scale = !settings.integer_scale;
     save_settings();
@@ -567,7 +614,13 @@ static void run_command(int cmd) {
   case CMD_INSTANT_TEXT_TOGGLE:
     settings.instant_text = !settings.instant_text;
     save_settings();
-    note(settings.instant_text ? "Instant text always" : "Instant text while L1 is held", NULL);
+    if (settings.instant_text) note("Instant text always", NULL);
+    else {
+      char t[64];
+      const char *b = act_button(ACT_TEXT);
+      snprintf(t, sizeof t, b[0] ? "Instant text while %s is held" : "Instant text off", b);
+      note(t, NULL);
+    }
     break;
   case CMD_FILTER_NEXT:
     settings.filter = (settings.filter + 1) % FILTER_COUNT;
@@ -588,6 +641,7 @@ static void run_command(int cmd) {
     set_display(settings.hd2d == DISPLAY_ORIGINAL ? DISPLAY_ENHANCED : settings.hd2d == DISPLAY_ENHANCED ? DISPLAY_HD2D : DISPLAY_ORIGINAL);
     break;
   case CMD_FLAG: flag_asked = true; break;
+  case CMD_CONTROLS: controls_open(); break;
   case CMD_SUSPEND:
     if (suspended) break;
     rec_flush();
@@ -607,14 +661,14 @@ static void run_command(int cmd) {
 static void set_setting(int key, int value) {
   bool on = value != 0;
   switch (key) {
-  case SET_FF: if (ff_latched != on) run_command(CMD_FF_TOGGLE); break;
+  case SET_FF: ff_set(value < 3 ? 0 : value > 32 ? 32 : value); break;   // (in halves)
   case SET_FF_SPEED: {
     int v = value < 2 ? 2 : value > 16 ? 16 : value;
     if (v == settings.ff_speed) break;
     settings.ff_speed = v;
     save_settings();
     char t[40];
-    snprintf(t, sizeof t, "Fast forward %dx", v);
+    snprintf(t, sizeof t, "Fast forward in battles: x%d", v);
     note(t, NULL);
     break;
   }
@@ -645,6 +699,12 @@ static void set_setting(int key, int value) {
     save_settings();
     note(on ? "Status: party cards" : "Status: the classic bar", NULL);
     break;
+  case SET_MINIMAP:
+    if (minimap_on() == on && settings.minimap >= 0) break;
+    settings.minimap = on;
+    save_settings();
+    note(on ? "Minimap on gate floors" : "Minimap off", NULL);
+    break;
   case SET_MENUS:
     if (value < MENUS_GAME || value > MENUS_COMPACT || settings.menus == value) break;
     settings.menus = value;
@@ -660,8 +720,7 @@ static void set_setting(int key, int value) {
     note(on ? ON : OFF, NULL); \
     break;
   SET_BOOL(SET_MENU_PARTY, menu_party, "Field menu: party panel shown", "Field menu: party panel hidden")
-  SET_BOOL(SET_ITEM_LIST, item_list, "Items: the whole bag, Select sorts", "Items: the game's own list")
-  SET_BOOL(SET_START_MENU, start_menu, "Start and X open the menu", "A opens the menu, as the game does")
+  SET_BOOL(SET_ITEM_LIST, item_list, "Items: the whole bag", "Items: the game's own list")
   SET_BOOL(SET_RUN, run, "Hold B to run", "Running off")
   SET_BOOL(SET_SEAMLESS, seamless, "Seamless screens on", "Screens pause at the edge, as the game does")
   SET_BOOL(SET_START_SCREEN, start_screen, "Start screen at launch", "Straight back where you left off at launch")
@@ -785,65 +844,7 @@ static void build_ra_text(void) {
 
 // --- input -----------------------------------------------------------------------------------------
 
-static uint8_t keyboard_joy(void) {
-  const bool *k = SDL_GetKeyboardState(NULL);
-  uint8_t j = 0;
-  if (k[SDL_SCANCODE_X]) j |= JOY_A;
-  if (k[SDL_SCANCODE_Z]) j |= JOY_B;
-  if (k[SDL_SCANCODE_RETURN]) j |= JOY_START;
-  if (k[SDL_SCANCODE_BACKSPACE] || k[SDL_SCANCODE_RSHIFT]) j |= JOY_SELECT;
-  if (k[SDL_SCANCODE_UP]) j |= JOY_UP;
-  if (k[SDL_SCANCODE_DOWN]) j |= JOY_DOWN;
-  if (k[SDL_SCANCODE_LEFT]) j |= JOY_LEFT;
-  if (k[SDL_SCANCODE_RIGHT]) j |= JOY_RIGHT;
-  return j;
-}
-
-static uint8_t gamepad_joy(bool *ff, bool *rw, bool *quick_text, bool *turbo, bool *r3, bool *x) {
-  uint8_t j = 0;
-  int count = 0;
-  SDL_JoystickID *ids = SDL_GetGamepads(&count);
-  for (int i = 0; ids && i < count; i++) {
-    SDL_Gamepad *p = SDL_GetGamepadFromID(ids[i]);
-    if (!p) continue;
-    // face buttons by the letter printed on them (the Thor's A is the bottom one); X and Y are
-    // spare B and A
-    static const SDL_GamepadButton face[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
-                                              SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH};
-    for (int f = 0; f < 4; f++) {
-      if (!SDL_GetGamepadButton(p, face[f])) continue;
-      switch (SDL_GetGamepadButtonLabel(p, face[f])) {
-      case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_Y: case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE:
-      case SDL_GAMEPAD_BUTTON_LABEL_CROSS: j |= JOY_A; break;
-      case SDL_GAMEPAD_BUTTON_LABEL_X: *x = true; break;   // a spare B, or the menu (the main loop)
-      case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_SQUARE:
-      case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: j |= JOY_B; break;
-      default: j |= (f == 0 || f == 3) ? JOY_A : JOY_B; break;   // unlabelled: bottom A, right B
-      }
-    }
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_START)) j |= JOY_START;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_BACK)) j |= JOY_SELECT;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_UP)) j |= JOY_UP;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) j |= JOY_DOWN;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) j |= JOY_LEFT;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) j |= JOY_RIGHT;
-    int lx = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), ly = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
-    if (lx < -16000) j |= JOY_LEFT;
-    if (lx > 16000) j |= JOY_RIGHT;
-    if (ly < -16000) j |= JOY_UP;
-    if (ly > 16000) j |= JOY_DOWN;
-    if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000) *ff = true;
-    if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000) *rw = true;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) *quick_text = true;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) *turbo = true;
-    if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) *r3 = true;   // HD-2D's flag mode
-  }
-  SDL_free(ids);
-  // a stick held diagonally must not press opposite directions on the pad
-  if ((j & JOY_LEFT) && (j & JOY_RIGHT)) j &= (uint8_t)~(JOY_LEFT | JOY_RIGHT);
-  if ((j & JOY_UP) && (j & JOY_DOWN)) j &= (uint8_t)~(JOY_UP | JOY_DOWN);
-  return j;
-}
+#include "app/desktop.h"
 
 // --- drawing ---------------------------------------------------------------------------------------
 
@@ -1114,7 +1115,11 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
     int x0 = v->ui_rect[r].x0, y0 = v->ui_rect[r].y0, x1 = v->ui_rect[r].x1, y1 = v->ui_rect[r].y1;
     if (x0 == 0 && y0 == 0 && x1 == 19 && y1 == 5) {
       // the status window: border, a 5-tile column per monster (name; HP; MP)
-      float b = s * 0.72f;
+      float b = s * 0.72f, show = v->flat ? 1 : battle_fx.cards;    // (away while an effect plays on the enemies)
+      if (show < 0.05f) continue;
+      Uint8 solid;
+      SDL_GetTextureAlphaMod(hd2d_ui_tex, &solid);
+      SDL_SetTextureAlphaMod(hd2d_ui_tex, (Uint8)(solid * show));
       for (int k = 0; k < 3; k++) {
         float u, vv;
         // under the monster: just in front of its feet, on the ground
@@ -1136,6 +1141,7 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
         ui_piece(ren, c, 1, 5, 1, bx + 8 * b, by + 8 * b, b);       // the name
         ui_piece(ren, c, 3, 5, 2, bx + 8 * b, by + 2 * 8 * b, b);   // HP and MP
       }
+      SDL_SetTextureAlphaMod(hd2d_ui_tex, solid);
       continue;
     }
     if (no_message && is_battle_message(x0, y0, x1, y1)) continue;
@@ -1257,6 +1263,7 @@ static int font_code(char ch) {
   if (ch >= 'A' && ch <= 'Z') return 0x24 + ch - 'A';
   if (ch >= 'a' && ch <= 'z') return 0x3e + ch - 'a';
   switch (ch) {
+  case '\'': return 0x5c;
   case ',': return 0x5e;
   case '.': return 0x5f;
   case '!': return 0x63;
@@ -1309,25 +1316,40 @@ typedef struct {
   int values[4];
 } PageOpt;
 
-enum { PAGE_UPDATES = -100, PAGE_FLAGS = -101 };   // rows that do something instead of choosing a setting
+enum { PAGE_UPDATES = -100, PAGE_FLAGS = -101, PAGE_CONTROLS = -102, PAGE_ACCOUNT = -103, PAGE_STATES = -104, PAGE_QUIT = -106 };   // rows that do something instead of choosing a setting
+enum { PAGE_FULL = -200, PAGE_WINDOW = -201, PAGE_SOUND = -202 };   // a PC's own choices
 
 static const PageOpt page_opts[] = {
   {"Display", SET_HD2D, 3, {"Original", "HD Enhanced", "HD-2D"}, {DISPLAY_ORIGINAL, DISPLAY_ENHANCED, DISPLAY_HD2D}},
+#ifdef DESKTOP
+  {"Full screen", PAGE_FULL, 2, {"Off", "On"}, {0, 1}},
+  {"Window", PAGE_WINDOW, 4, {"800x720", "1280x720", "1600x900", "1920x1080"}, {0, 1, 2, 3}},
+  {"Sound", PAGE_SOUND, 4, {"Off", "Low", "Medium", "Full"}, {0, 1, 2, 3}},
+#endif
+  {"Controls", PAGE_CONTROLS, 1, {"Change"}, {0}},
+  {"Save states", PAGE_STATES, 1, {"Open"}, {0}},
   {"Menus", SET_MENUS, 3, {"Game", "Panels", "Compact"}, {MENUS_GAME, MENUS_PANELS, MENUS_COMPACT}},
   {"Menu party", SET_MENU_PARTY, 2, {"Hidden", "Shown"}, {0, 1}},
   {"Item list", SET_ITEM_LIST, 2, {"Game", "Whole bag"}, {0, 1}},
-  {"Menu button", SET_START_MENU, 2, {"A", "Start or X"}, {0, 1}},
   {"Hold B to run", SET_RUN, 2, {"Off", "On"}, {0, 1}},
   {"Seamless map", SET_SEAMLESS, 2, {"Off", "On"}, {0, 1}},
   {"Status", SET_CARDS, 2, {"Classic bar", "Cards"}, {0, 1}},
-  {"Instant text", SET_INSTANT, 2, {"Hold L1", "Always"}, {0, 1}},
+  {"Minimap", SET_MINIMAP, 2, {"Off", "On"}, {0, 1}},
+  {"Battle fast fwd", SET_FF_SPEED, 4, {"x2", "x3", "x4", "x8"}, {2, 3, 4, 8}},
+  {"Instant text", SET_INSTANT, 2, {"Hold", "Always"}, {0, 1}},
   {"Screen filter", SET_FILTER, 4, {"Off", "GBC", "Grid", "Screen"}, {FILTER_OFF, FILTER_COLOUR, FILTER_LCD, FILTER_GBC_SCREEN}},
   {"SGB border", SET_BORDER, 2, {"Off", "On"}, {0, 1}},
   {"Frame rate", SET_FPS, 2, {"Hidden", "Shown"}, {0, 1}},
   {"Start screen", SET_START_SCREEN, 2, {"Off", "On"}, {0, 1}},
   {"Menu colours", SET_NIGHT_MENUS, 2, {"Game", "Night"}, {0, 1}},
+#ifdef DESKTOP
+  {"Achievements", PAGE_ACCOUNT, 1, {"Sign in"}, {0}},
+  {"Flag reports", PAGE_FLAGS, 1, {"Open folder"}, {0}},
+  {"Quit", PAGE_QUIT, 1, {""}, {0}},
+#else
   {"Updates", PAGE_UPDATES, 1, {"Check now"}, {0}},
   {"Flag reports", PAGE_FLAGS, 1, {"Export"}, {0}},
+#endif
 };
 enum { PAGE_OPTS = sizeof page_opts / sizeof page_opts[0] };
 
@@ -1343,16 +1365,22 @@ static int page_value(int key) {
   case SET_MENUS: return settings.menus;
   case SET_MENU_PARTY: return settings.menu_party;
   case SET_ITEM_LIST: return settings.item_list;
-  case SET_START_MENU: return settings.start_menu;
   case SET_RUN: return settings.run;
   case SET_SEAMLESS: return settings.seamless;
   case SET_CARDS: return settings.party_cards;
+  case SET_MINIMAP: return minimap_on();
+  case SET_FF_SPEED: return settings.ff_speed;
   case SET_INSTANT: return settings.instant_text;
   case SET_FILTER: return settings.filter;
   case SET_BORDER: return settings.sgb_border;
   case SET_FPS: return settings.show_fps;
   case SET_START_SCREEN: return settings.start_screen;
   case SET_NIGHT_MENUS: return settings.night_menus;
+#ifdef DESKTOP
+  case PAGE_FULL: return settings.full_screen;
+  case PAGE_WINDOW: return window_index();
+  case PAGE_SOUND: return settings.volume;
+#endif
   default: return 0;
   }
 }
@@ -1397,8 +1425,66 @@ static void export_flags_now(void) {
 #ifdef __ANDROID__
   call_activity_static("exportFlagsNow");
 #else
-  note("Flag reports are in the data folder's hd2d-reports.", NULL);
+  char p[1100], url[1200];
+  path_in_data(p, sizeof p, "hd2d-reports");
+  SDL_CreateDirectory(p);
+  snprintf(url, sizeof url, "file:///%s", p);
+  for (char *q = url; *q; q++) if (*q == '\\') *q = '/';
+  if (!SDL_OpenURL(url)) note("The reports' folder:", p);
 #endif
+}
+
+static bool menus_up(void);
+static bool pages_input(uint8_t pressed);
+static void pages_draw(SDL_Renderer *ren, int w, int h);
+static bool start_active(void);
+#ifdef DESKTOP
+static void login_open(void);
+
+// a PC's own rows: true when the row was one
+static bool page_desktop(const PageOpt *o, int d) {
+  int next = o->values[(page_index(o) + d + o->n) % o->n];
+  switch (o->key) {
+  case PAGE_FULL: if (!full_screen()) window_keep(); full_screen_set(next != 0); break;
+  case PAGE_WINDOW: window_set(next, d); break;
+  case PAGE_SOUND: settings.volume = next; volume_set(); break;
+  case PAGE_ACCOUNT: {
+    char user[64], msg[128];
+    if (d < 0) return true;
+    if (ra_login_state(user, sizeof user, msg, sizeof msg) == RA_LOGGED_IN) ra_logout(), note("Signed out", NULL);
+    else login_open();
+    return true;
+  }
+  case PAGE_QUIT: if (d > 0) quit_asked = true; return true;
+  default: return false;
+  }
+  save_settings();
+  return true;
+}
+static const char *page_text_pc(const PageOpt *o, char *buf, size_t size) {
+  if (o->key == PAGE_WINDOW && window_index() < 0) {
+    int w = settings.win_w, h = settings.win_h;
+    if (app_win && !full_screen()) SDL_GetWindowSize(app_win, &w, &h);
+    snprintf(buf, size, "%dx%d", w, h);
+    return buf;
+  }
+  if (o->key == PAGE_ACCOUNT) {
+    char user[64], msg[128];
+    return ra_login_state(user, sizeof user, msg, sizeof msg) == RA_LOGGED_IN ? "Sign out" : "Sign in";
+  }
+  return o->names[page_index(o)];
+}
+#else
+static bool page_desktop(const PageOpt *o, int d) { (void)o, (void)d; return false; }
+static const char *page_text_pc(const PageOpt *o, char *buf, size_t size) { (void)buf, (void)size; return o->names[page_index(o)]; }
+#endif
+// what a row shows, where that isn't one of its names
+static const char *page_text(const PageOpt *o, char *buf, size_t size) {
+  if (o->key != SET_INSTANT || settings.instant_text) return page_text_pc(o, buf, size);
+  const char *b = act_button(ACT_TEXT);
+  if (!b[0]) return "Off";
+  snprintf(buf, size, "Hold %s", b);
+  return buf;
 }
 
 static void settings_page_input(uint8_t pressed) {
@@ -1408,6 +1494,9 @@ static void settings_page_input(uint8_t pressed) {
   int d = (pressed & (JOY_RIGHT | JOY_A)) ? 1 : (pressed & JOY_LEFT) ? -1 : 0;
   if (d) {
     const PageOpt *o = &page_opts[spage.sel];
+    if (o->key == PAGE_CONTROLS) { if (d > 0) controls_open(); return; }
+    if (o->key == PAGE_STATES) { if (d > 0) states_open(); return; }
+    if (page_desktop(o, d)) return;
     if (o->key == PAGE_UPDATES || o->key == PAGE_FLAGS) {
       if (d > 0) (o->key == PAGE_UPDATES ? check_updates_now : export_flags_now)();
     } else set_setting(o->key, o->values[(page_index(o) + d + o->n) % o->n]);
@@ -1415,19 +1504,28 @@ static void settings_page_input(uint8_t pressed) {
 }
 
 // The buttons on their way to the game (each display frame, before the game frames): the SETTINGS
-// page takes them all while it's up; Start or X opens the field menu where A would (X is a spare B
-// otherwise); Select in the item list sorts the bag the next of three ways. A button that did one
+// page takes them all while it's up; the field menu's button (Start or X, unless the player chose others) opens
+// it where A would; Select in the item list sorts the bag the next of three ways. A button that did one
 // of these doesn't reach the game until it is let go.
 static bool start_active(void);
 static void start_input(uint8_t pressed);
 
-static void game_buttons(uint8_t *joy, bool x) {
+// (`menu`: the field menu's button is held; `spare_b`: one that is nothing else, a B where no menu opens)
+static void game_buttons(uint8_t *joy, bool menu, bool spare_b) {
   static uint8_t was, held_mask;
-  static bool x_was;
-  uint8_t j = (uint8_t)(*joy | (x ? JOY_B : 0));
+  static bool menu_was;
+  uint8_t j = (uint8_t)(*joy | (spare_b ? JOY_B : 0));
   uint8_t pressed = (uint8_t)(j & ~was);
-  bool x_new = x && !x_was;
-  was = j, x_was = x;
+  bool menu_new = menu && !menu_was;
+  was = j, menu_was = menu;
+  if (menus_up()) {
+    // the keyboard's, the mouse's and a finger's presses come as events (menu_event); its keys still down when the
+    // menu closes are held back from the game
+    pressed |= menu_keys;
+    j |= menu_kb, was = j;
+  }
+  menu_keys = 0;
+  if (pages_input(pressed)) { held_mask = j; *joy = 0; return; }
   if (spage.on || start_active()) {
     if (spage.on) settings_page_input(pressed);
     else start_input(pressed);
@@ -1436,7 +1534,7 @@ static void game_buttons(uint8_t *joy, bool x) {
     return;
   }
   if (rom && rom_is_usa) {
-    if (settings.start_menu && ((pressed & JOY_START) || x_new) && field_menu_allowed(&gb)) {
+    if (menu_new && field_menu_allowed(&gb)) {
       menu_open_due = true;
       held_mask |= (uint8_t)(j & (JOY_START | JOY_B));
     } else if ((pressed & JOY_SELECT) && field_menu_up(&gb) && gb.mem[W_FIELD_MENU_STATE] == 2) {
@@ -1455,6 +1553,8 @@ static void game_buttons(uint8_t *joy, bool x) {
   *joy = (uint8_t)(j & ~held_mask);
 }
 
+#define KEYS_CHANGE keys_line("+Left Right change")
+
 static void settings_page_draw(SDL_Renderer *ren, int w, int h) {
   if (!spage.on || !ensure_font(ren)) return;
   float g = h / 48.0f, pitch = g * 1.55f, m = h * 0.03f;
@@ -1462,6 +1562,7 @@ static void settings_page_draw(SDL_Renderer *ren, int w, int h) {
   SDL_FRect r = {m, m, pw, ph};
   float u = g / 8;
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+  hit_clear();
   dq_window(ren, r, g / 8, 6 * u);
   float x = r.x + g, y = r.y + pitch * 0.6f;
   ink(font_tex, TH.head);
@@ -1470,15 +1571,17 @@ static void settings_page_draw(SDL_Renderer *ren, int w, int h) {
   y += pitch * 1.3f;
   for (int i = 0; i < PAGE_OPTS; i++, y += pitch) {
     const PageOpt *o = &page_opts[i];
-    if (i == spage.sel)
-      round_rect(ren, (SDL_FRect){r.x + g * 0.4f, y - (pitch - g) / 2, r.w - g * 0.8f, pitch}, 3 * u, TH.lit);
+    SDL_FRect row = {r.x + g * 0.4f, y - (pitch - g) / 2, r.w - g * 0.8f, pitch};
+    char buf[32];
+    hit_add(row, i, 0);
+    if (i == spage.sel) round_rect(ren, row, 3 * u, TH.lit);
     card_text(ren, o->label, x, y, g, false);
-    const char *v = o->names[page_index(o)];
+    const char *v = page_text(o, buf, sizeof buf);
     card_text(ren, v, r.x + r.w - g, y, g, true);
   }
   y += pitch * 0.3f;
   ink(font_tex, TH.quiet);
-  card_text(ren, "Left Right change  B back", x, y, g * 0.75f, false);
+  card_text(ren, KEYS_CHANGE, x, y, g * 0.75f, false);
   SDL_SetTextureColorMod(font_tex, 255, 255, 255);
 }
 
@@ -1511,7 +1614,7 @@ static void bag_list_draw(SDL_Renderer *ren, const SDL_FRect *r, int w) {
   dq_window(ren, p, us, settings.night_menus ? 5 * u : 3 * us);
   static const char *const order[BAG_SORTS] = {"by number", "by name", "most held"};
   char head[48];
-  snprintf(head, sizeof head, "Select sorts%s%s", bag_sort_shown >= 0 ? ": " : "", bag_sort_shown >= 0 ? order[bag_sort_shown] : "");
+  snprintf(head, sizeof head, "%s%s%s%s", act_button(ACT_SELECT), act_button(ACT_SELECT)[0] ? " sorts" : "", bag_sort_shown >= 0 && act_button(ACT_SELECT)[0] ? ": " : "", bag_sort_shown >= 0 ? order[bag_sort_shown] : "");
   float g = 5 * us;
   ink(font_tex, TH.quiet);
   card_text(ren, head, p.x + 7 * us, p.y + 7 * us, g, false);
@@ -2092,6 +2195,8 @@ static bool full_strip(void) {
   return true;
 }
 
+static SDL_FRect strip_shown;   // where it is in this picture (the minimap stands clear of it)
+
 // the strip's window: cols x rows tiles, padded, at the bottom middle (over `above`, the message
 // window's top, when there is one); *us the display pixels a game pixel there
 static SDL_FRect party_strip_rect(int cols, int rows, int w, int h, float *us_out, float above) {
@@ -2226,7 +2331,9 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   UiPanel msg = {0}, ans[4];
   int nans = 0;
   bool has_msg = false;
-  for (int k = 0; styled && k < np && !has_msg; k++)
+  // (the player's own page under the commands, wFieldMenuShowPlayerInfo, has the party's lines where a message would be)
+  bool own_page = menu && gb.mem[W_FIELD_MENU_STATE] <= 2 && gb.mem[W_MENU_PLAYER_INFO];
+  for (int k = 0; styled && !own_page && k < np && !has_msg; k++)
     if (is_message_panel(&pan[k])) msg = pan[k], has_msg = true;
   if (has_msg) {
     int kept = 0;
@@ -2278,12 +2385,14 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
       ux = strip_us >= 2 ? roundf(strip_us / 3) : strip_us / 3;
       dq_window(ren, strip_box, strip_us, settings.night_menus ? 5 * ux : 3 * strip_us);
       SDL_RenderTexture(ren, full_tex, NULL, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 7 * strip_us, STRIP_W * strip_us, STRIP_H * strip_us});
+      strip_shown = strip_box;
     } else if (layer_copy(ren, &strip_tex, px, FB_W, FB_H)) {
       strip_box = party_strip_rect(c1 - c0 + 1, r1 - r0 + 1, w, h, &strip_us, above);
       ux = strip_us >= 2 ? roundf(strip_us / 3) : strip_us / 3;
       dq_window(ren, strip_box, strip_us, settings.night_menus ? 5 * ux : 3 * strip_us);
       SDL_FRect src = {c0 * 8.0f, r0 * 8.0f, (c1 - c0 + 1) * 8.0f, (r1 - r0 + 1) * 8.0f};
       SDL_RenderTexture(ren, strip_tex, &src, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 7 * strip_us, src.w * strip_us, src.h * strip_us});
+      strip_shown = strip_box;
     }
     // the layer's own drawing leaves it out
     int y0 = (strip.y0 + 1) / 8 * 8;
@@ -2358,12 +2467,15 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   }
   if (party_pic) menu_party_draw(ren, party_pic, &r, h);
   if (whole_bag) bag_list_draw(ren, &r, w);
-  if (styled && commands && ensure_font(ren)) {
+  if (styled && commands && ensure_font(ren) && !own_page) {      // (the player's own page has lines there)
     float us = r.w / FB_W, u = us / 3;
-    SDL_FRect t = {r.x + 2 * us, r.y + 40 * us, 16 * 6 * us + 14 * us, 20 * us};
+    char hint[48];
+    snprintf(hint, sizeof hint, "%s: Settings", act_button(ACT_SELECT));
+    if (hint[0] == ':') snprintf(hint, sizeof hint, "Settings: under OPTN");
+    SDL_FRect t = {r.x + 2 * us, r.y + 40 * us, strlen(hint) * 6 * us + 14 * us, 20 * us};
     dq_window(ren, t, us, settings.night_menus ? 4 * u : 3 * us);
     ink(font_tex, TH.quiet);
-    card_text(ren, "Select: Settings", t.x + 7 * us, t.y + 7 * us, 6 * us, false);
+    card_text(ren, hint, t.x + 7 * us, t.y + 7 * us, 6 * us, false);
     SDL_SetTextureColorMod(font_tex, 255, 255, 255);
   }
   if (has_msg) {
@@ -2477,11 +2589,15 @@ static void party_cards(SDL_Renderer *ren, int w, int h) {
   }
 }
 
+static void plain_text(SDL_Renderer *ren, const char *t, float x, float y, float size, const uint8_t c[3]);
+#include "app/overlays.h"
+
 // The field in 3D over the whole screen, and what the game draws over the field (its windows, the
 // status bar) flat on top, where the flat picture would have it. False, and nothing drawn, outside
 // the field or without the GL it needs: the caller draws the flat picture.
 static int gl_box_x, gl_box_y, gl_out_h;   // HD-2D into a box of the start screen (0: the window)
 
+static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h);
 static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game) {
   if (settings.hd2d != DISPLAY_HD2D || !gl_context || hd2d_failed) return false;
   if (!hd2d_scene && !(hd2d_scene = calloc(1, sizeof *hd2d_scene))) return false;
@@ -2490,10 +2606,12 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   static Uint64 since, build_ns, draw_ns, frames;
   Uint64 t0 = SDL_GetTicksNS();
   hd2d_scene->time = (float)((double)now_ns() / 1e9);
+  hd2d_scene->lag = fast_lag;
   // (the field menu draws its own party where the status bar was: not hidden then)
   hd2d_scene->hide_status = settings.party_cards && !(rom && rom_is_usa && field_menu_up(&gb));
   int built = hd2d_scene_build(hd2d_scene, &gb, gbc_colour);
   if (!built) return false;
+  battle_fx_update(hd2d_scene, &gb);
   Uint64 t1 = SDL_GetTicksNS();
   build_ns += t1 - t0;
   if (!since) since = t0;
@@ -2510,6 +2628,7 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     note("HD-2D needs OpenGL ES 3", NULL);
     return false;
   }
+  shown_x = hd2d_scene->focus_x, shown_y = hd2d_scene->focus_z;
   bool drawn = hd2d_gl_draw(hd2d_scene, gl_box_x, gl_box_y, w, h, gl_out_h ? gl_out_h : h);
   Uint64 t2 = SDL_GetTicksNS();
   draw_ns += t2 - t1;
@@ -2518,8 +2637,9 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     SDL_Log("hd2d: slow frame %llu: scene %.1f ms, draw %.1f ms (%s)", (unsigned long long)gb.frame_count,
             (t1 - t0) / 1e6, (t2 - t1) / 1e6, built == HD2D_HELD ? "held" : "built");
   if (!drawn) return false;
-  if (built == HD2D_BUILT && cards_shown(hd2d_scene)) party_cards(ren, w, h);
+  if (built == HD2D_BUILT && cards_shown(hd2d_scene)) party_cards(ren, w, h), cards_drawn = true;
   bool in_battle = hd2d_scene->battle > 0 && hd2d_scene->ui_rects > 0;
+  if (in_battle && built == HD2D_BUILT) enemy_names(ren, hd2d_scene, w, h);
   if (hd2d_scene->ui_any) {
     if (!hd2d_ui_tex) {
       hd2d_ui_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
@@ -2712,7 +2832,7 @@ static void battle_paper(uint8_t out[3]) {
 // share a kind: the species' name, then a number, 1 for the first, when another enemy has the same species;
 // WriteBattlerName / AppendEnemyNameSuffix), as glyph codes; 0 when it has none
 static int enemy_name(int s, uint8_t *out, int max) {
-  int sp = gb.mem[0xdc3c + s], count = (gb.mem[0xda02] & 3) + 1;
+  int sp = ram1((uint16_t)(0xdc3c + s)), count = (ram1(0xda02) & 3) + 1;
   if (sp == 0xff || !rom) return 0;
   const char *t = panel_species_name(&gb, sp);
   int n = 0;
@@ -2723,9 +2843,70 @@ static int enemy_name(int s, uint8_t *out, int max) {
   int before = 0;
   bool shared = false;
   for (int k = 4; k < 4 + count && k < 8; k++)
-    if (k != s && gb.mem[0xdc3c + k] == sp) shared = true, before += k < s;
+    if (k != s && ram1((uint16_t)(0xdc3c + k)) == sp) shared = true, before += k < s;
   if (shared && n < max) out[n++] = (uint8_t)(0x0b + before);   // the game's own: glyph $0b on ("Slime1", "Slime2")
   return n;
+}
+
+// HD-2D: each enemy's name over its head, the letters alone in a dark outline, coloured by its health as
+// the later Dragon Quest games do: white, yellow from half of its HP down, orange from a quarter down. Away
+// while a blow or an effect plays on the enemies (battle_fx.names), back in its new colour. A name that
+// would touch one already placed goes up over it.
+static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
+  static const uint8_t colours[3][3] = {{255, 255, 255}, {255, 232, 48}, {255, 140, 40}};
+  // how tall each one's picture is, the taller of its two frames: the name stays where it is as it moves
+  static int tall[3], of[3];
+  for (int k = 0; k < 3; k++) {
+    int sp = ram1((uint16_t)(0xdc40 + k)) + 1, t = v->card_sprite[4 + k] < 0 ? 0 : battle_fx_tall(v, 4 + k);
+    if (of[k] != sp || v->battle < 0.1f) of[k] = sp, tall[k] = 0;
+    if (t > tall[k]) tall[k] = t;
+  }
+  // a blow shown here takes the HP only when the game has said so: that one's name waits for it (one struck
+  // down doesn't come back for a moment)
+  static float there[3], last;
+  float dt = v->time - last;
+  last = v->time;
+  for (int k = 0; k < 3; k++) {
+    if (battle_fx_told(4 + k, (long)gb.frame_count)) there[k] = 0;
+    else there[k] = dt < 0 || dt > 0.5f ? 1 : fminf(1, there[k] + dt * 6);
+  }
+  float all = battle_fx.names * fminf(1, fmaxf(0, (v->battle - 0.7f) / 0.3f)) * (1 - fminf(1, fmaxf(0, v->crumble)));
+  if (all < 0.02f || !rom_is_usa || !ensure_font(ren)) return;
+  float us = fmaxf(1, roundf(h / 300.0f)), g = 8 * us, m = h * 0.02f;   // (about the party's names' size)
+  SDL_FRect placed[3];
+  int np = 0;
+  for (int s = 4; s < 7; s++) {
+    int i = v->card_sprite[s];
+    if (i < 0) continue;
+    const Hd2dSprite *o = &v->sprite[i];
+    float a = all * there[s - 4] * fminf(1, fmaxf(0, o->alpha)), u, vv;
+    int hp = ram16((uint16_t)(0xdba3 + 2 * s)), max = ram16((uint16_t)(0xdbb3 + 2 * s));   // wBattlerHP, wBattlerMaxHP
+    uint8_t name[24];
+    int n = enemy_name(s, name, (int)sizeof name);
+    if (a < 0.02f || !n || max <= 0 || hp <= 0) continue;
+    if (!hd2d_gl_project(battle_fx_home[s][0], o->rise + tall[s - 4] + 4, battle_fx_home[s][1], &u, &vv)) continue;
+    SDL_FRect p = {roundf(fminf(fmaxf(m, u * w - n * g / 2), w - m - n * g)), roundf(fmaxf(m, vv * h - g)), n * g, g};
+    // clear of the names already placed: up over them, or under them where the picture's top is in the way
+    for (int tries = 0, k = 0, dir = -1; k < np && tries < 12; k++) {
+      const SDL_FRect *q = &placed[k];
+      if (p.x >= q->x + q->w + g / 2 || q->x >= p.x + p.w + g / 2 || p.y >= q->y + g + 2 * us || q->y >= p.y + g + 2 * us) continue;
+      if (dir < 0 && q->y - g - 3 * us < m) dir = 1;
+      p.y = q->y + dir * (g + 3 * us);
+      tries++, k = -1;
+    }
+    placed[np++] = p;
+    const uint8_t *c = colours[hp * 4 <= max ? 2 : hp * 2 <= max ? 1 : 0];
+    SDL_SetTextureAlphaMod(font_tex, (Uint8)(a * a * 255));      // (the outline is eight copies: it would stay behind)
+    SDL_SetTextureColorMod(font_tex, 20, 16, 28);
+    for (int k = 0; k < n; k++)
+      for (int d = 0; d < 9; d++)
+        if (d != 4) glyph(ren, name[k], p.x + k * g + (d % 3 - 1) * us, p.y + (d / 3 - 1) * us, g);
+    SDL_SetTextureAlphaMod(font_tex, (Uint8)(a * 255));
+    SDL_SetTextureColorMod(font_tex, c[0], c[1], c[2]);
+    for (int k = 0; k < n; k++) glyph(ren, name[k], p.x + k * g, p.y, g);
+    SDL_SetTextureColorMod(font_tex, 255, 255, 255);
+    SDL_SetTextureAlphaMod(font_tex, 255);
+  }
 }
 
 // each enemy's name on a small plate over its card (the message window's speaker plate), fading
@@ -2964,7 +3145,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   // own for its place between game frames (a follower doesn't move as the player does: it starts,
   // stops and turns later, so it can't take the player's step)
   enum { MEMBERS = 4 };
-  static struct { uint64_t frame; float cx[2], cy[2], px[2], py[2], mx[2][MEMBERS], my[2][MEMBERS]; bool ok, mok[2][MEMBERS]; } cam;
+  static struct { uint64_t frame, before; float cx[2], cy[2], px[2], py[2], mx[2][MEMBERS], my[2][MEMBERS]; bool ok, mok[2][MEMBERS]; } cam;
   if (v->flat_battle) {
     cam.ok = false;                   // (back on the field the camera starts again on the player)
     flat_battle_draw(ren, v, w, h);
@@ -2993,7 +3174,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     cam.cx[0] = jump ? cx : cam.cx[1], cam.cy[0] = jump ? cy : cam.cy[1];
     cam.px[0] = jump ? px : cam.px[1], cam.py[0] = jump ? py : cam.py[1];
     cam.cx[1] = cx, cam.cy[1] = cy, cam.px[1] = px, cam.py[1] = py;
-    cam.frame = gb.frame_count, cam.ok = true;
+    cam.before = cam.ok ? cam.frame : gb.frame_count, cam.frame = gb.frame_count, cam.ok = true;
   }
   if (getenv("DWM_FLAT_TRACE")) {
     static uint64_t traced = ~0ull;
@@ -3005,8 +3186,10 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
       fprintf(stderr, "\n");
     }
   }
-  float a = flat_alpha;
+  // (two game frames in this picture: from the one before them)
+  float a = 1 - picture_lag / (cam.frame > cam.before ? (float)(cam.frame - cam.before) : 1);
   float cx = cam.cx[0] + (cam.cx[1] - cam.cx[0]) * a, cy = cam.cy[0] + (cam.cy[1] - cam.cy[0]) * a;
+  shown_x = cx, shown_y = cy;
   float mdx[MEMBERS], mdy[MEMBERS];
   for (int k = 0; k < MEMBERS; k++) {
     bool both = cam.mok[0][k] && cam.mok[1][k];
@@ -3048,7 +3231,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     if (v->flat_bg_master) flat_map(ren, flat_tex[pass + 1], v, ox, oy, s, tw, th);
     if (pass == 0 && flat_fit) title_monsters(ren, v, ox, oy, s);
   }
-  if (!flat_fit && cards_shown(v)) party_cards(ren, w, h);
+  if (!flat_fit && cards_shown(v)) party_cards(ren, w, h), cards_drawn = true;
   // the game's windows and status bar, where the game's own picture has them
   if (v->ui_any && !flat_fit) {
     if (!hd2d_ui_tex) {
@@ -3165,8 +3348,9 @@ static void flag_draw(SDL_Renderer *ren, int w, int h) {
   }
   if (!flag.choosing) {
     char line[120];
-    if (flag.saved) snprintf(line, sizeof line, "FLAG A TILE   d-pad: move   A: what's wrong?   B: leave   (%d saved)", flag.saved);
-    else snprintf(line, sizeof line, "FLAG A TILE   d-pad: move   A: what's wrong?   B: leave");
+    int at = snprintf(line, sizeof line, "FLAG A TILE   d-pad: move   %s: what's wrong?", act_button(ACT_A));
+    at += snprintf(line + at, sizeof line - (size_t)at, "   %s: leave", act_button(ACT_B));
+    if (flag.saved) snprintf(line + at, sizeof line - (size_t)at, "   (%d saved)", flag.saved);
     float len = (float)strlen(line) * 8 + 24;
     SDL_FRect box = {(bw - len) / 2, bh - 30, len, 20};
     SDL_SetRenderDrawColor(ren, 16, 16, 40, 225);
@@ -3199,7 +3383,10 @@ static void flag_draw(SDL_Renderer *ren, int w, int h) {
       SDL_RenderDebugText(ren, box.x + 16, y, flag_labels[i]);
     }
     SDL_SetRenderDrawColor(ren, 160, 160, 200, 255);
-    SDL_RenderDebugText(ren, box.x + 16, box.y + 12 + (FLAG_REASONS + 3) * 14, "A: save   B: back");
+    char keys[80];
+    int kn = snprintf(keys, sizeof keys, "%s: save", act_button(ACT_A));
+    snprintf(keys + kn, sizeof keys - (size_t)kn, "   %s: back", act_button(ACT_B));
+    SDL_RenderDebugText(ren, box.x + 16, box.y + 12 + (FLAG_REASONS + 3) * 14, keys);
   }
   SDL_SetRenderScale(ren, 1, 1);
 }
@@ -3293,7 +3480,11 @@ static void flag_frame(SDL_Renderer *ren, SDL_Texture *tex, uint8_t joy) {
 // START_WARN: a new game while there is an old one; START_GO: the game's own title and menu run unseen
 enum { START_PREP, START_TITLE, START_MAIN, START_VISUAL, START_RA, START_WARN, START_GO };
 // the start menu's rows (VS MODE and BREEDING can't be chosen yet)
+#ifdef DESKTOP
+enum { ITEM_CONTINUE, ITEM_NEW, ITEM_VS, ITEM_BREED, ITEM_SETTINGS, ITEM_QUIT, START_ITEMS };
+#else
 enum { ITEM_CONTINUE, ITEM_NEW, ITEM_VS, ITEM_BREED, ITEM_SETTINGS, START_ITEMS };
+#endif
 // what START_GO goes to: the opening; the game saved in the Journal; that one, to keep it, and then the opening
 enum { GO_NEW = 1, GO_JOURNAL, GO_KEEP };
 static struct {
@@ -3568,7 +3759,7 @@ static void start_go_run(void) {
         if (start.go == GO_JOURNAL) note("Back at your last Journal entry", NULL);
         else if (start.slot > 0) {
           char line[64];
-          snprintf(line, sizeof line, "Your old game is in state slot %d", start.slot);
+          snprintf(line, sizeof line, "Your old game is in state slot %d", start.slot);   // (Settings, Save states)
           note(line, NULL);
         }
       }
@@ -3896,6 +4087,14 @@ static void page_line(SDL_Renderer *ren, SDL_FRect p, float y, float g, const ch
   }
 }
 
+#ifdef DESKTOP
+#define SETTINGS_ABOUT "Every option. While you play, Esc opens them."
+#define RA_ABOUT "Casual mode: save states and fast forward stay on. You can sign in or out later in Settings."
+#else
+#define SETTINGS_ABOUT "Every option, also in the field menu, under OPTN."
+#define RA_ABOUT "Casual mode: save states and fast forward stay on. You can sign in or out later on the RA page of the lower screen."
+#endif
+
 static void start_draw_page(SDL_Renderer *ren, int w, int h, float m) {
   if (settings.night_menus) SDL_SetRenderDrawColor(ren, 9, 11, 19, 255);
   else SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
@@ -3962,28 +4161,30 @@ static void start_draw_page(SDL_Renderer *ren, int w, int h, float m) {
   ink(font_tex, TH.ink);
   y += text_wrapped(ren, line, p.x + g3 * 1.5f, y, g3, g3 * 1.7f, (int)cols) * g3 * 1.7f;
   ink(font_tex, TH.quiet);
-  y += text_wrapped(ren, "Casual mode: save states, rewind and fast forward stay on. You can sign in or out later on the RA page of the lower screen.",
+  y += text_wrapped(ren, RA_ABOUT,
                     p.x + g3 * 1.5f, y + g3 * 0.4f, g3, g3 * 1.7f, (int)cols) * g3 * 1.7f + g3 * 1.4f;
   for (int i = 0; i < 2; i++) {
     bool sel = i == start.sel, can = !(i == 0 && st == RA_LOGGING_IN);
-    if (sel) round_rect(ren, (SDL_FRect){p.x + g3, y - g3 * 0.45f, p.w - 2 * g3, g3 * 1.9f}, g3 * 0.5f, TH.lit);
+    SDL_FRect at = {p.x + g3, y - g3 * 0.45f, p.w - 2 * g3, g3 * 1.9f};
+    hit_add(at, i, 0);
+    if (sel) round_rect(ren, at, g3 * 0.5f, TH.lit);
     ink(font_tex, can ? TH.ink : TH.quiet);
     card_text(ren, rows[i], p.x + g3 * 1.8f, y, g3, false);
     y += g3 * 2.4f;
   }
   SDL_SetTextureColorMod(font_tex, 255, 255, 214);
-  const char *keys = "A choose  B back";
+  const char *keys = keys_line("choose");
   card_text(ren, keys, w / 2.0f - strlen(keys) * g3 / 2, h - m - g3, g3, false);
   SDL_SetTextureColorMod(font_tex, 255, 255, 255);
 }
 
 // The app's version for the start screen's top left: the Android package's (DwmActivity.appVersion),
-// "dev" in a desktop build
+// CMakeLists.txt's (the same number) in a desktop build
 static const char *app_version(void) {
   static char v[32];
   if (v[0]) return v;
 #ifndef __ANDROID__
-  snprintf(v, sizeof v, "dev");
+  snprintf(v, sizeof v, "v%s, PC", DWM_VERSION);
 #else
   JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
   jobject act = (jobject)SDL_GetAndroidActivity();
@@ -4088,13 +4289,19 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
       text_wrapped(ren, t, x, y, g3, g3 * 1.6f, cols);
       y += g3 * 1.6f * lines + g2 * 0.4f;
     }
-    static const char *const items[START_ITEMS] = {"Continue", "New game", "VS Mode", "Breeding", "Settings"};
+    static const char *const items[START_ITEMS] = {"Continue", "New game", "VS Mode", "Breeding", "Settings",
+#ifdef DESKTOP
+                                                    "Quit"
+#endif
+    };
     static const char *const answers[2] = {"No, go back", "Yes, new game"};
     for (int i = 0; i < rows; i++) {
       const char *t = warn ? answers[i] : items[i];
       bool soon = !warn && (i == ITEM_VS || i == ITEM_BREED);
       bool can = warn || (!soon && (i != ITEM_CONTINUE || start_can_continue()));
-      if (i == start.sel) round_rect(ren, (SDL_FRect){x - g2 * 0.5f, y - g2 * 0.35f, p.w - g2, g2 * 1.65f}, g3 * 0.6f, TH.lit);
+      SDL_FRect line = {x - g2 * 0.5f, y - g2 * 0.35f, p.w - g2, g2 * 1.65f};
+      if (can) hit_add(line, i, 0);
+      if (i == start.sel) round_rect(ren, line, g3 * 0.6f, TH.lit);
       ink(font_tex, TH.ink);
       if (!can) SDL_SetTextureAlphaMod(font_tex, 95);   // greyed out
       card_text(ren, t, x, y, g2, false);
@@ -4106,12 +4313,15 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
     ink(font_tex, TH.quiet);
     if (!warn) {
       const char *about = start.sel == ITEM_NEW ? "From the opening. You choose how it looks first."
-                          : start.sel == ITEM_SETTINGS ? "Every option, also on the field menu: Select."
+                          : start.sel == ITEM_SETTINGS ? SETTINGS_ABOUT
+#ifdef DESKTOP
+                          : start.sel == ITEM_QUIT ? "Close the game."
+#endif
                           : !start.source[0] ? "Your last Journal entry."
                           : strcmp(start.source, "resume.state") ? "From your newest saved state." : "Back where you left off.";
       text_wrapped(ren, about, x, y + g2 * 0.2f, g3, g3 * 1.6f, cols);
     }
-    card_text(ren, "A choose  B back", x, p.y + p.h - g2 * 0.6f - g3, g3, false);
+    card_text(ren, keys_line("choose"), x, p.y + p.h - g2 * 0.6f - g3, g3, false);
     SDL_SetTextureColorMod(font_tex, 255, 255, 255);
     return;
   }
@@ -4128,6 +4338,7 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
     SDL_FRect box = {w - m * 0.5f - g3 * 1.2f - bw, y + (rh - bh) / 2, bw, bh};   // inside its row's window
     bool sel = i == start.sel;
     SDL_FRect row = {m * 0.5f, y + rh * 0.03f, w - m, rh * 0.94f};
+    hit_add(row, i, 0);
     if (settings.night_menus) {
       if (sel) round_rect(ren, row, g3, (SDL_FColor){1, 1, 1, 0.10f});
     } else {
@@ -4153,7 +4364,7 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
   else SDL_SetTextureColorMod(font_tex, 255, 255, 214);
   const char *foot = "All settings can be changed at any time in the settings menu while playing.";
   card_text(ren, foot, w / 2.0f - strlen(foot) * g3 / 2, h - m - g3 * 2.6f, g3, false);
-  const char *keys = "A start  B back";
+  const char *keys = keys_line("start");
   card_text(ren, keys, w / 2.0f - strlen(keys) * g3 / 2, h - m - g3, g3, false);
   SDL_SetTextureColorMod(font_tex, 255, 255, 255);
 }
@@ -4161,7 +4372,7 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
 static int start_look_sel(void) { return settings.hd2d == DISPLAY_ENHANCED ? 1 : settings.hd2d == DISPLAY_HD2D ? 2 : 0; }
 
 // RetroAchievements' sign-in: on Android its own page (LoginActivity: the name and password go
-// straight to ra_login); elsewhere `--ra-login NAME PASSWORD` at launch
+// straight to ra_login); on a PC desktop_pages.h's page
 static void ra_open_login(void) {
 #ifdef __ANDROID__
   JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
@@ -4175,7 +4386,7 @@ static void ra_open_login(void) {
     (*env)->DeleteLocalRef(env, act);
   }
 #else
-  note("Sign in at launch: --ra-login NAME PASSWORD", NULL);
+  login_open();
 #endif
 }
 
@@ -4212,6 +4423,9 @@ static void start_input(uint8_t pressed) {
       spage.on = true;
       spage.sel = 0;
     }
+#ifdef DESKTOP
+    else if (start.sel == ITEM_QUIT) quit_asked = true;
+#endif
     return;
   }
   if (start.phase == START_WARN) {
@@ -4245,6 +4459,23 @@ static void start_input(uint8_t pressed) {
   }
 }
 
+#include "app/controls_page.h"
+
+// the buttons' names for the lower screen's texts (nativeSettings), made here on the main thread
+static char hints_shared[256];
+static void controls_hints(void) {
+  static int turn;
+  if (turn++ % 30) return;
+  char t[256];
+  int n = snprintf(t, sizeof t, "minimap=%d\n", minimap_on());
+  static const int acts[] = {ACT_RW, ACT_FF, ACT_AUTO, ACT_TEXT, ACT_TURBO, ACT_FLAG, ACT_SELECT, ACT_MENU, ACT_A, ACT_B};
+  for (size_t i = 0; i < sizeof acts / sizeof acts[0]; i++) n += snprintf(t + n, sizeof t - (size_t)n, "b_%s=%s\n", act_keys[acts[i]], act_button(acts[i]));
+  if (!share_lock) return;
+  SDL_LockMutex(share_lock);
+  memcpy(hints_shared, t, sizeof t);
+  SDL_UnlockMutex(share_lock);
+}
+
 // the game's picture for the display in settings.hd2d, filling w by h (the window, or a box of the
 // start screen with the renderer's viewport on it)
 static void draw_game(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
@@ -4254,8 +4485,10 @@ static void draw_game(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
     float s = (float)w / FB_W < (float)h / FB_H ? (float)w / FB_W : (float)h / FB_H;
     if (settings.integer_scale && s >= 1) s = (float)(int)s;
     SDL_FRect game = {(w - FB_W * s) / 2, (h - FB_H * s) / 2, FB_W * s, FB_H * s};
+    game_rect = game;
     hd2d_shown = present_hd2d(ren, w, h, &game);
-    if (hd2d_shown || present_flat(ren, w, h, &game)) return;
+    scene_drawn = hd2d_shown || present_flat(ren, w, h, &game);
+    if (scene_drawn) return;
   }
   SDL_Texture *border = current_border(ren);
   // with a border the picture is the SGB's 256x224 screen, the game at (48, 40) inside it
@@ -4276,6 +4509,7 @@ static void draw_game(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
     oy += SGB_GAME_Y * s;
   }
   SDL_FRect dst = {ox, oy, FB_W * s, FB_H * s};
+  game_rect = dst;
   bool drawn = settings.filter == FILTER_LCD ? draw_lcd(ren, tex, &dst, s)
                : settings.filter == FILTER_GBC_SCREEN ? draw_lcd_real(ren, tex, &dst, s) : false;
   if (!drawn) {
@@ -4349,9 +4583,12 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
   SDL_RenderClear(ren);
   hd2d_ui_style = settings.menus != MENUS_GAME;
   hd2d_ui_light = settings.night_menus;
+  hit_clear();
   if (start.on) start_draw(ren, tex, w, h);
   else {
+    cards_drawn = false, strip_shown = (SDL_FRect){0};
     draw_game(ren, tex, w, h);
+    if (!flag.on && !menus_up()) overlays_draw(ren, w, h);
     if (hd2d_shown) {
       if (flag.capture[0]) {
         flag.captured = read_to_png(ren, flag.capture);
@@ -4361,6 +4598,7 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
     }
   }
   settings_page_draw(ren, w, h);
+  pages_draw(ren, w, h);
   if (SDL_GetTicks() < note_until) draw_text_box(ren, w, h, note_text[0], note_text[1]);
   if (settings.show_fps && !start.on) {   // (the start screen runs no game frames of its own)
     char t[32];
@@ -4449,10 +4687,11 @@ static void find_data_dir(const char *given) {
 static bool test_run, test_shots;
 
 static void find_test_switches(int argc, char **argv) {
-  static const char *const names[] = {"--shot", "--shot-every", "--replay", "--flicker", "--pace", "--press", "--command", "--poke", "--flag-test", "--watch"};
+  static const char *const names[] = {"--shot", "--shot-every", "--replay", "--flicker", "--pace", "--press", "--command", "--poke", "--flag-test",
+                                      "--key", "--text", "--mouse", "--pick", "--pad", "--pad-press", "--pad-off", "--watch"};
   for (int i = 1; i < argc; i++)
-    for (int k = 0; k < 9; k++)
-      if (!strcmp(argv[i], names[k])) test_run = true, test_shots |= k < 5;
+    for (int k = 0; k < (int)(sizeof names / sizeof names[0]); k++)
+      if (!strcmp(argv[i], names[k])) test_run = true, test_shots |= k < 5 || !strcmp(names[k], "--pick");
 }
 
 static SDL_AssertState SDLCALL assert_to_stderr(const SDL_AssertData *d, void *user) {
@@ -4476,7 +4715,7 @@ static void no_boxes(void) {
 }
 
 static void fatal(SDL_Window *win, const char *msg) {
-  if (test_run) { fprintf(stderr, "dwm-thor: %s\n", msg); fflush(stderr); return; }
+  if (test_run || hidden) { fprintf(stderr, "dwm-thor: %s\n", msg); fflush(stderr); return; }
   SDL_Log("%s", msg);
   SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dragon Warrior Monsters", msg, win);
 }
@@ -4484,11 +4723,14 @@ static void fatal(SDL_Window *win, const char *msg) {
 int main(int argc, char **argv) {
   const char *rom_arg = NULL, *data_arg = NULL, *import_sav = NULL, *ra_user = NULL, *ra_pass = NULL;
   int hooks_arg = -1, hd2d_arg = -1, win_w = FB_W * 5, win_h = FB_H * 5;
-  bool no_resume = false, start_arg = false;
+  bool sized = false;
+  bool no_resume = false, start_arg = false, asks = false;   // (asks: a test of the first run, --pick)
   const char *state_arg = NULL;
   char rom_path[1100], err[1200] = "";   // (err: the first thing wrong with the arguments, in a test run)
   find_test_switches(argc, argv);
-  if (test_run) no_boxes();
+  for (int i = 1; i < argc; i++) hidden |= !strcmp(argv[i], "--hidden");
+  if (hidden) test_run = test_shots = false;
+  if (test_run || hidden) no_boxes();
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
     if (!strcmp(a, "--data") && v) { data_arg = v; i++; }
@@ -4499,7 +4741,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--no-resume")) no_resume = true;
     else if (!strcmp(a, "--start-screen")) start_arg = true;   // the start screen even with --no-resume (tests)
     else if (!strcmp(a, "--state") && v) { state_arg = v; i++; }
-    else if (!strcmp(a, "--size") && v) { sscanf(v, "%dx%d", &win_w, &win_h); i++; }
+    else if (!strcmp(a, "--size") && v) { sscanf(v, "%dx%d", &win_w, &win_h); sized = true; i++; }
     else if (!strcmp(a, "--hd2d")) hd2d_arg = DISPLAY_HD2D;
     else if (!strcmp(a, "--enhanced")) hd2d_arg = DISPLAY_ENHANCED;
     else if (!strcmp(a, "--press") && v && test_presses < 64) {
@@ -4548,6 +4790,17 @@ int main(int argc, char **argv) {
       if ((pace_hz < 20 || pace_hz > 1000) && !err[0]) snprintf(err, sizeof err, "--pace %s: not HZ[:real]", v);
       i++;
     }
+#ifdef DESKTOP
+    else if ((!strcmp(a, "--key") || !strcmp(a, "--text") || !strcmp(a, "--mouse")) && v) {
+      if (!test_event_arg(a, v) && !err[0]) snprintf(err, sizeof err, "%s %s: not understood", a, v);
+      i++;
+    }
+    else if ((!strcmp(a, "--pad") || !strcmp(a, "--pad-press") || !strcmp(a, "--pad-off")) && v) {
+      if (!test_pad_arg(a, v) && !err[0]) snprintf(err, sizeof err, "%s %s: not understood", a, v);
+      i++;
+    }
+    else if (!strcmp(a, "--pick") && v) { if (test_picks < 8) test_pick[test_picks++] = v; i++; }
+#endif
     else if (!strcmp(a, "--turbo")) turbo_arg = true;
     else if (!strcmp(a, "--shot") && v) { shot_frame = atol(v); shot_path = strchr(v, ':') ? strchr(v, ':') + 1 : v; i++; }
     else if (!strcmp(a, "--ra-login") && i + 2 < argc) { ra_user = argv[i + 1]; ra_pass = argv[i + 2]; i += 2; }
@@ -4559,6 +4812,9 @@ int main(int argc, char **argv) {
     }
     else if (a[0] != '-') rom_arg = a;
   }
+#ifdef DESKTOP
+  asks = test_picks > 0;
+#endif
   if (test_run) {
     // everything that can be wrong is looked at here, before SDL opens anything
     if (!err[0] && shot_path && (shot_frame < 0 || shot_path[-1] != ':' || !shot_path[0])) snprintf(err, sizeof err, "--shot: not FRAME:PATH");
@@ -4581,7 +4837,7 @@ int main(int argc, char **argv) {
       if (f) fclose(f);
       else if (files[k] && !err[0]) snprintf(err, sizeof err, "No %s at %s", k ? "save" : "state", files[k]);
     }
-    if (!err[0]) {
+    if (!err[0] && !asks) {
       if (rom_arg) snprintf(rom_path, sizeof rom_path, "%s", rom_arg);
       else find_data_dir(data_arg), path_in_data(rom_path, sizeof rom_path, "dwm.gbc");
       load_rom(rom_path, err, sizeof err);
@@ -4591,13 +4847,19 @@ int main(int argc, char **argv) {
 
   SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
   // a test run (--shot, --shot-every) makes no sound: it plays the game far too fast, unseen
-  if (test_shots) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+  if (test_shots || hidden) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+  if (test_shots || hidden) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   // (a hidden window is never in front)
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
-    SDL_Log("SDL_Init: %s", SDL_GetError());
+    snprintf(err, sizeof err, "The game could not start: %s", SDL_GetError());
+    fatal(NULL, err);
     return 1;
   }
   share_lock = SDL_CreateMutex();
   find_data_dir(data_arg);
+#ifdef DESKTOP
+  if (!test_run && already_open()) { fatal(NULL, "The game is already open. Look for its window on the taskbar."); SDL_Quit(); return 0; }
+  only_virtual = test_run || hidden;
+#endif
   load_settings();
   if (hooks_arg >= 0) settings.hooks = hooks_arg;
   if (hd2d_arg >= 0) settings.hd2d = hd2d_arg;
@@ -4613,25 +4875,40 @@ int main(int argc, char **argv) {
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
   const char *gl_driver = "opengles2";
 #else
-  const char *gl_driver = settings.hd2d == DISPLAY_HD2D || start_wanted ? "opengl" : NULL;   // (the start screen's HD-2D too)
+  const char *gl_driver = settings.hd2d == DISPLAY_HD2D || start_wanted || !test_run ? "opengl" : NULL;   // (HD-2D can be switched on at any time)
+  if (!sized && !test_run) window_first(), win_w = settings.win_w, win_h = settings.win_h;
 #endif
   // test pictures (--shot, --shot-every) in a hidden window: nothing comes up over the desktop or
   // takes the keyboard while they run
   SDL_Window *win = SDL_CreateWindow("Dragon Warrior Monsters", win_w, win_h,
                                      SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY
-                                     | (test_shots ? SDL_WINDOW_HIDDEN : 0)
+                                     | (test_shots || hidden ? SDL_WINDOW_HIDDEN : 0)
 #ifdef __ANDROID__
                                      | SDL_WINDOW_FULLSCREEN      // no status bar over the game
 #endif
                                      );
-  if (!win) { SDL_Log("window: %s", SDL_GetError()); return 1; }
+  if (!win) {
+    snprintf(err, sizeof err, "The game could not open its window: %s", SDL_GetError());
+    fatal(NULL, err);
+    return 1;
+  }
   SDL_Renderer *ren = gl_driver ? SDL_CreateRenderer(win, gl_driver) : NULL;
   if (!ren) {
     if (gl_driver) SDL_Log("no GL renderer for HD-2D: %s", SDL_GetError());
     SDL_GL_ResetAttributes();
     ren = SDL_CreateRenderer(win, NULL);
   }
-  if (!ren) { SDL_Log("renderer: %s", SDL_GetError()); return 1; }
+  if (!ren) {
+    snprintf(err, sizeof err, "The game could not draw on this graphics card: %s", SDL_GetError());
+    fatal(win, err);
+    return 1;
+  }
+  app_win = win, app_ren = ren;
+#ifdef DESKTOP
+  test_pads_add();
+  if (!sized && !test_run) window_place();
+  if (settings.full_screen) full_screen_set(true);
+#endif
   {
     const char *name = SDL_GetRendererName(ren);
     if (name && (!strcmp(name, "opengl") || !strcmp(name, "opengles2"))) gl_context = SDL_GL_GetCurrentContext();
@@ -4641,7 +4918,18 @@ int main(int argc, char **argv) {
 
   if (rom_arg) snprintf(rom_path, sizeof rom_path, "%s", rom_arg);
   else path_in_data(rom_path, sizeof rom_path, "dwm.gbc");
-  if (!test_run && !load_rom(rom_path, err, sizeof err)) {   // (a test run has it already)
+#ifdef DESKTOP
+  // no command line: the ROM in the data folder, else where the player said it is, else ask
+  if (!test_run || asks) {
+    bool have = !asks && file_there(rom_path);
+    char why[300] = "";
+    if (rom_arg && !have) rom_right(rom_arg, why, sizeof why);
+    if (!have && !rom_arg && rom_remembered(rom_path, sizeof rom_path)) have = rom_right(rom_path, why, sizeof why);
+    if (!have && !rom_ask(win, ren, rom_path, sizeof rom_path, why)) { SDL_Quit(); return asks ? 3 : 0; }
+    if (asks && !load_rom(rom_path, err, sizeof err)) { fatal(win, err); SDL_Quit(); return 1; }
+  }
+#endif
+  if (!test_run && !asks && !load_rom(rom_path, err, sizeof err)) {   // (a test run has it already)
     fatal(win, err);
     SDL_Quit();
     return 1;
@@ -4649,10 +4937,9 @@ int main(int argc, char **argv) {
   load_borders();
   gb_reset(&gb);
   // rewind: a snapshot every few frames, up to 48 MB of differences (about a minute of play)
-  rewind_hist = rewind_new(gb_state_size(), 48u << 20);
+  // kept only while rewind is on a button (rewind_mapped)
   uint8_t *rewind_buf = malloc(gb_state_size());
   int rewind_tick = 0;
-  bool was_rewinding = false;
 
   // the battery save: an imported one replaces it
   char sav_path[1100];
@@ -4692,6 +4979,10 @@ int main(int argc, char **argv) {
   SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, AUDIO_RATE};
   SDL_AudioStream *audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
   if (audio) SDL_ResumeAudioStreamDevice(audio);
+#ifdef DESKTOP
+  app_audio = audio;
+  volume_set();
+#endif
 
   pace_now = 1000000000ull;
   Uint64 t_prev = now_ns();
@@ -4702,10 +4993,16 @@ int main(int argc, char **argv) {
   bool running = true, paused = false;
   while (running) {
     SDL_Event ev;
+#ifdef DESKTOP
+    test_events();
+    desktop_frame();
+#endif
     while (SDL_PollEvent(&ev)) {
+      if (menu_event(&ev)) continue;
       switch (ev.type) {
       case SDL_EVENT_QUIT: case SDL_EVENT_TERMINATING: running = false; break;
       case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(ev.gdevice.which); break;
+      case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(ev.gdevice.which)); break;
       case SDL_EVENT_WILL_ENTER_BACKGROUND:
         rec_flush();
         save_sram(false);
@@ -4716,15 +5013,7 @@ int main(int argc, char **argv) {
       case SDL_EVENT_KEY_DOWN:
         if (ev.key.repeat) break;
         switch (ev.key.key) {
-        case SDLK_ESCAPE: running = false; break;
-        case SDLK_F2: run_command(CMD_SAVE_STATE); break;
-        case SDLK_F4: run_command(CMD_LOAD_STATE); break;
-        case SDLK_F3: run_command(CMD_BORDER_TOGGLE); break;
-        case SDLK_F6: run_command(CMD_FILTER_NEXT); break;
-        case SDLK_F7: run_command(CMD_HD2D_TOGGLE); break;
-        case SDLK_F9: run_command(CMD_FLAG); break;
         case SDLK_F5: hooks_report(stdout, false); fflush(stdout); break;
-        case SDLK_F11: SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); break;
         case SDLK_AC_BACK: break;     // the Thor's Back is the Game Boy's Select (read as a button)
         default: break;
         }
@@ -4753,14 +5042,48 @@ int main(int argc, char **argv) {
     if (paused || suspended) { SDL_Delay(50); continue; }
     if (resync) { resync = false; t_prev = SDL_GetTicksNS(); due = 0; }
 
-    bool ff = false, rw = false, quick_text = false, turbo = false, r3 = false, x_button = false;
-    uint8_t joy = keyboard_joy() | gamepad_joy(&ff, &rw, &quick_text, &turbo, &r3, &x_button);
-    const bool *k = SDL_GetKeyboardState(NULL);
+#ifdef DESKTOP
+    if (quit_asked) running = false;
+#endif
+    // what is held (controls.h). A menu has the keyboard's presses as events: the game's keys it holds wait
+    Held held = {0};
+    {
+      static bool acts_was[ACTS];
+      bool up = menus_up();
+      Held kb = {0};
+      if (!(cpage.on && cpage.wait)) pads_held(&held, up);
+      for (int a = ACT_FLAG; a < ACTS; a++) {
+        bool on = held.on[a];
+        if (on && !acts_was[a] && !up) act_do(a);
+        acts_was[a] = on;
+      }
+      keys_held(up ? &kb : &held);
+      menu_kb = kb.joy;
+      controls_hints();
+    }
+    if (only_virtual && SDL_getenv("DWM_HELD_TRACE")) {       // (tests: what the buttons do, a line a change)
+      static uint32_t was;
+      uint32_t is = held.joy | (uint32_t)held.spare_b << 30;
+      for (int a = 8; a < ACTS; a++) is |= (uint32_t)held.on[a] << a;
+      if (is != was) {
+        fprintf(stderr, "held");
+        for (int a = 0; a < ACTS; a++) if (is >> a & 1) fprintf(stderr, " %s", act_keys[a]);
+        fprintf(stderr, held.spare_b ? " spare_b\n" : "\n");
+      }
+      was = is;
+    }
+    if (test_run && SDL_getenv("DWM_HELD_TRACE")) {
+      static int was = -1;
+      int is = ff_halves << 2 | auto_battle | (rewind_hist != NULL) << 1;
+      if (is != was) fprintf(stderr, "switch %ld ff %d auto %d rewind %d\n", test_frames, ff_halves, auto_battle, rewind_hist != NULL);
+      was = is;
+    }
+    uint8_t joy = held.joy;
+    bool rw = held.on[ACT_RW], quick_text = held.on[ACT_TEXT], turbo = held.on[ACT_TURBO];
 
     // HD-2D's flag mode: the game stands still while it's on; afterwards the buttons still down
     // from it don't reach the game until let go
     {
-      static bool r3_was;
       static uint8_t joy_mask;
       static long loops;
       if (flag_test >= 0) {
@@ -4773,8 +5096,6 @@ int main(int argc, char **argv) {
           flag.sel = FLAG_REASONS - 1;
         }
       }
-      if (r3 && !r3_was) flag_asked = true;
-      r3_was = r3;
       if (flag_asked) {
         flag_asked = false;
         if (flag.on) flag_close();
@@ -4799,16 +5120,19 @@ int main(int argc, char **argv) {
       if (test_cmd[k].cmd && test_frames >= test_cmd[k].frame) run_command(test_cmd[k].cmd), test_cmd[k].cmd = 0;
     for (int k = 0; k < test_presses; k++)
       if (test_frames >= test_press[k].frame && test_frames < test_press[k].frame + test_press[k].hold) joy |= test_press[k].buttons;
-    game_buttons(&joy, x_button);
+    game_buttons(&joy, held.on[ACT_MENU], held.spare_b);
     if (watch.on) joy = watch_joy(&gb, rom);
-    quick_text = quick_text || k[SDL_SCANCODE_Q] || settings.instant_text;
-    turbo = turbo || k[SDL_SCANCODE_S] || turbo_arg;
-    ff_held = ff || k[SDL_SCANCODE_TAB];
-    bool fast = ff_held || ff_latched;
+    quick_text = quick_text || settings.instant_text;
+    turbo = turbo || turbo_arg;
+    bool fast = ff_halves && !start.on;
+    if (rewind_mapped() != (rewind_hist != NULL)) {
+      rewind_free(rewind_hist);
+      rewind_hist = rewind_mapped() ? rewind_new(gb_state_size(), 48u << 20) : NULL;
+    }
 
-    // rewind (left trigger, R): one snapshot back per display frame, about three times the speed
+    // rewind (on no button until the player gives it one): one snapshot back per display frame, about three times the speed
     // of play; the game stands still meanwhile
-    if ((rw || k[SDL_SCANCODE_R]) && rewind_hist && rewind_buf) {
+    if (rw && rewind_hist && rewind_buf) {
       if (rewind_pop(rewind_hist, rewind_buf)) {
         apply_state(rewind_buf, gb_state_size(), false);
         share_frame();
@@ -4853,10 +5177,24 @@ int main(int argc, char **argv) {
     static double avg_step = 1;
     if (step < 4) avg_step += (step - avg_step) * 0.02;
     bool locked = fabs(avg_step - 1) < 0.015;
-    due += step;
     t_prev = now;
-    if (due > 3) due = 3;
-    int frames = fast ? settings.ff_speed : (int)(due + 0.5);
+    int frames;
+    static double lag;        // how far the picture's own moment is behind the last game frame run, in frames
+    if (fast) {
+      // so many times as many, spread evenly: x1.5 at 60 Hz is two and one by turns, x2 at 120 Hz one each time. A
+      // refresh counts as exactly its part of a frame where the display's rate allows (as above)
+      double times = ff_halves / 2.0, most = times > 4 ? times + 2 : fmax(3, 2 * times);
+      int n = avg_step > 0.01 ? (int)(1 / avg_step + 0.5) : 0;
+      bool even = n >= 1 && fabs(avg_step * n - 1) < 0.015;
+      due = fmin(due + (even ? fmax(floor(step * n + 0.5), 1) / n : step) * times, most);
+      frames = even ? (int)ceil(due - 1e-6) : (int)(due + 0.5);
+      if (frames < 0) frames = 0;
+      lag = frames - due + (even ? 0 : 0.5);
+    } else {
+      due = fmin(due + step, 3);
+      frames = (int)(due + 0.5);
+      lag = 0;
+    }
     if (locked && !fast && frames == 0 && due > 0.25) frames = 1;
     if (test_frames < replay_skip) frames = (int)(replay_skip - test_frames < 600 ? replay_skip - test_frames : 600);
     else if ((test_shots || shot_path || shot_every) && pace_hz <= 0) frames = 1;   // test pictures (--shot, --shot-every): one game frame a picture
@@ -4870,10 +5208,9 @@ int main(int argc, char **argv) {
         memset(pace, 0, sizeof pace), pace_n = 0;
       }
     }
-    if (!fast) {
-      due -= frames;
-      if (locked && due < 0) due = 0;
-    } else due = 0;
+    due -= frames;
+    if ((!fast && locked && due < 0) || due < -1) due = 0;
+    if (xpage.on && !start.on) test_frames += frames, frames = 0, due = 0;   // the save states window: the game stands still
     if (start.on) start.due += frames, test_frames += frames, frames = 0;   // the start screen's pictures run them (start_run)
     for (int f = 0; f < frames && !gb.hung; f++) {
       gb.joy = joy;
@@ -4889,7 +5226,11 @@ int main(int argc, char **argv) {
         if (gb.mem[W_FRAME_COUNTER] & 1) gb.joy |= JOY_A;
         else gb.joy &= (uint8_t)~JOY_A;
       }
-      bool run = settings.run && run_wanted(&gb);
+      if (auto_battle && !replay_rec && rom_is_usa) gb.joy = auto_battle_joy(&gb, gb.joy);
+      // an effect plays: its numbers are looked up ahead, with no button down (hd2d/battle_ahead.h)
+      bool ahead = settings.hd2d == DISPLAY_HD2D && gl_context && !hd2d_failed && (!fast || battle_ahead_hold()) && !replay_rec;
+      if (ahead && battle_ahead_hold()) gb.joy = 0;
+      bool run = settings.run && run_wanted(&gb), original = false;
       // the HD-2D view has the whole map up: a screen scroll is only a pause there
       // HD Enhanced and HD-2D: the whole map up, every screen's people kept (hd2d/world.h)
       bool whole = settings.seamless &&
@@ -4923,7 +5264,7 @@ int main(int argc, char **argv) {
         const uint8_t *r = replay_rec + REC_HEADER + replay_at * 2;
         static OptnState ro;
         gb.joy = r[0], quick_text = (r[1] & REC_INSTANT_TEXT) != 0;
-        run = (r[1] & REC_RUN) != 0, glide = (r[1] & REC_GLIDE) != 0, whole = (r[1] & REC_WORLD) != 0;
+        run = (r[1] & REC_RUN) != 0 && !rec_original(&gb, r[1]), original = rec_original(&gb, r[1]), glide = (r[1] & REC_GLIDE) != 0, whole = (r[1] & REC_WORLD) != 0;
         if (r[1] & REC_MENU) field_menu_open(&gb);
         if (r[1] & REC_SORT_MASK) {
           static uint8_t rank[256];
@@ -4933,13 +5274,21 @@ int main(int argc, char **argv) {
         if (r[1] & REC_OPTN) optn_step(&gb, &ro, replay_at ? r[-2] : 0, &gb.joy, NULL);
         replay_at++;
       }
-      rec_frame(pad, (quick_text ? REC_INSTANT_TEXT : 0) | (run ? REC_RUN : 0) | (glide ? REC_GLIDE : 0) | (whole ? REC_WORLD : 0) | extra);
+      if (ahead) original = battle_ahead_original();
+      rec_frame(pad, (quick_text ? REC_INSTANT_TEXT : 0) | (run || original ? REC_RUN : 0) | (glide ? REC_GLIDE : 0) | (whole ? REC_WORLD : 0) | extra);
       if (quick_text) instant_text_step(&gb);
       gb.run_armed = run;
       gb.glide_armed = glide;
+      uint8_t had = gb.joy;
+      bool hooked = hook_active;
+      if (original) hook_active = false;
       gb_run_frame(&gb);
+      hook_active = hooked;
       gb.run_armed = gb.glide_armed = false;
+      if (ahead) battle_ahead_frame(&gb, had, quick_text, fast ? 1 : 5);
+      else battle_ahead_stop();
       if (whole) world_step(&gb);
+      if (settings.hd2d) hd2d_scene_frame(&gb);
       if (hooks_mode() == HOOK_ON) keep_good_state();
       if (hooks_restart_due && !hook_c_busy()) hooks_start();
       panel_track(&gb);
@@ -4956,7 +5305,11 @@ int main(int argc, char **argv) {
     }
     if (frames) share_frame();
     // HD Enhanced between game frames: where this display frame falls between the last two
-    flat_alpha = fast || locked || (test_shots && pace_hz <= 0) || start.on ? 1 : (float)fmin(fmax(0.5 + due, 0), 1);
+    if ((test_shots || shot_path || shot_every) && pace_hz <= 0) lag = 0;
+    else if (!fast) lag = locked ? 0 : 0.5 - due;
+    if (start.on || xpage.on) lag = 0;
+    picture_lag = (float)fmin(fmax(lag, 0), 1);
+    fast_lag = fast ? picture_lag : 0;
     build_panel_page();
     take_toasts();
 
@@ -4964,8 +5317,24 @@ int main(int argc, char **argv) {
     // display's refresh, so there are neither gaps nor a growing delay
     static int16_t samples[APU_RING * 2];
     uint32_t got = apu_read_samples(&gb.apu, samples, APU_RING);
+    // (fast forward has no sound: it fades out, and after a gap, whatever made it, starts with a little in hand: from
+    // an empty queue it crackled until the rate had filled it)
+    static bool sounding;
+    if (audio && fast && sounding && got) {
+      int n = got < 480 ? (int)got : 480;
+      for (int i = 0; i < n * 2; i++) samples[i] = (int16_t)(samples[i] * (n - i / 2) / n);
+      SDL_PutAudioStreamData(audio, samples, n * 4);
+      sounding = false;
+    }
     if (audio && !fast && got) {
       int queued = SDL_GetAudioStreamQueued(audio) / 4;
+      if (!queued || !sounding) {
+        static const int16_t quiet[AUDIO_RATE / 20 * 2];
+        if (queued < AUDIO_RATE / 20) SDL_PutAudioStreamData(audio, quiet, (AUDIO_RATE / 20 - queued) * 4), queued = AUDIO_RATE / 20;
+        int n = got < 480 ? (int)got : 480;
+        for (int i = 0; i < n * 2; i++) samples[i] = (int16_t)(samples[i] * (i / 2) / n);
+        sounding = true;
+      }
       double ms = queued * 1000.0 / AUDIO_RATE;
       float ratio = (float)(1.0 + (ms - 60.0) / 60.0 * 0.005);
       if (ratio < 0.99f) ratio = 0.99f;
@@ -4981,6 +5350,10 @@ int main(int argc, char **argv) {
       fps_t = now;
     }
     if (test_frames >= replay_skip) present(ren, tex, fps);
+    // (tests: each picture, how many game frames it ran, its speed, its moment, the camera and the player as drawn)
+    if (test_run && SDL_getenv("DWM_PACE_TRACE"))
+      fprintf(stderr, "pace %llu ran %d halves %d lag %.3f cam %.3f %.3f player %.3f %.3f\n", (unsigned long long)gb.frame_count, frames, ff_halves, lag, shown_x, shown_y,
+              hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_x : 0, hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_z : 0);
     if (watch.on && hd2d_scene && watch_look(&gb, rom, hd2d_scene, hd2d_shown)) running = false;
     if (shot_done) running = false;
   }
@@ -4988,6 +5361,9 @@ int main(int argc, char **argv) {
   save_sram(false);
   rec_stop();
   if (resume_worth() && save_state("resume.state")) save_thumb("resume.state");
+#ifdef DESKTOP
+  if (!test_run) window_keep(), save_settings();
+#endif
   if (hooks_mode() != HOOK_OFF) hooks_report(stdout, false);
   ra_game_end();
   SDL_DestroyTexture(tex);
@@ -5051,16 +5427,21 @@ JNIEXPORT jbyteArray JNICALL Java_org_dwmthor_DwmActivity_nativeAvatar(JNIEnv *e
 // the settings the panel's menu shows, as "key=value" lines (the values CMD_SET takes)
 JNIEXPORT jstring JNICALL Java_org_dwmthor_DwmActivity_nativeSettings(JNIEnv *env, jclass cls) {
   (void)cls;
-  char t[512];
+  char t[1024];
   snprintf(t, sizeof t,
            "ff=%d\nff_speed=%d\nfilter=%d\ninteger_scale=%d\nsmooth=%d\nsgb_border=%d\nshow_fps=%d\n"
            "instant_text=%d\nrecord_play=%d\nhooks=%d\nhd2d=%d\nparty_cards=%d\nmenus=%d\nmenu_party=%d\n"
-           "item_list=%d\nstart_menu=%d\nrun=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\n",
-           ff_latched, settings.ff_speed, settings.filter, settings.integer_scale, settings.smooth,
+           "item_list=%d\nrun=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\n",
+           ff_halves, settings.ff_speed, settings.filter, settings.integer_scale, settings.smooth,
            settings.sgb_border, settings.show_fps, settings.instant_text, settings.record_play,
            settings.hooks == HOOKS_ALL_C ? HOOKS_ALL_C : settings.hooks == HOOK_ON, settings.hd2d, settings.party_cards,
-           settings.menus, settings.menu_party, settings.item_list, settings.start_menu, settings.run, settings.seamless,
+           settings.menus, settings.menu_party, settings.item_list, settings.run, settings.seamless,
            settings.start_screen, settings.night_menus);
+  if (share_lock) {
+    SDL_LockMutex(share_lock);
+    snprintf(t + strlen(t), sizeof t - strlen(t), "%s", hints_shared);
+    SDL_UnlockMutex(share_lock);
+  }
   return (*env)->NewStringUTF(env, t);
 }
 

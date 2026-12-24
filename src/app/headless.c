@@ -676,12 +676,14 @@ int main(int argc, char **argv) {
     gb.glide_armed = glide && glide_wanted(&gb);
     gb.run_armed = run && run_wanted(&gb);
     if (!rec && getenv("HEADLESS_INSTANT_TEXT")) instant_text_step(&gb);
+    bool original = false, hooked = hook_active;
     if (rec) {
       const uint8_t *r = rec + REC_HEADER + f * 2;
       static OptnState optn;
       gb.joy = r[0];
       if (r[1] & REC_INSTANT_TEXT) instant_text_step(&gb);
-      gb.run_armed = (r[1] & REC_RUN) != 0;
+      original = rec_original(&gb, r[1]);
+      gb.run_armed = (r[1] & REC_RUN) != 0 && !original;
       gb.glide_armed = (r[1] & REC_GLIDE) != 0;
       world_on = (r[1] & REC_WORLD) != 0;
       if (r[1] & REC_MENU) field_menu_open(&gb);
@@ -703,7 +705,9 @@ int main(int argc, char **argv) {
       if (optn_env) optn_step(&gb, &optn, optn_prev, &gb.joy, NULL);
       optn_prev = pad;
     }
+    if (original) hook_active = false;
     gb_run_frame(&gb);
+    hook_active = hooked;
     gb.run_armed = false;
     if (world_on) world_step(&gb);
     panel_track(&gb);

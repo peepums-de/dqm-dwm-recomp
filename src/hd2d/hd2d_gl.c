@@ -8,6 +8,7 @@
 // also tells it to forget what it cached), and everything SDL relies on that this file changes is
 // put back before returning.
 #include "hd2d/hd2d.h"
+#include "hd2d/battle_fx.h"
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -311,7 +312,13 @@ static const char *const lighting =
   "  s += texture(u_shadow, vec3(p.xy, p.z - bias)) * 2.0;\n"
   "  return s / 6.0;\n"
   "}\n"
+  // (a battle's effects: the stage darker by u_fxdim, up to four lights at u_fxp, their reach in w; in steps, as the pixels are)
+  "uniform mat4 u_fxinv; uniform vec2 u_fxres; uniform float u_fxdim; uniform vec4 u_fxp[4]; uniform vec4 u_fxc[4];\n"
   "vec4 finish(vec3 c, float viewz) {\n"
+  "  if (u_mirror < 0.5 && (u_fxdim < 0.999 || u_fxp[0].w > 0.0)) {\n"
+  "    vec4 q = u_fxinv * vec4(gl_FragCoord.xy / u_fxres * 2.0 - 1.0, gl_FragCoord.z * 2.0 - 1.0, 1.0); vec3 w = q.xyz / q.w; vec3 add = vec3(0.0);\n"
+  "    for (int i = 0; i < 4; i++) { if (u_fxp[i].w <= 0.0) continue; float d = length((w - u_fxp[i].xyz) * vec3(1.0, 0.7, 1.25)) / u_fxp[i].w; float a = clamp(1.0 - d * d, 0.0, 1.0); a = floor(a * a * 10.0 + 0.5) / 10.0; add += u_fxc[i].rgb * a; }\n"
+  "    vec3 lf = min(vec3(u_fxdim) + add * 0.36, vec3(0.90)); c = c * lf + 0.04 * min(add, vec3(1.0)); }\n"
   "  c = mix(c, u_haze, smoothstep(u_fog.x, u_fog.y, viewz) * 0.45);\n"
   "  return vec4(c, u_mirror > 0.5 ? 1.0 : clamp((viewz - u_depth.x) / (u_depth.y - u_depth.x), 0.0, 1.0));\n"
   "}\n";
@@ -791,6 +798,8 @@ static const char *const sprite_fs =
   "  if (t.a > 0.985 && t.a < 0.99) c = max(c, t.rgb * 1.05);\n"
   "  c = mix(c, vec3(1.0, 0.97, 0.92), v_fx.x);\n"
   "  o = finish(c, v_viewz);\n"
+  // (a battle's hit is as white on the darkened stage)
+  "  if (u_mirror < 0.5 && (u_fxdim < 0.999 || u_fxp[0].w > 0.0)) o.rgb = mix(o.rgb, vec3(0.97, 0.95, 0.90), v_fx.x);\n"
   "  if (u_ghost != 0) o = vec4(mix(c, vec3(0.55, 0.65, 1.0), 0.35), 0.5);\n"
   "  gl_FragDepth = u_mirror > 0.5 ? gl_FragCoord.z : v_depth;\n"
   "}\n";
@@ -2357,6 +2366,131 @@ static void draw_far(const Hd2dScene *v, Mat vp, float fx, float fz) {
   glEnable(GL_DEPTH_TEST_);
 }
 
+// --- the battle's effects (battle_fx.h) --------------------------------------------------------------
+// Their triangles over the scene, with its depth; their lights and the darker stage go into every
+// shader's finish() (u_fx*), which needs the point in the world a pixel shows: the camera's inverse.
+static bool minv(const float *m, float *o) {
+  float inv[16];
+#define A(i) m[i]
+  inv[0] = A(5) * A(10) * A(15) - A(5) * A(11) * A(14) - A(9) * A(6) * A(15) + A(9) * A(7) * A(14) + A(13) * A(6) * A(11) -
+           A(13) * A(7) * A(10);
+  inv[4] = -A(4) * A(10) * A(15) + A(4) * A(11) * A(14) + A(8) * A(6) * A(15) - A(8) * A(7) * A(14) - A(12) * A(6) * A(11) +
+           A(12) * A(7) * A(10);
+  inv[8] = A(4) * A(9) * A(15) - A(4) * A(11) * A(13) - A(8) * A(5) * A(15) + A(8) * A(7) * A(13) + A(12) * A(5) * A(11) -
+           A(12) * A(7) * A(9);
+  inv[12] = -A(4) * A(9) * A(14) + A(4) * A(10) * A(13) + A(8) * A(5) * A(14) - A(8) * A(6) * A(13) - A(12) * A(5) * A(10) +
+            A(12) * A(6) * A(9);
+  inv[1] = -A(1) * A(10) * A(15) + A(1) * A(11) * A(14) + A(9) * A(2) * A(15) - A(9) * A(3) * A(14) - A(13) * A(2) * A(11) +
+           A(13) * A(3) * A(10);
+  inv[5] = A(0) * A(10) * A(15) - A(0) * A(11) * A(14) - A(8) * A(2) * A(15) + A(8) * A(3) * A(14) + A(12) * A(2) * A(11) -
+           A(12) * A(3) * A(10);
+  inv[9] = -A(0) * A(9) * A(15) + A(0) * A(11) * A(13) + A(8) * A(1) * A(15) - A(8) * A(3) * A(13) - A(12) * A(1) * A(11) +
+           A(12) * A(3) * A(9);
+  inv[13] = A(0) * A(9) * A(14) - A(0) * A(10) * A(13) - A(8) * A(1) * A(14) + A(8) * A(2) * A(13) + A(12) * A(1) * A(10) -
+            A(12) * A(2) * A(9);
+  inv[2] = A(1) * A(6) * A(15) - A(1) * A(7) * A(14) - A(5) * A(2) * A(15) + A(5) * A(3) * A(14) + A(13) * A(2) * A(7) -
+           A(13) * A(3) * A(6);
+  inv[6] = -A(0) * A(6) * A(15) + A(0) * A(7) * A(14) + A(4) * A(2) * A(15) - A(4) * A(3) * A(14) - A(12) * A(2) * A(7) +
+           A(12) * A(3) * A(6);
+  inv[10] = A(0) * A(5) * A(15) - A(0) * A(7) * A(13) - A(4) * A(1) * A(15) + A(4) * A(3) * A(13) + A(12) * A(1) * A(7) -
+            A(12) * A(3) * A(5);
+  inv[14] = -A(0) * A(5) * A(14) + A(0) * A(6) * A(13) + A(4) * A(1) * A(14) - A(4) * A(2) * A(13) - A(12) * A(1) * A(6) +
+            A(12) * A(2) * A(5);
+  inv[3] = -A(1) * A(6) * A(11) + A(1) * A(7) * A(10) + A(5) * A(2) * A(11) - A(5) * A(3) * A(10) - A(9) * A(2) * A(7) +
+           A(9) * A(3) * A(6);
+  inv[7] = A(0) * A(6) * A(11) - A(0) * A(7) * A(10) - A(4) * A(2) * A(11) + A(4) * A(3) * A(10) + A(8) * A(2) * A(7) -
+           A(8) * A(3) * A(6);
+  inv[11] = -A(0) * A(5) * A(11) + A(0) * A(7) * A(9) + A(4) * A(1) * A(11) - A(4) * A(3) * A(9) - A(8) * A(1) * A(7) +
+            A(8) * A(3) * A(5);
+  inv[15] = A(0) * A(5) * A(10) - A(0) * A(6) * A(9) - A(4) * A(1) * A(10) + A(4) * A(2) * A(9) + A(8) * A(1) * A(6) -
+            A(8) * A(2) * A(5);
+#undef A
+  float d = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+  if (d == 0) return false;
+  for (int i = 0; i < 16; i++) o[i] = inv[i] / d;
+  return true;
+}
+static void fx_uniforms(GLuint_ p, Mat vp, int w, int h) {
+  Mat i;
+  minv(vp.m, i.m);
+  uniform_mat(p, "u_fxinv", i);
+  glUniform2f(glGetUniformLocation(p, "u_fxres"), w, h);
+  glUniform1f(glGetUniformLocation(p, "u_fxdim"), battle_fx.dim);
+  glUniform4fv(glGetUniformLocation(p, "u_fxp"), 4, battle_fx.lp[0]);
+  glUniform4fv(glGetUniformLocation(p, "u_fxc"), 4, battle_fx.lc[0]);
+}
+static const char *const fx_vs =
+    "layout(location=0) in vec3 a_p; layout(location=1) in vec2 a_uv; layout(location=2) in vec4 a_c;\n"
+    "uniform mat4 u_vp; uniform vec3 u_eye; out vec2 v_uv; out vec4 v_c;\n"
+    "void main(){ gl_Position=u_vp*vec4(a_p,1.0); vec4 b=u_vp*vec4(a_p+normalize(u_eye-a_p)*20.0,1.0); gl_Position.z=b.z/b.w*gl_Position.w; v_uv=a_uv; v_c=a_c; }\n";
+static const char *const fx_fs =
+    "uniform sampler2D u_t; in vec2 v_uv; in vec4 v_c; uniform float u_da; out vec4 o;\n"
+    "void main(){ if(v_uv.x>=2.0){ vec2 q=v_uv-vec2(3.0,1.0); float r=clamp(1.0-dot(q,q),0.0,1.0); o=vec4(v_c.rgb*v_c.a*r*r,1.0); return; }\n"
+    " vec4 t=v_uv.x<0.0?vec4(1.0):texture(u_t,v_uv); if(t.a<0.02) discard; o=vec4(t.rgb*v_c.rgb,t.a*v_c.a); if(u_da>=0.0){ if(o.a<0.5) discard; o.a=u_da; } }\n";
+static void fx_draw(const Hd2dScene *v, Mat vp, Vec eye, Vec up, float focus) {
+  static GLuint_ pr, vao, vbo, tex;
+  if (!pr) {
+    pr = program(&fx_vs, 1, &fx_fs, 1);
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &vbo);
+    glGenTextures(1, &tex);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER_, vbo);
+    int o = 0, z[3] = {3, 2, 4};
+    for (int i = 0; i < 3; i++) {
+      glVertexAttribPointer(i, z[i], GL_FLOAT_, 0, sizeof(BattleFxVertex), (void *)(size_t)(o * 4));
+      glEnableVertexAttribArray(i);
+      o += z[i];
+    }
+  }
+  if (!battle_fx.n[0] && !battle_fx.n[1]) return;
+  glUseProgram(pr);
+  uniform_mat(pr, "u_vp", vp);
+  glUniform3f(glGetUniformLocation(pr, "u_eye"), eye.x, eye.y, eye.z);
+  glUniform1i(glGetUniformLocation(pr, "u_t"), 0);
+  glActiveTexture(GL_TEXTURE0_);
+  glBindTexture(GL_TEXTURE_2D_, tex);
+  {
+    static int made;
+    if (!made) {
+      made = 1;
+      glTexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, BATTLE_FX_W, BATTLE_FX_H, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, 0);
+    }
+    int rows = battle_fx.cy + battle_fx.rowh + 1;
+    if (rows > BATTLE_FX_H) rows = BATTLE_FX_H;
+    glTexSubImage2D(GL_TEXTURE_2D_, 0, 0, 0, BATTLE_FX_W, rows, GL_RGBA_, GL_UNSIGNED_BYTE_, battle_fx.px);
+  }
+  tex_params(GL_NEAREST_);
+  glBindVertexArray(vao);
+  glBindBuffer(GL_ARRAY_BUFFER_, vbo);
+  glEnable(GL_BLEND_);
+  glDepthMask(0);
+  glEnable(GL_DEPTH_TEST_);
+  glDepthFunc(GL_LEQUAL_);
+  glColorMask(1, 1, 1, 0);
+  int da = glGetUniformLocation(pr, "u_da");
+  glUniform1f(da, -1);
+  for (int k = 0; k < 2; k++) {
+    if (!battle_fx.n[k]) continue;
+    glBlendFunc(k ? 1 : GL_SRC_ALPHA_, k ? 1 : GL_ONE_MINUS_SRC_ALPHA_);
+    glBufferData(GL_ARRAY_BUFFER_, battle_fx.n[k] * sizeof(BattleFxVertex), battle_fx.v[k], GL_STREAM_DRAW_);
+    glDrawArrays(GL_TRIANGLES_, 0, battle_fx.n[k]);
+    if (!k) {
+      glDisable(GL_BLEND_);
+      glColorMask(0, 0, 0, 1);
+      glUniform1f(da, focus);
+      glDrawArrays(GL_TRIANGLES_, 0, battle_fx.n[0]);
+      glUniform1f(da, -1);
+      glColorMask(1, 1, 1, 0);
+      glEnable(GL_BLEND_);
+    }
+  } // in focus, whatever is behind
+  glColorMask(1, 1, 1, 1);
+  glDisable(GL_BLEND_);
+  glDepthMask(1);
+  glDepthFunc(GL_LESS_);
+}
+
 bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
   if (!usable || w < 16 || h < 16 || v->w <= 0 || v->h <= 0) return false;
   SavedState saved;
@@ -2584,6 +2718,10 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     // (a room's upper floor: as high as where it looks, or as the battle)
     float fl = v->upper ? hd2d_floor_view(v, fz) * (1 - bt) + hd2d_floor_at(v, v->player_x, v->player_z) * bt : 0;
     Vec target = {fx, fy + fl + 9 * bt, fz + fy - 2 + 9 * bt};   // in a battle: the party up the picture, room under it for its boxes
+    if (v->battle > 0) {   // an effect: nearer, towards it, shaken
+      dist_ *= 1 - (1 - battle_fx.zoom) * bt;
+      target.x += battle_fx.sx + (battle_fx.tx - fx) * battle_fx.pan, target.y += battle_fx.sy, target.z += (battle_fx.tz - fz) * battle_fx.pan;
+    }
     if (view_set) dist_ *= view_zoom;
     Vec eye = vadd(target, (Vec){0, sinf(pitch) * dist_, cosf(pitch) * dist_});
     if (view_set) {
@@ -2798,6 +2936,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       glUniform1f(glGetUniformLocation(p, "u_water_y"), WATER_Y);
       glUniform1f(glGetUniformLocation(p, "u_water_level"), WATER_LEVEL);
       uniform_mat(p, "u_vp", vp);
+      fx_uniforms(p, vp, w, h);
       uniform_mat(p, "u_view", view);
       uniform_mat(p, "u_light", light);
       glUniform3f(glGetUniformLocation(p, "u_L"), L.x, L.y, L.z);
@@ -2887,6 +3026,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
           glUniform1f(glGetUniformLocation(pp, "u_mirror"), (float)mirror);
           glUniform1f(glGetUniformLocation(pp, "u_water_y"), WATER_Y);
           uniform_mat(pp, "u_vp", vp);
+          fx_uniforms(pp, vp, w, h);
           uniform_mat(pp, "u_view", view);
           uniform_mat(pp, "u_light", light);
           glUniform3f(glGetUniformLocation(pp, "u_L"), L.x, L.y, L.z);
@@ -2915,6 +3055,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
           glUniform1f(glGetUniformLocation(mp, "u_mirror"), (float)mirror);
           glUniform1f(glGetUniformLocation(mp, "u_water_y"), WATER_Y);
           uniform_mat(mp, "u_vp", vp);
+          fx_uniforms(mp, vp, w, h);
           uniform_mat(mp, "u_view", view);
           uniform_mat(mp, "u_light", light);
           glUniform3f(glGetUniformLocation(mp, "u_L"), L.x, L.y, L.z);
@@ -3069,6 +3210,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       glDisable(GL_BLEND_);
       glDepthMask(1);
     }
+    if (v->battle > 0) fx_draw(v, vp, eye, up_cam, focus);
     glBindVertexArray(g.vao_empty);
     glDisable(GL_DEPTH_TEST_);
     glBindFramebuffer(GL_READ_FRAMEBUFFER_, g.msaa_fbo);

@@ -151,6 +151,7 @@ void gb_tick(GB *gb) {
   gb->mcycles++;
 }
 
+bool gb_blind;
 void gb_run_frame(GB *gb) {
   uint64_t limit = gb->cycles + FRAME_CYCLES * 2;
   bool lcd_on = IO(R_LCDC) & 0x80;

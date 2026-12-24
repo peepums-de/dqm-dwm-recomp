@@ -19,6 +19,18 @@ size_t panel_build(GB *gb, int page, int arg, char *out, size_t size);
 // Call once a frame: remembers the walls of each screen of a gate floor as the player sees it.
 void panel_track(GB *gb);
 
+// The gate floor as the lower screen's Map shows it, for the minimap: the screens walked through ('#' wall, '.' floor, 0
+// not seen) and the marks, in blocks of the whole floor: X the exit, * a chest, ! an item, ? the visitor, Y the player
+// (way: 0 down, 1 left, 2 up, 3 right), the player last.
+typedef struct {
+  bool on;
+  int gate, floor;
+  char block[16][80];
+  int marks;
+  struct { int16_t x, y; char kind; uint8_t way; } mark[16];
+} PanelMap;
+void panel_map(GB *gb, PanelMap *m);
+
 // a species' name from the ROM ("" past the table)
 const char *panel_species_name(GB *gb, int species);
 

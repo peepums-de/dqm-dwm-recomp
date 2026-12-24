@@ -236,6 +236,28 @@
   is picked on a first run. The panel's DISPLAY row (Menu tab) shows the current look and CHANGE:
   a tap opens VISUAL OPTIONS on the lower screen (`looksOpen`, `showLooks` in PanelPresentation),
   the start screen's three choices and blurbs.
+- PC version and Controls (12-23): the app opens by a double click: `rom_ask` (desktop_pages.h) asks for the ROM the first time
+  and keeps its path in `rom.txt`; window, full screen and volume are in settings.ini (`desktop.h`); Esc opens SETTINGS. `python
+  pc/make_folder.py` makes the folder players get (`local/pc`, a shortcut to it is on the user's desktop: run it again after a
+  change they should see). **`python tools/check_pc.py`** (~40 s) runs it all hidden and silent on copies. `--hidden` is a launch as
+  a player's (no test pace, settings saved) with no window, sound or box: never run a plain launch without it.
+  Every button and key goes through `controls.h` (`Binds`, two a action, pad and keyboard lists; kept in settings.ini as
+  `pad_ACTION` / `key_ACTION` once changed); `pads_held` / `keys_held` fill a `Held` each picture, menus get keys, mouse and touch as
+  events (`menu_event`, `hits`). The page is controls_page.h (SETTINGS, and CONTROLS on the lower screen). The old "Menu button"
+  setting (`start_menu`) is gone: 0 in an old file becomes lists where X is a spare B (`controls_loaded`). Text that names a button
+  asks `act_button`; the panel gets the names as `b_ACTION` lines in nativeSettings. Test controllers: `--pad xbox|ps|switch|small`,
+  `--pad-press FRAME:PAD:NAME[:HOLD]`, `--pad-off`, `DWM_HELD_TRACE=1`; keys and mouse `--key`, `--mouse`.
+- One-screen features (12-23, for v0.2): `src/app/overlays.h` (minimap of a gate floor: settings.minimap, -1 on unless there is a second
+  screen, drawn from panel_data's `panel_map`; the fast forward card; a battle's two icons), `states_page.h` (Save states window, Settings or
+  a button of its own; the game stands still under it). Fast forward (`ff_halves`: the speed in halves, 0 off; `ff_press`): L2 or Tab,
+  a press a step (x1.5, x2, x4, off) outside battles, on / off in one (settings.ff_speed); the card says x1 for a second when it goes off.
+  Its game frames are spread by the clock in the main loop (`lag`: how far a picture is behind the last one run; HD Enhanced and
+  HD-2D draw the party and the camera there: `picture_lag`, `Hd2dScene.lag`), `DWM_PACE_TRACE=1` prints each picture's; auto battle (`auto_battle`, R2 / R) presses the command menu's FIGHT through `auto_battle_joy` (assist.h), before the look-ahead's
+  filter, so recordings hold what the game got. Rewind has no button by default and keeps no history until it has one (`rewind_mapped`).
+  Triggers count as down over 12000 and up under 7000. **`python tools/check_single.py`** (~1 min) checks them; `DWM_HELD_TRACE=1` prints
+  "switch FRAME ff auto rewind" (ff in halves); `--pad-press FRAME:PAD:lefttrigger=12500` holds a trigger part of the way.
+- A parked C call shares its globals (gb_regs, gb_bank, the register copies) with C that `gb_call` runs meanwhile: `parked_keep` /
+  `parked_back` in hooks.c put them back (12-23; HD Enhanced's figures under a menu left a floor's mounds as brown dirt).
 - C called from C never reaches the CPU's traps (hold-B run, glide): `tools/port_patches.py` writes
   patched copies of a few decomp files into `src/gen/patched` at build time (exact find/replace,
   fails if one doesn't match once) calling `src/hooks/assist_c.c`. `dwm-headless --run` holds B.
@@ -624,3 +646,8 @@
   `snapToFloor` keys pos at the playhead, in Scene `liftActors` (scene-ui.js) lifts the actor.
   Colours: Copy colour / Paste colour / Paste look (`copyColour`, `pasteColour` in inspector.js,
   Ctrl+Shift+C / V; a #RRGGBB on the clipboard pastes too).
+- Coffins (12-23, HD-2D battles only; the user: allies only, enemies keep their embers): one of the party that falls
+  becomes the coffin of the walking party (`coffin_rgba` in avatar.c: sprite 1, read from the ROM) until it is revived.
+  `GONE` in battle_fx.c times it: 20 frames after the blow's number, from the look-ahead (`ev.fell`), the game's own
+  collapse (action state $1a on its target, a second before the status byte says 1) or the status byte; `battle_fx_fallen`
+  is what hd2d_scene.c draws. A state loaded or a rewind shows the status byte at once, with no change played.

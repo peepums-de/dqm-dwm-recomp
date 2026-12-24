@@ -54,7 +54,7 @@ target_include_directories(dwmcore PUBLIC src PRIVATE src/gen ${DWM_DECOMP_DIR}/
 set_source_files_properties(${DWM_C_SRC} ${DWM_PATCHED_SRC} PROPERTIES COMPILE_OPTIONS "-w")
 target_compile_options(dwmcore PRIVATE -O2)
 
-add_library(dwmutil STATIC src/app/png.c src/app/archive.c src/app/avatar.c src/app/rewind.c src/app/panel_data.c src/app/profile.c src/hd2d/hd2d_scene.c src/hd2d/world.c)
+add_library(dwmutil STATIC src/app/png.c src/app/archive.c src/app/avatar.c src/app/rewind.c src/app/panel_data.c src/app/profile.c src/hd2d/hd2d_scene.c src/hd2d/battle_fx.c src/hd2d/battle_ahead.c src/hd2d/world.c)
 target_include_directories(dwmutil PUBLIC src)
 target_link_libraries(dwmutil PUBLIC dwmcore)
 
@@ -106,6 +106,14 @@ if(ANDROID)
   target_link_libraries(main dwmra dwmcore dwmutil SDL3::SDL3-static android log)
   set_target_properties(main PROPERTIES LINKER_LANGUAGE CXX)
 else()
+  # the version is the Android app's (android/app/build.gradle.kts)
+  file(STRINGS android/app/build.gradle.kts DWM_VERSION_LINE REGEX "versionName = ")
+  string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" DWM_VERSION "${DWM_VERSION_LINE}")
   add_executable(dwm-thor WIN32 src/app/app.c src/hd2d/hd2d_gl.c)
+  target_compile_definitions(dwm-thor PRIVATE DWM_VERSION="${DWM_VERSION}")
+  if(WIN32)
+    enable_language(RC)
+    target_sources(dwm-thor PRIVATE pc/app.rc)      # the icon and what Windows shows about the file
+  endif()
   target_link_libraries(dwm-thor dwmra dwmcore dwmutil SDL3::SDL3-static)
 endif()

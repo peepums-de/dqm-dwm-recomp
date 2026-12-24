@@ -13,6 +13,7 @@
 // game's own collision rule. What kind of solid is guessed from its colours: blue is water (sunk),
 // green is leaves (a dome), anything else a wall or furniture (a block 16 pixels tall).
 #include "hd2d/hd2d.h"
+#include "hd2d/battle_fx.h"
 #include "app/avatar.h"
 #include "hd2d/materials.h"
 #include "hd2d/world.h"
@@ -7857,6 +7858,8 @@ enum {
   BATTLE_PITCH = 44, BATTLE_DIST = 210,           // its camera (hd2d_gl.c BATTLE_PITCH_DEG, _SPAN), at 16:9
 };
 
+#define COFFIN_SCALE 1.2f                         // the coffin is a small picture (12 x 15): as big as a monster
+
 static struct {
   bool on, own_plane;
   bool whole;                                     // in a room: nothing levelled but under a battler's feet (place_battle)
@@ -7881,6 +7884,8 @@ static struct {
   int frames_species[8];
   bool frames_ok[8];
   uint8_t frames[8][AVATAR_FRAMES * AVATAR_W * AVATAR_H * 4];
+  int coffin_ok;                                  // the coffin's pictures are read: 1, not in this ROM: -1
+  uint8_t coffin[AVATAR_FRAMES * AVATAR_W * AVATAR_H * 4];
 } battle;
 
 // The field as it was when a battle started on it, put back when the battle is over (instead of
@@ -9156,8 +9161,8 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
       battle.hit[s] = battle.heal[s] = -100;
       battle.down[s] = st == 1 ? now - 10 : -100;
     }
-    if (hp < battle.hp[s]) battle.hit[s] = now;
-    if (hp > battle.hp[s] && st != 1) battle.heal[s] = now;
+    if (hp < battle.hp[s] && v->flat) battle.hit[s] = now;
+    if (hp > battle.hp[s] && st != 1 && v->flat) battle.heal[s] = now;
     if (st == 1 && battle.status[s] != 1) battle.down[s] = now;
     if (st != 1) battle.down[s] = -100;
     battle.hp[s] = hp, battle.status[s] = st;
@@ -9194,6 +9199,7 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
     if (battle.front_x[s] != x) battle.front_x[s] = x, battle.front[s] = !battle.ledge && clear_sight(v, x, battle.cz + (s < 4 ? PARTY_Z : enemy_z));
     front |= battle.front[s];
   }
+  if (!battle.coffin_ok) battle.coffin_ok = coffin_rgba(gb->rom, gb->rom_size, battle.coffin) ? 1 : -1;
   // the cards
   v->sprites = 0;
   for (int s = 0; s < 3; s++) v->ally_on[s] = false;
@@ -9209,47 +9215,66 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
     int f = (int)((now - battle.start) * 3.2f + s * 0.37f) & 1;
     float lift = f ? 1.0f : 0.0f, flash = 0, alpha = 1;
     // acting: a lunge at the target (the other side), or a hop (its own side: healing, a boost)
-    if (battle.lunge[s] > 0) {
+    battle_fx_home[s][0] = x, battle_fx_home[s][1] = z;
+    const BattleFxPose *po = v->flat ? &(BattleFxPose){0} : &battle_fx_pose[s];   // (HD Enhanced has no effects of its own)
+    if (po->on) {
+      x += po->x, z += po->z, lift += po->lift;
+      if (battle.up && po->dash) seat += (ally ? battle.up : -battle.up) * po->k;
+    } else if (battle.lunge[s] > 0 && (v->flat || !battle_fx_strikes(rd(gb, 0xdb8a)))) {
       float k = battle.lunge[s];
       int target = battle.lunge_to[s];
       k = k * k * (3 - 2 * k);
+      // (a caster only leans in: its spell goes the way)
+      int skill = rd(gb, 0xdb8a);
+      float step = !v->flat && battle_fx_has(skill) && (skill < 0x3a || skill >= 0x58) ? 0.10f : 0.42f;
       if (target >= 0 && battle.species[target] != 0xff) {
         float tx = battler_x(target, target < 4 ? allies : enemies, target < 4 ? na : ne);
         float tz = battle.cz + v->battle_y + (target < 4 ? PARTY_Z : enemy_z);
-        x += (tx - x) * 0.42f * k;
-        z += (tz - z) * 0.42f * k;
-        if (battle.up && ally != (target < 4)) seat += (ally ? battle.up : -battle.up) * 0.42f * k;
+        x += (tx - x) * step * k;
+        z += (tz - z) * step * k;
+        if (battle.up && ally != (target < 4)) seat += (ally ? battle.up : -battle.up) * step * k;
       } else lift += 7 * k;
     }
     float th = now - battle.hit[s];
-    if (th >= 0 && th < 0.6f) {
+    if (th >= 0 && th < 0.6f && !po->hit) {
       x += sinf(th * 70) * 2.2f * (1 - th / 0.6f);
       flash = fmodf(th, 0.12f) < 0.06f ? 0.85f : 0;
     }
     float tg = now - battle.heal[s];
     if (tg >= 0 && tg < 0.8f) flash = fmaxf(flash, 0.45f * (1 - tg / 0.8f));
-    if (battle.status[s] == 1) {
+    if (po->on) flash = fmaxf(flash, po->flash);
+    // one of the party that has fallen: the coffin it is in the walking party (battle_fx.c says when)
+    bool grave = ally && !v->flat && battle.coffin_ok > 0, down = battle.status[s] == 1;
+    BattleFxFallen gone = {0};
+    if (grave) {
+      gone = battle_fx_fallen(gb, s);
+      down = gone.coffin;
+      if (gone.coffin || gone.sh != 1) x = battle_fx_home[s][0] + gone.dx, z = battle_fx_home[s][1], lift = gone.lift, flash = gone.flash;
+      else if (battle.status[s] == 1) lift = po->on ? po->lift : 0;
+    } else if (down) {
       float td = now - battle.down[s];
       alpha = 1 - fminf(td / 0.8f, 1) * (ally ? 0.65f : 1);
       lift = 0;
     }
-    int frame = (ally ? 4 : 0) + (battle.status[s] == 1 ? 0 : f);
+    int frame = (ally ? 4 : 0) + (battle.status[s] == 1 || down ? 0 : f);
     int cx = s * AVATAR_W;
-    const uint8_t *src = battle.frames[s] + (size_t)frame * AVATAR_W * AVATAR_H * 4;
+    const uint8_t *src = (gone.coffin ? battle.coffin : battle.frames[s]) + (size_t)frame * AVATAR_W * AVATAR_H * 4;
     // the monster's feet on the ground: its picture has empty rows under it (and above it)
     int low = AVATAR_H - 1, high = 0;
     while (low > 0 && !row_opaque(src, low)) low--;
     while (high < low && !row_opaque(src, high)) high++;
-    lift -= (float)(AVATAR_H - 1 - low);
+    lift -= (float)(AVATAR_H - 1 - low) * (gone.coffin ? gone.sh * COFFIN_SCALE : gone.sh > 0 ? gone.sh : 1);
     if (s < 3) v->ally_top[s] = (float)(low - high + 1);
     for (int y = 0; y < AVATAR_H; y++) memcpy(&v->atlas[(CARD_ROW + y) * HD2D_ATLAS_W + cx], src + y * AVATAR_W * 4, AVATAR_W * 4);
     v->card_sprite[s] = (int8_t)v->sprites;
     Hd2dSprite *o = &v->sprite[v->sprites++];
     o->rise = seat + (battle.own_plane ? 0 : hd2d_floor_at(v, x, battle.cz));   // (on 08's throne; 12's library)
-    o->x = x - AVATAR_W / 2.0f;
+    float sw = po->on ? po->sw : 1, sh = po->on ? po->sh : 1;   // (squashed by a blow)
+    if (grave && (gone.coffin || gone.sh != 1)) sw = gone.sw * (gone.coffin ? COFFIN_SCALE : 1), sh = gone.sh * (gone.coffin ? COFFIN_SCALE : 1);
+    o->x = x - AVATAR_W * sw / 2.0f;
     o->z = z;
     o->lift = lift;
-    o->w = AVATAR_W, o->h = AVATAR_H;
+    o->w = AVATAR_W * sw, o->h = AVATAR_H * sh;
     o->u0 = cx / (float)HD2D_ATLAS_W, o->v0 = CARD_ROW / (float)HD2D_ATLAS_H;
     o->u1 = (cx + AVATAR_W) / (float)HD2D_ATLAS_W, o->v1 = (CARD_ROW + AVATAR_H) / (float)HD2D_ATLAS_H;
     o->flash = flash, o->alpha = alpha, o->depth_z = front ? 150.0f : 0, o->leaf_x = o->leaf_z = -1, o->leaf_h = o->leaf_row = 0, o->refl_dz = 0;
@@ -9378,6 +9403,20 @@ static int draw_pass(GB *gb, int scroll_x, int scroll_y, bool party, uint8_t *oa
 enum { W_TRAIL = 0xc973, W_TRAIL_INDEX = 0xca37, TRAIL_LEN = 49, W_PARTY_COUNT = 0xca8d,
        H_PLAYER_X_SUB = 0xff91, H_PLAYER_Y_SUB = 0xff94, FOLLOW_AVG = 4 };
 static int follow_x[3][FOLLOW_AVG], follow_y[3][FOLLOW_AVG];
+// Fast forward at x1.5 runs two game frames and one by turns: the player, each of the party and with them the camera
+// are drawn where they were at the picture's own moment (Hd2dScene.lag), by the way they went a frame since the picture before
+static float picture_late;
+typedef struct { float x, z, dx, dz; uint64_t frame; } Went;
+static Went went[5];                  // the party, the player's camera
+static void set_back(Went *w, uint64_t frame, float *x, float *z) {
+  if (frame != w->frame) {
+    float n = frame > w->frame && frame - w->frame <= 8 ? (float)(frame - w->frame) : 0;
+    w->dx = n ? (*x - w->x) / n : 0, w->dz = n ? (*z - w->z) / n : 0;
+    if (fabsf(w->dx) > 4 || fabsf(w->dz) > 4) w->dx = w->dz = 0;
+    w->x = *x, w->z = *z, w->frame = frame;
+  }
+  *x -= w->dx * picture_late, *z -= w->dz * picture_late;
+}
 static uint64_t follow_frame;
 
 // Which member of the party a field sprite piece is, from its tile (-1 none): DrawFieldPlayerAndParty
@@ -9391,6 +9430,24 @@ static int party_member_of(GB *gb, int tile) {
   return k < members ? k : -1;
 }
 
+// where the followers were these last frames, a call a game frame (the app's, also for the frames that get no picture)
+void hd2d_scene_frame(GB *gb) {
+  uint64_t frame = gb->frame_count;
+  bool next = frame == follow_frame + 1;
+  if (frame == follow_frame || rd(gb, W_GAME_MODE) != 1) return;
+  follow_frame = frame;
+  int members = 1 + (rd(gb, W_PARTY_COUNT) > 3 ? 3 : rd(gb, W_PARTY_COUNT)), idx = rd(gb, W_TRAIL_INDEX) % TRAIL_LEN;
+  for (int k = 1; k < members; k++) {
+    uint16_t a = (uint16_t)(W_TRAIL + (idx - 16 * k + TRAIL_LEN * 2) % TRAIL_LEN * 4);
+    int x = rd(gb, a) | (rd(gb, (uint16_t)(a + 2)) >> 4) << 8, y = rd(gb, (uint16_t)(a + 1)) | (rd(gb, (uint16_t)(a + 2)) & 15) << 8;
+    int *hx = follow_x[k - 1], *hy = follow_y[k - 1];
+    // a gap (a menu) or a jump (a warp): start again from here
+    bool far = !next || abs(hx[0] - x) > 4 || abs(hy[0] - y) > 4;
+    if (!far) memmove(hx + 1, hx, sizeof(int) * (FOLLOW_AVG - 1)), memmove(hy + 1, hy, sizeof(int) * (FOLLOW_AVG - 1));
+    for (int j = 0; j < (far ? FOLLOW_AVG : 1); j++) hx[j] = x, hy[j] = y;
+  }
+}
+
 // which member of the party (the player, then the followers) each piece of the party pass belongs
 // to; and how far that member is drawn from its whole pixel
 static void fraction_of(GB *gb, Figures *fig) {
@@ -9401,25 +9458,21 @@ static void fraction_of(GB *gb, Figures *fig) {
   mfx[0] = rd(gb, H_PLAYER_X_SUB) / 256.0f, mfy[0] = rd(gb, H_PLAYER_Y_SUB) / 256.0f;
   int idx = rd(gb, W_TRAIL_INDEX) % TRAIL_LEN;
   uint64_t frame = gb->frame_count;
-  bool next = frame == follow_frame + 1, same = frame == follow_frame;
-  follow_frame = frame;
+  hd2d_scene_frame(gb);
   for (int k = 1; k < members; k++) {
     int e = (idx - 16 * k + TRAIL_LEN * 2) % TRAIL_LEN;
     uint16_t a = (uint16_t)(W_TRAIL + e * 4);
     mx[k] = rd(gb, a) | (rd(gb, (uint16_t)(a + 2)) >> 4) << 8;
     my[k] = rd(gb, (uint16_t)(a + 1)) | (rd(gb, (uint16_t)(a + 2)) & 15) << 8;
     int *hx = follow_x[k - 1], *hy = follow_y[k - 1];
-    // a frame skipped (fast-forward, a menu) or a jump (a warp): start again from here
-    bool far = abs(hx[0] - mx[k]) > 4 || abs(hy[0] - my[k]) > 4;
-    if ((!next && !same) || far)
-      for (int j = 0; j < FOLLOW_AVG; j++) hx[j] = mx[k], hy[j] = my[k];
-    else if (next) {
-      memmove(hx + 1, hx, sizeof(int) * (FOLLOW_AVG - 1)), memmove(hy + 1, hy, sizeof(int) * (FOLLOW_AVG - 1));
-      hx[0] = mx[k], hy[0] = my[k];
-    }
     int sx = 0, sy = 0;
     for (int j = 0; j < FOLLOW_AVG; j++) sx += hx[j], sy += hy[j];
     mfx[k] = (float)sx / FOLLOW_AVG - mx[k], mfy[k] = (float)sy / FOLLOW_AVG - my[k];
+  }
+  for (int k = 0; k < members; k++) {
+    float x = (float)mx[k] + mfx[k], y = (float)my[k] + mfy[k];
+    set_back(&went[k], frame, &x, &y);
+    mfx[k] = x - (float)mx[k], mfy[k] = y - (float)my[k];
   }
   // (5 below its own place: where the feet of one standing still are drawn, build_sprites)
   for (int k = 0; k < 4; k++) member_x[k] = k < members ? (float)mx[k] + mfx[k] : -1000, member_z[k] = k < members ? (float)my[k] + mfy[k] + 5 : -1000;
@@ -9497,6 +9550,7 @@ static void warp_effect(Hd2dScene *v, GB *gb, uint8_t flags, Hd2dColour colour) 
 
 static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour);
 int hd2d_scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
+  picture_late = v->flat ? 0 : v->lag;
   int r = scene_build(v, gb, colour);
   // HD Enhanced, a frame after a battle with the picture all white or black (the battle handing
   // back to the field): the battle held, faded all the way, not the game's own picture for a frame
@@ -9603,6 +9657,7 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
     if (!load_map(gb)) return none_at(gb, __LINE__);
     cache.valid = true;
     cache.key = key;
+    if (v->flat) coloured_key = 0;      // another map's colours never stay under a menu (Continue on a save with the menu open)
   }
   under_window = NULL;
   // the screen the game holds is the truth: a door opened, a floor's exit placed (not while a menu
@@ -9743,6 +9798,7 @@ static int scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   }
   // the player and the camera, between pixels (see fraction_of): the camera follows a smooth path
   float px = rd16(gb, H_PLAYER_X) + rd(gb, H_PLAYER_X_SUB) / 256.0f, pz = rd16(gb, H_PLAYER_Y) + rd(gb, H_PLAYER_Y_SUB) / 256.0f + 4;
+  if (!v->flat) set_back(&went[4], gb->frame_count, &px, &pz);
   if (v->mark_on) px = (float)v->mark_x + 8, pz = (float)v->mark_z + 8;     // flag mode: the lit block
   bool cut = fabsf(px - v->player_x) > 200 || fabsf(pz - v->player_z) > 200;
   float was_x = v->player_x, was_z = v->player_z;

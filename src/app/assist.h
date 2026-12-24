@@ -30,8 +30,10 @@ static inline void instant_text_step(GB *gb) {
 #define REC_MAGIC "DWMREC1"
 // REC_WORLD: hd2d/world.h stepped after the frame; REC_MENU: field_menu_open before it; REC_SORT_*:
 // bag_sort before it, the order (BAG_SORT_*) + 1 in those two bits; REC_OPTN: optn_step before it
+// (REC_RUN in a battle, where nobody runs: the frame ran the original code, hd2d/battle_ahead.h)
 enum { REC_HEADER = 9, REC_INSTANT_TEXT = 1, REC_RUN = 2, REC_GLIDE = 4, REC_WORLD = 8, REC_MENU = 16,
        REC_SORT_SHIFT = 5, REC_SORT_MASK = 0x60, REC_OPTN = 0x80 };
+static inline bool rec_original(const GB *gb, uint8_t flags) { return (flags & REC_RUN) && gb->mem[0xc88a] == 2; }
 
 // Running: B held with a direction on the field makes the player move twice a frame (1.5 pixels
 // instead of 0.75), by the game's own move run once more after UpdatePlayerMovement (cpu.c's trap
@@ -117,6 +119,21 @@ static inline void bag_sort(GB *gb, int order, const uint8_t rank[256]) {
   gb->mem[W_MENU_CURSORS + 1] = gb->mem[W_MENU_CURSORS + 2] = 0;
   gb->mem[W_SUBMENU_STATE] = 0;
   gb->mem[W_QUEUED_SOUND] = 0x59;
+}
+
+// Auto battle: at the battle's own command menu (battle state 4, menu state 2: bank $50's BattleMainMenuInput) the
+// buttons are FIGHT's: the cursor brought to it (0 FIGHT, 1 PLAN, 2 ITEM, 3 RUN: up flips bit 0, left bit 1), then A.
+// The monsters then act by their tactics. A press only counts new, so one is followed by a frame without. No other
+// menu, no message and no question is ever answered. The recording has the buttons as they reached the game.
+enum { W_BATTLE_STATE = 0xd9ec, W_BATTLE_MENU = 0xd9f4 };
+static inline bool auto_battle_menu(GB *gb) {
+  return gb->mem[W_GAME_MODE_RUN] == 2 && !gb->mem[W_LINK_ACTIVE] && wram1_byte(gb, W_BATTLE_STATE) == 4 && wram1_byte(gb, W_BATTLE_MENU) == 2;
+}
+static inline uint8_t auto_battle_joy(GB *gb, uint8_t joy) {
+  if (!auto_battle_menu(gb)) return joy;
+  if (gb->mem[W_JOY_HELD]) return 0;
+  int cur = gb->mem[W_MENU_CURSORS] & 0x7f;
+  return cur & 1 ? JOY_UP : cur & 2 ? JOY_LEFT : JOY_A;
 }
 
 // OPTN's fifth row, SETTINGS (the port's settings page), after JOURNAL. The game's box (layout

@@ -440,8 +440,52 @@ void panel_track(GB *gb) {
   b[SCREEN_BW * SCREEN_BH] = 0;
 }
 
+// The exits of each room type (8 up, 4 down, 2 left, 1 right), as PanelPresentation.java's EXITS.
+static const uint8_t room_exits[16] = {0xf, 0x7, 0xb, 0xd, 0xe, 0x3, 0x5, 0x6, 0x9, 0xa, 0xc, 0x8, 0x4, 0x2, 0x1, 0x0};
+static char room_block(int room, int x, int y) {
+  int ex = room_exits[room >> 4 & 15];
+  bool side = x == 0 || x == SCREEN_BW - 1, end = y == 0 || y == SCREEN_BH - 1;
+  if (!side && !end) return '.';
+  if (y == 0 && (ex & 8) && (x == 4 || x == 5)) return '.';
+  if (y == SCREEN_BH - 1 && (ex & 4) && (x == 4 || x == 5)) return '.';
+  if (x == 0 && (ex & 2) && (y == 3 || y == 4)) return '.';
+  if (x == SCREEN_BW - 1 && (ex & 1) && (y == 3 || y == 4)) return '.';
+  return '#';
+}
+static void map_marks(GB *gb, Out *o);
+void panel_map(GB *gb, PanelMap *m) {
+  memset(m, 0, sizeof *m);
+  m->on = ram(gb, W_IS_FLOOR) != 0;
+  m->gate = ram(gb, W_GATE) + 1, m->floor = ram(gb, W_FLOOR) + 1;
+  if (!m->on) return;
+  for (int s = 0; s < 16; s++) {
+    if (!ram(gb, (uint16_t)(W_VISITED + s))) continue;
+    int room = ram(gb, (uint16_t)(W_SCREEN_LAYOUTS + s));
+    if (seen_blocks[s][0]) memcpy(m->block[s], seen_blocks[s], SCREEN_BW * SCREEN_BH);
+    else if (room >> 4 != 15)
+      for (int i = 0; i < SCREEN_BW * SCREEN_BH; i++) m->block[s][i] = room_block(room, i % SCREEN_BW, i / SCREEN_BW);
+  }
+  // the same marks as build_map's lines, the player last
+  char t[1024];
+  Out o = {t, sizeof t, 0};
+  t[0] = 0;
+  map_marks(gb, &o);
+  for (char *l = t; *l && m->marks < 16; ) {
+    int v[5] = {0};
+    char k = l[0];
+    sscanf(l + 1, "%d%d%d%d%d", &v[0], &v[1], &v[2], &v[3], &v[4]);
+    if (k != 'T' || !v[3])
+      m->mark[m->marks].x = v[0], m->mark[m->marks].y = v[1], m->mark[m->marks].way = v[2],
+      m->mark[m->marks++].kind = k == 'T' ? (v[2] ? '*' : '!') : k == 'O' ? '?' : k;
+    l = strchr(l, '\n');
+    if (!l) break;
+    l++;
+  }
+}
+
 // "F on gate floor count style"; "S screen room visited blocks"; "X bx by" (the exit); "T bx by box
 // opened contents"; "O bx by" (the floor's special visitor); "Y bx by facing" (you). Blocks are 16 px.
+static void map_marks(GB *gb, Out *o);
 static void build_map(GB *gb, Out *o) {
   bool on = ram(gb, W_IS_FLOOR) != 0;
   put(o, "F\t%d\t%d\t%d\t%d\t%d\n", on, ram(gb, W_GATE), ram(gb, W_FLOOR) + 1, ram(gb, W_FLOOR_COUNT), ram(gb, W_FLOOR_STYLE));
@@ -449,6 +493,9 @@ static void build_map(GB *gb, Out *o) {
   for (int s = 0; s < 16; s++)
     put(o, "S\t%d\t%d\t%d\t%s\n", s, ram(gb, (uint16_t)(W_SCREEN_LAYOUTS + s)), ram(gb, (uint16_t)(W_VISITED + s)) != 0,
         seen_blocks[s][0] ? seen_blocks[s] : "");
+  map_marks(gb, o);
+}
+static void map_marks(GB *gb, Out *o) {
   int es = ram(gb, W_EXIT_SCREEN);
   if (es < 16 && ram(gb, (uint16_t)(W_VISITED + es)))
     put(o, "X\t%d\t%d\n", ram16(gb, W_EXIT_X) >> 4, ram16(gb, W_EXIT_Y) >> 4);

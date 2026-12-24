@@ -14,6 +14,7 @@ static inline int tile_pixel(const uint8_t *td, int bit) {
 }
 
 void render_scanline(GB *gb) {
+  if (gb_blind) return;
   const uint8_t *io = gb->mem + 0xff00, *oam = gb->mem + 0xfe00;
   int ly = io[R_LY];
   if (ly >= FB_H) return;

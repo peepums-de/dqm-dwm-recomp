@@ -10,7 +10,7 @@
   },
   "project": "DQM-DWM Recomp",
   "status": "in-progress",
-  "targets": ["Android"],
+  "targets": ["Android", "Windows"],
   "toolchain": "SDL3",
   "started": "2026-12-02",
   "approach": "The DWM Decomp's C for the game's routines, each checked frame for frame against the original, built natively, with a small Game Boy Color core for the code not yet converted.",
@@ -21,6 +21,6 @@
     { "label": "DWM Decomp", "url": "https://github.com/peepums-de/DWM-Decomp" }
   ],
   "help": ["Testers"],
-  "tags": ["hd-2d", "widescreen", "dual-screen", "ayn-thor", "retroachievements"],
-  "notes": "Early tester builds for Android, made first for the AYN Thor (the game on the top screen, a companion panel below). Three displays: Original, HD Enhanced (widescreen, the whole map loaded at once) and HD-2D. The app updates itself from this repository's releases. Windows, macOS and Linux are planned."
+  "tags": ["hd-2d", "widescreen", "dual-screen", "retroachievements"],
+  "notes": "Early tester builds for Android and Windows, made first for dual screen Android devices (the game on the top screen, a companion panel below). Three displays: Original, HD Enhanced (widescreen, the whole map loaded at once) and HD-2D. The Android app updates itself from this repository's releases. macOS and Linux are planned."
 }

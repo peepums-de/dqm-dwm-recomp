@@ -9,6 +9,7 @@
 //  4. The OBJ palette number per species (10:417f / 11:412d), colours from DefaultOBJPalettes
 //     (17:5615). Colour 0 is transparent.
 #include "app/avatar.h"
+#include <stdbool.h>
 #include <string.h>
 
 typedef struct { const uint8_t *rom; size_t size; } Rom;
@@ -71,25 +72,22 @@ static int decompress(const Rom *r, uint8_t bank, uint8_t index, uint8_t *out, u
 #define METASPRITE_TABLE 0x407f          // banks $10 and $11
 #define DEFAULT_OBJ_PALETTES 0x5615      // bank $17
 
-int avatar_rgba(const uint8_t *rom, size_t rom_size, uint8_t species, uint8_t *rgba) {
-  Rom r = {rom, rom_size};
-  memset(rgba, 0, AVATAR_FRAMES * AVATAR_W * AVATAR_H * 4);
-  if (species > 0xd6) return 0;   // the tables have 231 sprite numbers: species $00-$d6
-
+// sprite number e, its frames from the metasprite list i of the table at tables in bank mb, its palette
+// number at pal_addr + i
+static int sprite_rgba(const Rom *rom, uint16_t e, uint8_t mb, uint16_t tables, uint16_t pal_addr, uint8_t i, uint8_t *rgba) {
+  Rom r = *rom;
   // 1-2: the tiles
   uint8_t idx, bank, tiles[0x400];
   uint16_t len;
-  uint16_t e = (uint16_t)(species + 0x10);
   if (!rom8(&r, 0x07, (uint16_t)(MENU_MONSTER_SPRITE_GFX + e * 2), &idx) ||
       !rom8(&r, 0x07, (uint16_t)(MENU_MONSTER_SPRITE_GFX + e * 2 + 1), &bank) ||
       !decompress(&r, bank, idx, tiles, sizeof tiles, &len) || len < 256)
     return 0;
 
   // 3-4: the frames and the palette
-  uint8_t mb = species < 0x80 ? 0x10 : 0x11, i = species < 0x80 ? species : (uint8_t)(species - 0x80);
-  uint16_t table, pal_addr = mb == 0x10 ? 0x417f : 0x412d;
+  uint16_t table;
   uint8_t pal;
-  if (!rom16(&r, mb, (uint16_t)(METASPRITE_TABLE + i * 2), &table) || !rom8(&r, mb, (uint16_t)(pal_addr + i), &pal)) return 0;
+  if (!rom16(&r, mb, (uint16_t)(tables + i * 2), &table) || !rom8(&r, mb, (uint16_t)(pal_addr + i), &pal)) return 0;
   uint8_t colours[4][3];
   for (int c = 0; c < 4; c++) {
     uint16_t col;
@@ -131,6 +129,23 @@ int avatar_rgba(const uint8_t *rom, size_t rom_size, uint8_t species, uint8_t *r
     }
   }
   return 1;
+}
+
+int avatar_rgba(const uint8_t *rom, size_t rom_size, uint8_t species, uint8_t *rgba) {
+  Rom r = {rom, rom_size};
+  memset(rgba, 0, AVATAR_FRAMES * AVATAR_W * AVATAR_H * 4);
+  if (species > 0xd6) return 0;   // the tables have 231 sprite numbers: species $00-$d6
+  bool low = species < 0x80;
+  return sprite_rgba(&r, (uint16_t)(species + 0x10), low ? 0x10 : 0x11, METASPRITE_TABLE, low ? 0x417f : 0x412d,
+                     low ? species : (uint8_t)(species - 0x80), rgba);
+}
+
+// The coffin: sprite number 1 (LoadPartyMonsterFieldGraphics 01:4986), a character of bank $04
+// (CharacterMetaspriteTable; the palette numbers of SetCharacterSpritePalette 04:4126).
+int coffin_rgba(const uint8_t *rom, size_t rom_size, uint8_t *rgba) {
+  Rom r = {rom, rom_size};
+  memset(rgba, 0, AVATAR_FRAMES * AVATAR_W * AVATAR_H * 4);
+  return sprite_rgba(&r, 1, 0x04, 0x4137, 0x4157, 1, rgba);
 }
 
 // --- the menus' tiles ---------------------------------------------------------------------------

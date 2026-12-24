@@ -70,8 +70,8 @@ def t_journal():
     for n, f in (('continue, Journal save alone', {}), ('continue, place left on the game\'s menu', {'resume.state': bytes(menu_state)})):
         d = run('journal%d' % len(f), dict(f, **{'dwm.sav': SAV}), ['a', 'a'], end=500); s = look(d)
         ok(n, 'in the game with the party', s and mem(s, 0xc88a) == 1 and mem(s, 0xca8d) == mem(ST, 0xca8d) > 0); ok(n, 'save as it was', rd(d + '/dwm.sav') == SAV)
-def t_skip():   # up from New game with nothing saved must pass Breeding, VS Mode and Continue: Settings, then New game again
-    d = run('skip', {}, ['a', 'up', 'up', 'a', 'a', 'down', 'a']); ok('greyed rows', 'passed over', opening(look(d)))
+def t_skip():   # up from New game with nothing saved must pass Breeding, VS Mode and Continue: Quit, Settings, then New game again
+    d = run('skip', {}, ['a', 'up', 'up', 'up', 'a', 'a', 'down', 'a']); ok('greyed rows', 'passed over', opening(look(d)))
 def t_displays():
     for v in (0, 1, 2):
         d = run(f'display{v}', OLD, NEW, display=v, end=700); ok(f'new, display {v}', 'in the opening', opening(look(d)))

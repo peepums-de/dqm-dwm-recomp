@@ -47,13 +47,14 @@ public class DwmActivity extends SDLActivity {
             CMD_SCALE_TOGGLE = 5, CMD_SMOOTH_TOGGLE = 6, CMD_HOOKS_ON = 7, CMD_HOOKS_OFF = 8,
             CMD_RA_LOGOUT = 9, CMD_SAVE_NOW = 10, CMD_FPS_TOGGLE = 11, CMD_BORDER_TOGGLE = 12, CMD_FILTER_NEXT = 13,
             CMD_INSTANT_TEXT_TOGGLE = 14, CMD_SUSPEND = 15, CMD_RESUME = 16, CMD_RECORD_TOGGLE = 17,
-            CMD_HD2D_TOGGLE = 18, CMD_FLAG = 19;
+            CMD_HD2D_TOGGLE = 18, CMD_FLAG = 19,
+            CMD_CONTROLS = 20;     // the Controls page on the top screen
     // state slots: CMD_SLOT_SAVE + n (1-4); CMD_SLOT_LOAD + n, and + 0 for where you last left off
     static final int CMD_SLOT_SAVE = 100, CMD_SLOT_LOAD = 200, STATE_SLOTS = 4;
     // a setting to one value: CMD_SET + key * 100 + value; nativeSettings gives the current ones
     static final int CMD_SET = 1000, SET_FF = 0, SET_FF_SPEED = 1, SET_FILTER = 2, SET_SCALE = 3, SET_SMOOTH = 4,
             SET_BORDER = 5, SET_FPS = 6, SET_INSTANT = 7, SET_RECORD = 8, SET_HOOKS = 9, SET_HD2D = 10, SET_CARDS = 11,
-            SET_MENUS = 12, SET_MENU_PARTY = 13, SET_ITEM_LIST = 14, SET_START_MENU = 15, SET_RUN = 16, SET_SEAMLESS = 17, SET_START_SCREEN = 18, SET_NIGHT_MENUS = 19;
+            SET_MENUS = 12, SET_MENU_PARTY = 13, SET_ITEM_LIST = 14, /* 15 was the menu button, now on the Controls page */ SET_RUN = 16, SET_SEAMLESS = 17, SET_START_SCREEN = 18, SET_NIGHT_MENUS = 19, SET_MINIMAP = 20;
     static native String nativeSettings();      // "key=value" lines: ff, ff_speed, filter, integer_scale, ...
 
     @Override
@@ -104,6 +105,14 @@ public class DwmActivity extends SDLActivity {
     public static String appVersion() {
         final DwmActivity a = instance;
         return a == null ? "" : Updater.currentVersion(a);
+    }
+
+    // Is there a second screen (the Thor's lower one)? The minimap starts on where there isn't (overlays.h, over JNI)
+    public static boolean hasSecondScreen() {
+        final DwmActivity a = instance;
+        if (a == null) return false;
+        DisplayManager dm = (DisplayManager) a.getSystemService(Context.DISPLAY_SERVICE);
+        return dm != null && dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).length > 0;
     }
 
     public static void checkForUpdatesNow() {

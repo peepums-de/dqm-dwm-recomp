@@ -26,8 +26,8 @@ import java.util.Locale;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-// Updates from the port's GitHub releases (peepums-de/dqm-dwm-recomp). A release is tagged vMAJOR.MINOR.PATCH
-// and carries the APK as an asset whose name ends in .apk. At launch the game looks at the latest
+// Updates from the port's GitHub releases (peepums-de/dqm-dwm-recomp). A release is tagged vMAJOR.MINOR or
+// vMAJOR.MINOR.PATCH and carries the APK as an asset whose name ends in .apk. At launch the game looks at the latest
 // release, at most once every 6 hours, and offers it when its version is newer than the app's; the
 // panel's Menu tab (and DwmActivity.checkForUpdatesNow, for the game's own settings page) asks at once.
 // "Later" skips that version until a newer one comes. The APK downloads to the cache with a progress

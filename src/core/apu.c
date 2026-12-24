@@ -1,5 +1,6 @@
 // The sound unit. From the Oracles port's engine (kirby-letsgo/oracles-decomp, GPL-3.0), unchanged.
 #include "core/apu.h"
+#include "core/gb.h"
 #include <string.h>
 
 static const uint8_t duty_table[4] = {0x01, 0x81, 0x87, 0x7e};
@@ -123,6 +124,7 @@ static void emit_sample(Apu *apu) {
 }
 
 void apu_tick(Apu *apu, int dots) {
+  if (gb_blind) return;
   for (int d = 0; d < dots; d++) {
     if (apu->power) {
       for (int i = 0; i < 2; i++) {

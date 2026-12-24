@@ -2,12 +2,12 @@
 
 # DQM-DWM Recomp
 
-**Dragon Warrior Monsters (Dragon Quest Monsters) for Game Boy Color, rebuilt to run natively on Android**
+**Dragon Warrior Monsters (Dragon Quest Monsters) for Game Boy Color, rebuilt to run natively on Android and Windows**
 
 [![Latest release](https://img.shields.io/github/v/release/peepums-de/dqm-dwm-recomp?label=latest%20release&color=bd9431)](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-7b4a10)](LICENSE)
-![Platform](https://img.shields.io/badge/platform-Android-5a7a3a)
-![Coming soon](https://img.shields.io/badge/coming%20soon-Windows%20%7C%20macOS%20%7C%20Linux-8a8a8a)
+![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Windows-5a7a3a)
+![Coming soon](https://img.shields.io/badge/coming%20soon-macOS%20%7C%20Linux-8a8a8a)
 
 [Download](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest) · [What's in it](#whats-in-it) · [Install](#install) · [Updates](#updates) · [Building](#building) · [Contributing](CONTRIBUTING.md) · [Legal](#legal) · [AI disclosure](#ai-disclosure)
 
@@ -20,8 +20,8 @@ DQM-DWM Recomp plays Dragon Warrior Monsters (USA) with the game's own routines 
 small Game Boy Color core for whatever is still the original code. You bring your own cartridge dump.
 Nothing in this repository or its releases contains game data.
 
-It is built first for the **AYN Thor** (two screens: the game on top, a companion panel below) and runs
-on any recent Android device. Windows, macOS and Linux are coming soon.
+It is built first for **dual screen Android** devices (the game on top, a companion panel below) and runs
+on any recent Android device. There is a Windows version too. macOS and Linux are coming soon.
 
 > **Status: early tester builds.** Expect rough edges, especially in the HD-2D display. Please report
 > what you find in [Issues](https://github.com/peepums-de/dqm-dwm-recomp/issues).
@@ -47,6 +47,8 @@ on any recent Android device. Windows, macOS and Linux are coming soon.
   small card for each monster on the right (Settings: Status).
 - **Battles in widescreen** (HD Enhanced): the monsters as standing cards with their attacks and
   hits animated, each enemy's name above it, on the game's own plain background.
+- **Battle effects** (HD-2D): spells, breaths and slashes drawn anew in the 3D scene, with light on the ground and
+  a moving camera. A monster of yours that falls is shown as a coffin until it is revived.
 - **People stay where they belong**: people on the next screen keep moving before you reach them,
   and nobody is left behind in two places at once during a scene.
 - **Smooth movement** between the game's frames.
@@ -55,10 +57,19 @@ on any recent Android device. Windows, macOS and Linux are coming soon.
 
 - **Start screen** with Continue, New Game (a live preview of each display) and Settings.
 - **Faster field menu**: Start or X opens it.
+- **Your own controls** (Settings, Controls): every button and key, two for each action, a list for
+  controllers and one for the keyboard.
 - **Whole bag at once** in the item list, sorted by number, name or most held (Select).
 - **Hold B to run.**
-- **Instant text** (hold L1, or always on), **turbo A** (R1), **fast-forward** (R2) and **rewind** (L2).
-- **Save states** and resume where you left off.
+- **Instant text** (hold L1, or always on) and **turbo A** (R1).
+- **Fast forward** (L2: 1.5, 2 and 4 times as fast, then off), with a card that shows the speed. In a battle L2 turns it on
+  and off, at a speed of its own (Settings: Battle fast fwd).
+- **Auto battle** (R2 turns it on and off, in a battle): FIGHT is chosen for you each round. Two icons in the corner
+  show whether it and fast forward are on.
+- **Minimap** of the gate floor in the lower right (Settings: Minimap). On by default on devices with one screen.
+- **Save states** in a window of their own (Settings: Save states): four slots, each with its picture, place, party and
+  time. And resume where you left off.
+- **Rewind**, once you give it a button in Controls.
 - **Settings in the game**: OPTN has a SETTINGS row after JOURNAL, and every change the port makes
   can be switched on or off there.
 - **Screen filters** (GBC colours, pixel grid, screen stripes), the SGB border, and a frame rate counter.
@@ -67,7 +78,7 @@ on any recent Android device. Windows, macOS and Linux are coming soon.
 - **Flag reports** for HD-2D: mark a spot that looks wrong and send the reports as text
   (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
-### The AYN Thor's lower screen
+### Dual Screen Android
 
 A second screen beside the game:
 
@@ -81,6 +92,8 @@ A second screen beside the game:
 
 ## Install
 
+### Android
+
 1. Download the newest `.apk` from [Releases](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest)
    and open it on your device. Android asks once to allow installs from your browser or file manager.
 2. Start the app and pick your ROM: **Dragon Warrior Monsters (USA)**, a `.gbc` file
@@ -90,9 +103,29 @@ A second screen beside the game:
 4. The first start prepares your cartridge once, which takes a little while. After that the game opens straight
    to the start screen.
 
+### Windows
+
+1. Download the Windows `.zip` from [Releases](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest)
+   and unzip it anywhere. Nothing needs installing.
+2. Open **DQM-DWM Recomp.exe**. The program isn't signed, so Windows may show a blue "Windows protected your PC"
+   window the first time: choose **More info**, then **Run anyway**.
+3. Choose your own ROM when it asks: the same **Dragon Warrior Monsters (USA)** `.gbc` file as above. If yours is
+   in a zip, unpack it first. The file stays where it is, and you are asked only once.
+4. Play with the keyboard or a controller. **Esc** opens Settings: window, full screen, sound, display and controls.
+
+The usual keys, which you can change in Settings, Controls: arrows to move, **X** A, **Z** B, **Enter** Start and the
+field menu, **Backspace** Select, **Tab** fast forward, **R** auto battle in a battle, **Q** instant text (hold),
+**S** turbo A (hold), **F2** save state, **F4** load state, **F11** full screen.
+
+HD-2D needs a graphics card with OpenGL 3.3. Your saves and settings are in `%APPDATA%\DWM-Thor\dwm`, so
+deleting or replacing the program's folder leaves them alone.
+
 ## Updates
 
-The app checks this repository's releases when it starts and offers each new version with its notes.
+**Windows** has no update check. Download new versions from the
+[release page](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest) and replace the old folder.
+
+**Android:** the app checks this repository's releases when it starts and offers each new version with its notes.
 Tap **Update** to download and install it; your saves stay where they are. You can also check by hand:
 **Menu → UPDATES → CHECK** on the lower screen.
 

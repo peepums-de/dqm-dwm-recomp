@@ -14,6 +14,9 @@
 // Returns 0 when the ROM does not have that species (or is not the USA ROM's layout).
 int avatar_rgba(const uint8_t *rom, size_t rom_size, uint8_t species, uint8_t *rgba);
 
+// The same for the coffin a fallen monster is in the walking party.
+int coffin_rgba(const uint8_t *rom, size_t rom_size, uint8_t *rgba);
+
 // The menus' tiles, as colour numbers 0-3 (one byte a pixel), 16 tiles a row: rows 0-15 the font's
 // 256 glyphs (by character code), rows 16-18 the window tiles $d0-$ff. Returns 0 on a bad ROM.
 #define UI_TILES_W 128

@@ -90,6 +90,9 @@ typedef struct {
   int flat_sprites;
   Hd2dFlatSprite flat_sprite[HD2D_FLAT_SPRITES_MAX];
   uint32_t flat_atlas[HD2D_FLAT_ATLAS_W * HD2D_FLAT_ATLAS_H];
+  // (set by the caller) how far the picture's moment is behind the last game frame, 0..1 of a frame: the player, the
+  // party and the camera are drawn there (fast forward at x1.5: two game frames and one by turns)
+  float lag;
   int w, h;                     // the plane: the whole map, in pixels
   int16_t height[HD2D_MAX_W * HD2D_MAX_H];     // per pixel, HD2D_VOID where none
   // oblique (a tileset with face tiles, materials.txt): the map is built as the artist drew it, a
@@ -308,6 +311,7 @@ typedef void (*Hd2dColour)(uint16_t c, uint8_t out[3]);
 // the heap.
 enum { HD2D_NONE, HD2D_BUILT, HD2D_HELD };
 int hd2d_scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour);
+void hd2d_scene_frame(GB *gb);   // after every game frame, also one that gets no picture: where the party walks
 // Forget the cached map (after a state load or reset the next build reloads it anyway; this is
 // for when the screen filter changes).
 void hd2d_scene_invalidate(void);

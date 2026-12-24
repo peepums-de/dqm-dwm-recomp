@@ -648,7 +648,53 @@ void hook_c_abandon(void) {
   co_reset();
 }
 
-void hook_c_suppress(int d) { c_suppress += d; }
+// What a parked call goes on with besides its stack and the machine. gb_call runs other C meanwhile (HD Enhanced's
+// figures under a menu, a map's reads), which has the same globals: a parked unpacker went on reading from
+// another bank (12-23: brown dirt for a floor's mounds, a party picture all noise), so they are put back after it.
+static struct {
+  bool on, clocked, ticked, overflow, restarted, hung, exit_taken, active;
+  GB *gb;
+  GbRegs regs;
+  const uint8_t *rom;
+  uint8_t bank, raw[0x80], seen[0x80], cval[0x80];
+  bool poked[0x80], moved[0x80];
+  uint16_t sp;
+  uint32_t count, yields, hung_jump;
+  u32 cycle_total;
+  int debt, log_real;
+  jmp_buf jmp;
+} parked;
+
+static void parked_keep(void) {
+  parked.on = hook_c_parked;
+  if (!parked.on) return;
+  parked.clocked = hw_clocked, parked.ticked = hw_ticked, parked.overflow = hw_overflow, parked.restarted = hw_restarted;
+  parked.hung = hw_hung, parked.exit_taken = hook_exit_taken, parked.active = hook_active;
+  parked.gb = hw_gb, parked.regs = gb_regs, parked.rom = gb_rom, parked.bank = gb_bank, parked.sp = hw_sp;
+  parked.count = hw_count, parked.yields = hw_yields, parked.hung_jump = hw_hung_jump, parked.cycle_total = hw_cycle_total;
+  parked.debt = hw_access_debt, parked.log_real = io_log_real;
+  memcpy(parked.raw, io_raw, 0x80), memcpy(parked.seen, io_seen, 0x80), memcpy(parked.cval, io_cval, 0x80);
+  memcpy(parked.poked, io_poked, sizeof io_poked), memcpy(parked.moved, io_moved, sizeof io_moved);
+  memcpy(&parked.jmp, &hw_restart_jmp, sizeof parked.jmp);
+}
+static void parked_back(void) {
+  if (!parked.on || !hook_c_parked) return;
+  hw_clocked = parked.clocked, hw_ticked = parked.ticked, hw_overflow = parked.overflow, hw_restarted = parked.restarted;
+  hw_hung = parked.hung, hook_exit_taken = parked.exit_taken, hook_active = parked.active;
+  hw_gb = parked.gb, gb_regs = parked.regs, gb_rom = parked.rom, gb_bank = parked.bank, hw_sp = parked.sp;
+  hw_count = parked.count, hw_yields = parked.yields, hw_hung_jump = parked.hung_jump, hw_cycle_total = parked.cycle_total;
+  hw_access_debt = parked.debt, io_log_real = parked.log_real;
+  memcpy(io_raw, parked.raw, 0x80), memcpy(io_seen, parked.seen, 0x80), memcpy(io_cval, parked.cval, 0x80);
+  memcpy(io_poked, parked.poked, sizeof io_poked), memcpy(io_moved, parked.moved, sizeof io_moved);
+  memcpy(&hw_restart_jmp, &parked.jmp, sizeof parked.jmp);
+  parked.on = false;
+}
+
+void hook_c_suppress(int d) {
+  if (d > 0 && !c_suppress) parked_keep();
+  c_suppress += d;
+  if (d < 0 && !c_suppress) parked_back();
+}
 
 int hook_find(uint8_t bank, uint16_t addr) {
   if (!g_order) return -1;

@@ -1,9 +1,9 @@
 # DWM Thor
 
-Dragon Warrior Monsters (USA, Game Boy Color) on the AYN Thor and Windows. The game runs on a small
+Dragon Warrior Monsters (USA, Game Boy Color) on dual screen Android and Windows. The game runs on a small
 Game Boy Color core, and the routines the [DWM decomp](https://github.com/peepums-de/DWM-Decomp)
 has already converted to C run as C in place of the original code. RetroAchievements
-(casual) works through rcheevos. On the Thor the lower screen shows your party, the farm, the
+(casual) works through rcheevos. On dual screen Android the lower screen shows your party, the farm, the
 library, a breeding planner, a map of the gate floor you're on, save-state slots, the achievements
 and a menu.
 
@@ -50,7 +50,7 @@ The app records your play for these tests: `recordings/` in its data folder hold
 whether instant text acted). A new pair starts every 10 minutes and whenever the game is changed some
 other way (a rewind, a state loaded, a reset, converted C switched on or off). The newest 40 are
 kept, about 7 KB a minute plus 300 KB a recording. Menu → Record play for tests turns it off. To
-use one from the Thor:
+use one from an Android device:
 
 ```
 adb shell "run-as org.dwmthor ls files/recordings"
@@ -99,10 +99,13 @@ cmake -S . -B build-win -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=c
 cmake --build build-win
 ```
 
-- `build-win/dwm-thor.exe [rom] [--data DIR] [--import-sav FILE] [--hooks off|on|shadow]`: the game.
-  Keys: X = A, Z = B, Enter = Start, Backspace = Select, Tab = fast forward, R = rewind (hold),
+- `build-win/dwm-thor.exe [rom] [--data DIR] [--import-sav FILE] [--hooks off|on|shadow]`: the game. Opened by a
+  double click it asks for the ROM the first time (`rom.txt` in the data folder keeps where it is). `python
+  pc/make_folder.py` puts it in a folder of its own with its licences (`local/pc`).
+  Keys: X = A, Z = B, Enter = Start, Backspace = Select, Tab = fast forward (x1.5, x2, x4, off; on / off in a battle), R = auto battle (on / off),
   Q = instant text (hold), S = turbo A (hold), F2/F4 = save/load state, F3 = SGB border,
-  F5 = hook report, F6 = screen filter, F7 = HD-2D, F9 = flag a tile (HD-2D), F11 = fullscreen.
+  F5 = hook report, F6 = screen filter, F7 = HD-2D, F9 = flag a tile (HD-2D), F11 = fullscreen, Esc = Settings, or back.
+  Settings, Controls changes them.
 - `build-win/dwm-headless.exe`: the same core without a window, for tests and `verify_hooks.py`.
 
 `ref/dwm-decomp` must be a clone of the decomp (`git clone https://github.com/peepums-de/DWM-Decomp.git
@@ -110,7 +113,7 @@ ref/dwm-decomp`); the port is checked against its commit `e7216b0`. You can poin
 somewhere else. Nothing from it is copied into this repository: `src/gen` (generated from it, with
 `tools/port_patches.py`'s patched copies) is not tracked.
 
-## Build: Android (the Thor)
+## Build: Android
 
 This uses the Docker image and volumes from the Oracles port:
 
@@ -123,14 +126,15 @@ On first launch the app asks for the ROM and, optionally, a `.sav` to import (Sa
 emulators use the same 8 KB file). The panel's Files button returns to that screen, where you can
 also export your save.
 
-Controls on the Thor: the face buttons follow their labels (A is A, B is B; Y also presses A and X
-also presses B). Start and Select are Start and Select. Hold L2 to rewind, R2 to fast-forward, L1 for
+Controls on dual screen Android, until the player changes them (Settings, Controls; `src/app/controls.h`): the face buttons
+follow their labels (A is A, B is B; Y also presses A; X opens the field menu, and presses B elsewhere). Start and Select are Start and Select. L2 steps fast forward through x1.5, x2, x4 and off (in a battle on and off), R2 turns auto battle on and off (in a
+battle); rewind has no button until the player gives it one, and records nothing until then. Hold L1 for
 instant text and R1 for turbo A (A pressed every other frame). On the field, hold B while walking to
 run at twice the speed: the game's own move made twice a frame, as it does itself during a screen
 scroll, so a step still ends on its block and encounters count per block as before (`app/assist.h`,
 the trap in `core/cpu.c`; recordings mark the frames with `REC_RUN`).
 
-## The lower screen (Thor)
+## The lower screen (dual screen Android)
 
 The panel is drawn the way the game draws its menus: its own font, window frames, divider lines,
 ▶ cursor, ♂/♀ signs, Lv and Ex marks and family emblems, read from the ROM (`ui_tiles` in
@@ -154,7 +158,7 @@ the game. `dwm-headless --ui-dump PNG` writes those tiles.
   Saving over a slot asks for a second tap.
 - **Awards**: RetroAchievements.
 - **Menu**: the settings, each with all its choices shown and ▶ on the one in use; tap a choice to
-  pick it (HD-2D, fast forward and its speed, screen filter, fill or pixel-perfect, sharp or smooth, SGB
+  pick it (HD-2D, fast forward, its speed in battles, screen filter, fill or pixel-perfect, sharp or smooth, SGB
   border, FPS, instant text always or with L1, recording play, original code or converted C). Below
   them, buttons for things that happen once: save the game, files, and reset (files and reset ask
   for a second tap). Every tap answers in a message window at the bottom.
@@ -164,7 +168,7 @@ The pages are built in `src/app/panel_data.c` from the game's memory and its ROM
 
 ## HD-2D (work in progress)
 
-Menu → HD-2D on the Thor, or F7 on Windows (then restart: the desktop app picks its OpenGL renderer
+Menu → HD-2D on dual screen Android, or F7 on Windows (then restart: the desktop app picks its OpenGL renderer
 at launch, or start it with `--hd2d`), draws the field as a small lit 3D diorama under a tilted
 camera that follows you: the map's own pixels raised into walls, trees and sunken water, characters
 standing up as cards, sun shadows, depth of field, bloom and sun glare. The game's windows, menus
@@ -315,12 +319,12 @@ keep the last 3D picture with the game's fade instead of the flat picture for a 
   with fast-forward. The battle's windows shrink to the top and bottom edges, and its effect sprites
   stay flat on top; the flat enemy picture is left out. A battle with no field scene behind it (the
   game was resumed in one) gets a meadow.
-- Flag mode, for telling what the 3D view gets wrong: FLAG A TILE in the panel's Menu, R3 on the
-  Thor, or F9 freezes the game and lights up the 16x16 block under you (a pulsing outline and an
+- Flag mode, for telling what the 3D view gets wrong: FLAG A TILE in the panel's Menu, R3 on
+  Android, or F9 freezes the game and lights up the 16x16 block under you (a pulsing outline and an
   arrow over it). The d-pad moves it anywhere on the map (the camera follows), A asks "What's wrong
   with it?" (too tall, too short, should be flat, should stand up, wrong kind, wrong colours or
   picture, sprite problem, light or shadow, other), and a reason saves a report and resumes; B
-  steps back. Reports go to `hd2d-reports/` in the data folder (on the Thor
+  steps back. Reports go to `hd2d-reports/` in the data folder (on Android
   `/data/data/org.dwmthor/files/hd2d-reports`, read with `adb exec-out run-as org.dwmthor cat
   files/hd2d-reports/NAME`), three files named `YYYYMMDD-HHMMSS-map<NN>-<reason>`: `.txt` (the map,
   the block's four tiles with their attributes, the collision threshold, the kind and heights it
@@ -366,12 +370,12 @@ Super Game Boy. `src/core/sgb.c` decodes the SGB packets (CHR_TRN, PCT_TRN) and 
 data the way the SGB does. The result is cached in `sgb_borders.bin` in the app's folder. After
 that, the app draws whichever border the game names.
 
-Turn it on or off with F3, or Menu → Super Game Boy border on the Thor. With the border on, the game
+Turn it on or off with F3, or Menu → Super Game Boy border on dual screen Android. With the border on, the game
 is smaller, because the picture becomes 256x224 instead of 160x144.
 
 ## Screen filter
 
-F6, or Menu → Screen filter on the Thor, steps through four looks:
+F6, or Menu → Screen filter on dual screen Android, steps through four looks:
 
 - off: the game's colours exactly as it sets them.
 - GBC colours: as the Game Boy Color's own screen showed them, paler and slightly mixed (Gambatte's
@@ -400,7 +404,7 @@ core's register code, in address order. Shadow mode records the original's regis
 compares them with the C's. A routine that writes several values to one register (a palette or VRAM
 port, a sound channel set up and restarted) cannot be checked this way and is reported as a mismatch.
 
-## Party avatars (Thor)
+## Party avatars (dual screen Android)
 
 Each party card shows the monster's own small sprite, the one that follows you in the field and
 appears in the INFO menu, animated as the menu animates it. `src/app/avatar.c` decodes it from the

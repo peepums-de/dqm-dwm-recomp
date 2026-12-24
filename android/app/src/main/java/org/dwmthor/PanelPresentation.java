@@ -819,8 +819,9 @@ final class PanelPresentation extends Presentation {
             slotWhen[n] = state.exists() ? fmt.format(new java.util.Date(state.lastModified())) : "Empty";
             slotThumb[n] = thumb(new java.io.File(dir, base + ".thumb"));
         }
+        try { readSettings(); } catch (UnsatisfiedLinkError ignored) { }   // (the buttons' names)
         Page p = new Page(W);
-        int y = message(p, 0, "Hold L2 to rewind, R2 to fast-forward, L1 for instant text, R1 for turbo A. A slot keeps the game exactly as it is now, apart from your in-game save.") + 4;
+        int y = message(p, 0, holdHint() + " A slot keeps the game exactly as it is now, apart from your in-game save.") + 4;
         int tw = THUMB_W / 2, th = THUMB_H / 2;
         for (int n = 0; n <= DwmActivity.STATE_SLOTS; n++) {
             final int slot = n;
@@ -1049,7 +1050,13 @@ final class PanelPresentation extends Presentation {
         by += 3 * TILE + 4;
         p.button(TILE, by, W - 2 * TILE, "FLAG A TILE (HD-2D)", () -> {
             DwmActivity.nativeCommand(DwmActivity.CMD_FLAG);
-            feedback("Flag mode: the d-pad moves the lit block, A says what's wrong with it, B leaves. R3 does the same. EXPORT FLAGS copies your reports to send.");
+            feedback("Flag mode: the d-pad moves the lit block, " + button("a") + " says what's wrong with it, " + button("b") + " leaves."
+                    + (button("flag").isEmpty() ? "" : " " + button("flag") + " does the same.") + " EXPORT FLAGS copies your reports to send.");
+        });
+        by += 3 * TILE + 4;
+        p.button(TILE, by, W - 2 * TILE, "CONTROLS", () -> {
+            DwmActivity.nativeCommand(DwmActivity.CMD_CONTROLS);
+            feedback("The controls are on the top screen: choose one, then press the button you want for it.");
         });
         // the flag reports as text on the clipboard, for a tester to paste to the developer (FlagExport)
         by += 3 * TILE + 4;
@@ -1073,7 +1080,7 @@ final class PanelPresentation extends Presentation {
         p.windowAt(mark, 0, y, W, bottom - y);
         y = bottom + 4;
         y = message(p, y, "FILTER: GBC is the GBC's colours, GRID adds the gaps between its pixels, SCREEN draws its pixels' stripes.") + 4;
-        message(p, y, "Hold L2 to rewind, R2 to fast-forward, L1 for instant text, R1 for turbo A. In HD-2D, R3 flags a tile that looks wrong.");
+        message(p, y, holdHint() + (button("flag").isEmpty() ? "" : " In HD-2D, " + button("flag") + " flags a tile that looks wrong."));
         views[TAB_MENU].setPage(p);
     }
 
@@ -1099,6 +1106,8 @@ final class PanelPresentation extends Presentation {
                 new String[] {"CLASSIC BAR", "CARDS"},
                 new String[] {"the game's bar: level, HP and MP", "a card for each monster on the right"},
                 new int[] {0, 1}),
+        new Choice("MINIMAP", "minimap", DwmActivity.SET_MINIMAP, "Minimap (gate floors)",
+                new String[] {"OFF", "ON"}, new String[] {"off", "a small map in the lower right"}, new int[] {0, 1}),
         new Choice("MENUS", "menus", DwmActivity.SET_MENUS, "Menus (HD displays)",
                 new String[] {"GAME", "PANELS", "COMPACT"},
                 new String[] {"the game's own windows", "dark panels where the game has them",
@@ -1107,9 +1116,7 @@ final class PanelPresentation extends Presentation {
                 new String[] {"HIDDEN", "SHOWN"}, new String[] {"hidden", "shown"}, new int[] {0, 1}),
         new Choice("ITEM LIST", "item_list", DwmActivity.SET_ITEM_LIST, "Item list",
                 new String[] {"GAME", "WHOLE BAG"},
-                new String[] {"the game's five a page", "the whole bag at once, Select sorts it"}, new int[] {0, 1}),
-        new Choice("MENU BUTTON", "start_menu", DwmActivity.SET_START_MENU, "The field menu's button",
-                new String[] {"A", "START OR X"}, new String[] {"A, as the game has it", "Start or X"}, new int[] {0, 1}),
+                new String[] {"the game's five a page", "the whole bag at once, with ways to sort it"}, new int[] {0, 1}),
         new Choice("RUN", "run", DwmActivity.SET_RUN, "Hold B to run",
                 new String[] {"OFF", "ON"}, new String[] {"off", "on"}, new int[] {0, 1}),
         new Choice("SEAMLESS", "seamless", DwmActivity.SET_SEAMLESS, "Seamless map (HD displays)",
@@ -1122,8 +1129,8 @@ final class PanelPresentation extends Presentation {
                 new String[] {"GAME", "NIGHT"}, new String[] {"the game's cream and black", "dark panels, light letters"},
                 new int[] {0, 1}),
         new Choice("FAST FWD", "ff", DwmActivity.SET_FF, "Fast forward",
-                new String[] {"OFF", "ON"}, new String[] {"off", "on"}, new int[] {0, 1}),
-        new Choice("FF SPEED", "ff_speed", DwmActivity.SET_FF_SPEED, "Fast-forward speed",
+                new String[] {"OFF", "x1.5", "x2", "x4"}, new String[] {"off", "1.5 times", "2 times", "4 times"}, new int[] {0, 3, 4, 8}),   // (in halves)
+        new Choice("BATTLE FAST FWD", "ff_speed", DwmActivity.SET_FF_SPEED, "Fast forward in battles",
                 new String[] {"x2", "x3", "x4", "x8"}, new String[] {"2 times", "3 times", "4 times", "8 times"},
                 new int[] {2, 3, 4, 8}),
         new Choice("FILTER", "filter", DwmActivity.SET_FILTER, "Screen filter",
@@ -1138,7 +1145,7 @@ final class PanelPresentation extends Presentation {
         new Choice("SHOW FPS", "show_fps", DwmActivity.SET_FPS, "Frame rate",
                 new String[] {"OFF", "ON"}, new String[] {"hidden", "shown"}, new int[] {0, 1}),
         new Choice("FAST TEXT", "instant_text", DwmActivity.SET_INSTANT, "Instant text",
-                new String[] {"HOLD L1", "ALWAYS"}, new String[] {"while L1 is held", "always"}, new int[] {0, 1}),
+                new String[] {"HOLD", "ALWAYS"}, new String[] {"while its button is held", "always"}, new int[] {0, 1}),
         new Choice("RECORD", "record_play", DwmActivity.SET_RECORD, "Recording play for tests",
                 new String[] {"OFF", "ON"}, new String[] {"off", "on"}, new int[] {0, 1}),
     };
@@ -1152,6 +1159,23 @@ final class PanelPresentation extends Presentation {
     private long flashUntil;
     private final long[] armedUntil = new long[3];
 
+    // the buttons as the player set them (the Controls page), by their names on the controller used last; "" for none
+    private final HashMap<String, String> buttonNames = new HashMap<>();
+    private String button(String action) {
+        String b = buttonNames.get(action);
+        return b == null ? "" : b;
+    }
+    private String holdHint() {
+        String[][] h = {{"rewind", "to rewind"}, {"text", "for instant text"}, {"turbo", "for turbo A"}};
+        StringBuilder s = new StringBuilder();
+        for (String[] a : h)
+            if (!button(a[0]).isEmpty()) s.append(s.length() == 0 ? "Hold " : ", ").append(button(a[0])).append(' ').append(a[1]);
+        if (s.length() > 0) s.append('.');
+        if (!button("ff").isEmpty()) s.append(s.length() == 0 ? "" : " ").append(button("ff")).append(": fast forward x1.5, x2, x4, off (on and off in a battle).");
+        if (!button("auto").isEmpty()) s.append(s.length() == 0 ? "" : " ").append(button("auto")).append(" turns auto battle on and off in a battle.");
+        return s.toString();
+    }
+
     // the current settings from the native side; true when they changed
     private boolean readSettings() {
         String s = DwmActivity.nativeSettings();
@@ -1159,7 +1183,8 @@ final class PanelPresentation extends Presentation {
         lastSettings = s;
         for (String l : s.split("\n")) {
             int eq = l.indexOf('=');
-            if (eq > 0) settingValues.put(l.substring(0, eq), parse(l.substring(eq + 1)));
+            if (l.startsWith("b_") && eq > 0) buttonNames.put(l.substring(2, eq), l.substring(eq + 1));
+            else if (eq > 0) settingValues.put(l.substring(0, eq), parse(l.substring(eq + 1)));
         }
         return true;
     }

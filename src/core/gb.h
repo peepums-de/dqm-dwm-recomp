@@ -103,6 +103,7 @@ void gb_step(GB *gb);
 // the call must leave no trace (gb_state_save / gb_state_load).
 bool gb_call(GB *gb, uint16_t addr, uint64_t max_mcycles);
 void gb_run_frame(GB *gb);           // until the next picture is finished (or a frame's time with the LCD off)
+extern bool gb_blind;                 // no picture and no sound made (hd2d/battle_ahead.c): the rest runs as ever
 void gb_stop(GB *gb, const char *what);
 void cpu_dispatch_interrupt(GB *gb);
 void gb_speed_switch(GB *gb);
