@@ -257,6 +257,15 @@
   filter, so recordings hold what the game got. Rewind has no button by default and keeps no history until it has one (`rewind_mapped`).
   Triggers count as down over 12000 and up under 7000. **`python tools/check_single.py`** (~1 min; `--only two`: the two fast forward switches; `--out` when two runs go at once) checks them; `DWM_HELD_TRACE=1` prints
   "switch FRAME ff auto rewind field battle in" (ff in halves, the speed now; in: a battle); `--pad-press FRAME:PAD:lefttrigger=12500` holds a trigger part of the way.
+- Music in fast forward (12-24; `src/hooks/ff_music.c`): a second copy of the game's sound driver (the decomp's C, every global
+  renamed, its own memory and `Apu`), run by the clock while the game runs fast. It starts as the game's stands and follows what the
+  game starts (`ff_music_frame` after each game frame reads the sound slots; `gb_sound_resets` counts InitSound's NR52 writes) and its
+  volume; it never writes to the game. After fast forward it stays the one heard, a frame to each of the game's, until the game's next
+  piece, so the music never jumps. A jingle the game has already heard out at its speed is heard out before the next piece (a battle's
+  opening); a sound asked for again and again (letters, steps) keeps its usual beat; other sound effects play at once, whole.
+  A routine missing from that file would be the game's own, on its memory: the build stops (`-Werror=undefined-internal`).
+  **`python tools/check_music.py ROM STATE_OR_RECORDING... [--app dwm-thor.exe]`**: the driver against the game's byte for byte, and the
+  app's sound at x1.5, x2, x4 against x1's. `DWM_SOUND_OUT=FILE` writes what a test run plays (48 kHz stereo), `DWM_MUSIC_TRACE=1` what starts.
 - Windows updater (12-24; `src/app/update_win.c`, its window `update_page.h`): the program updates itself, no helper. Everything is made
   ready in `dwm-update` beside the exe (journal `dwm-update.txt`, `new`, `old`), the new exe runs once unseen (`--update-check`),
   then it waits for the old one to close (`--update-finish`), renames each file into place, the exe last, and starts it; the first

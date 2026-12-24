@@ -26,6 +26,7 @@
 #include "core/sgb.h"
 #include "app/avatar.h"
 #include "hooks/hooks.h"
+#include "hooks/ff_music.h"
 #include "app/png.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -731,8 +732,21 @@ int main(int argc, char **argv) {
       optn_prev = pad;
     }
     if (original) hook_active = false;
+    static int music_check = -1;       // HEADLESS_MUSIC=1: fast forward's own sound driver beside the game's, byte for byte
+    if (music_check < 0) music_check = getenv("HEADLESS_MUSIC") != NULL;
+    unsigned resets = gb_sound_resets;
+    if (music_check && !f) ff_music_start(&gb);
     gb_run_frame(&gb);
     hook_active = hooked;
+    if (music_check) {
+      static long bad, pieces;
+      ff_music_frame(&gb, false, gb_sound_resets != resets);
+      pieces += gb_sound_resets != resets;
+      int at = ff_music_check(&gb);
+      if (at >= 0 && bad++ < 8) printf("music: frame %ld differs at %03x (piece %02x; %d updates, %d resets, %02x)\n", f, at, gb.mem[0xc8b5], ff_music_updates, gb_sound_resets - resets, at < 0x100 ? gb_wram_bank(&gb, 1)[0xd80 + at] : gb.apu.regs[at - 0x100]);
+      if (at >= 0) ff_music_start(&gb);
+      if (f == frames - 1) printf("music: %ld frames differ, the sound started again %ld times\n", bad, pieces);
+    }
     gb.run_armed = false;
     if (world_on) world_step(&gb);
     panel_track(&gb);

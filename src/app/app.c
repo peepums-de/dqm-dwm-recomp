@@ -16,6 +16,7 @@
 //          frames shown, then quit)
 #include "core/gb.h"
 #include "hooks/hooks.h"
+#include "hooks/ff_music.h"
 #include "core/sgb.h"
 #include "app/avatar.h"
 #include "app/rewind.h"
@@ -346,6 +347,7 @@ static bool apply_state(const uint8_t *buf, size_t n, bool reset_ra) {
   world_reset();                      // the other screens' people are the old machine's
   battle_ahead_stop();                // and what a battle's effect was about to do
   battle_fx_moved = true;
+  ff_music_stop();
   if (!gb_state_load(&gb, buf, n)) return false;
   gb.rom = rom;
   gb_sram_get(&gb, sram_last);
@@ -586,6 +588,7 @@ static void run_command(int cmd) {
     save_sram(false);
     rec_stop();
     gb_reset(&gb);
+    ff_music_stop();
     world_reset();
     ra_reset();
     note("Reset", NULL);
@@ -5500,7 +5503,10 @@ int main(int argc, char **argv) {
       uint8_t had = gb.joy;
       bool hooked = hook_active;
       if (original) hook_active = false;
+      unsigned resets = gb_sound_resets;
+      if (fast && !ff_music_on() && rom_is_usa) ff_music_start(&gb);
       gb_run_frame(&gb);
+      ff_music_frame(&gb, fast, gb_sound_resets != resets);
       hook_active = hooked;
       gb.run_armed = gb.glide_armed = false;
       if (ahead) battle_ahead_frame(&gb, had, quick_text, fast ? 1 : 5);
@@ -5538,16 +5544,31 @@ int main(int argc, char **argv) {
     // display's refresh, so there are neither gaps nor a growing delay
     static int16_t samples[APU_RING * 2];
     uint32_t got = apu_read_samples(&gb.apu, samples, APU_RING);
-    // (fast forward has no sound: it fades out, and after a gap, whatever made it, starts with a little in hand: from
-    // an empty queue it crackled until the rate had filled it)
+    // fast forward: the music and the sounds at their own speed, by the clock (hooks/ff_music.h), and after it until the
+    // game's next piece
+    static double sound_due;
+    if (fast && ff_music_on() && !xpage.on) {
+      sound_due += fmin(step, 3);
+      ff_music_run((int)sound_due);
+      sound_due -= (int)sound_due;
+    } else sound_due = 0.5;
+    if (ff_music_on()) got = ff_music_read(samples, APU_RING);
+    bool mute = fast && !ff_music_on();
+    if (test_run && SDL_getenv("DWM_SOUND_OUT")) {      // (tests: what is played, 48 kHz stereo 16 bit)
+      static FILE *out;
+      if (!out) out = fopen(SDL_getenv("DWM_SOUND_OUT"), "wb");
+      if (out && !mute) fwrite(samples, 4, got, out);
+    }
+    // (another ROM's fast forward has no sound: it fades out, and after a gap, whatever made it, starts with a little in
+    // hand: from an empty queue it crackled until the rate had filled it)
     static bool sounding;
-    if (audio && fast && sounding && got) {
+    if (audio && mute && sounding && got) {
       int n = got < 480 ? (int)got : 480;
       for (int i = 0; i < n * 2; i++) samples[i] = (int16_t)(samples[i] * (n - i / 2) / n);
       SDL_PutAudioStreamData(audio, samples, n * 4);
       sounding = false;
     }
-    if (audio && !fast && got) {
+    if (audio && !mute && got) {
       int queued = SDL_GetAudioStreamQueued(audio) / 4;
       if (!queued || !sounding) {
         static const int16_t quiet[AUDIO_RATE / 20 * 2];
@@ -5576,8 +5597,9 @@ int main(int argc, char **argv) {
 #endif
     // (tests: each picture, how many game frames it ran, its speed, its moment, the camera and the player as drawn)
     if (test_run && SDL_getenv("DWM_PACE_TRACE"))
-      fprintf(stderr, "pace %llu ran %d halves %d lag %.3f cam %.3f %.3f player %.3f %.3f\n", (unsigned long long)gb.frame_count, frames, ff, lag, shown_x, shown_y,
-              hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_x : 0, hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_z : 0);
+      fprintf(stderr, "pace %llu ran %d halves %d lag %.3f cam %.3f %.3f player %.3f %.3f sound %d ms, its own %d\n", (unsigned long long)gb.frame_count, frames, ff, lag, shown_x, shown_y,
+              hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_x : 0, hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_z : 0,
+              audio ? SDL_GetAudioStreamQueued(audio) * 10 / (AUDIO_RATE * 4 / 100) : -1, ff_music_on());
     if (watch.on && hd2d_scene && watch_look(&gb, rom, hd2d_scene, hd2d_shown)) running = false;
     if (shot_done) running = false;
   }

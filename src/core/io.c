@@ -4,6 +4,9 @@
 // Adapted from the Oracles port's engine (kirby-letsgo/oracles-decomp, GPL-3.0).
 #include "core/gb.h"
 #include "core/sgb.h"
+#include "hooks/ff_music.h"
+
+unsigned gb_sound_resets;
 
 static uint8_t joypad_read(const GB *gb) {
   uint8_t sel = gb->mem[0xff00 + R_P1] & 0x30;
@@ -163,6 +166,7 @@ void io_write(GB *gb, uint8_t r, uint8_t v) {
   }
   case R_SVBK: IO(R_SVBK) = v & 7; gb_map_wram(gb, v & 7); return;
   default:
+    if (r == 0x26) gb_sound_resets++;    // (only InitSound writes it)
     if (r >= 0x10 && r <= 0x3f) { gb_apu_sync(gb); apu_write(&gb->apu, r, v); return; }
     IO(r) = v;
     return;

@@ -63,7 +63,8 @@ on any recent Android device. There is a Windows version too. macOS and Linux ar
 - **Whole bag at once** in the item list, sorted by number, name or most held (Select).
 - **Hold B to run.**
 - **Instant text** (hold L1, or always on) and **turbo A** (R1).
-- **Fast forward** (L2: 1.5, 2 and 4 times as fast, then off), with a card that shows the speed. Battles have
+- **Fast forward** (L2: 1.5, 2 and 4 times as fast, then off), with a card that shows the speed. The music keeps its
+  own speed. Battles have
   their own: there L2 turns it on and off, at the speed in Settings (Battle fast fwd), and neither changes the other.
 - **Auto battle** (R2 turns it on and off, in a battle): FIGHT is chosen for you each round. Two icons in the corner
   show whether it and fast forward are on.

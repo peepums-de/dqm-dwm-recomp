@@ -47,11 +47,13 @@ add_custom_command(
 add_library(dwmcore STATIC
   src/core/gb.c src/core/bus.c src/core/cpu.c src/core/io.c src/core/timer.c src/core/ppu.c
   src/core/render.c src/core/apu.c src/core/sgb.c
-  src/hooks/hooks.c src/hooks/co.c src/hooks/assist_c.c src/gen/hook_table.c src/gen/gb_jump_routines.c
+  src/hooks/hooks.c src/hooks/co.c src/hooks/assist_c.c src/hooks/ff_music.c src/gen/hook_table.c src/gen/gb_jump_routines.c
   ${DWM_C_SRC} ${DWM_PATCHED_SRC})
-target_include_directories(dwmcore PUBLIC src PRIVATE src/gen ${DWM_DECOMP_DIR}/c/include hw)
+target_include_directories(dwmcore PUBLIC src PRIVATE src/gen ${DWM_DECOMP_DIR}/c/include ${DWM_DECOMP_DIR}/c hw)
 # the decomp's C is checked with -Wall -Wextra -Werror there; here it only has to build
 set_source_files_properties(${DWM_C_SRC} ${DWM_PATCHED_SRC} PROPERTIES COMPILE_OPTIONS "-w")
+# (the sound driver a second time: a routine it lacks would be the game's own, on its memory)
+set_source_files_properties(src/hooks/ff_music.c PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-Werror=undefined-internal")
 set(DWM_CORE_OPT "-O2" CACHE STRING "Optimisation flags of the engine")
 separate_arguments(DWM_CORE_OPT_LIST NATIVE_COMMAND "${DWM_CORE_OPT}")
 target_compile_options(dwmcore PRIVATE ${DWM_CORE_OPT_LIST})
