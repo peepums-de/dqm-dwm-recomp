@@ -2,18 +2,20 @@
 battle's buttons (one press flips once, held or trembling), older versions' button lists, rewind's history only with a
 button, when the minimap and the battle icons show, the Save states window by keys, controller and mouse.
 Hidden and silent, about a minute; exit 1 on a failure. Pictures: local/check_single.
-  python tools/check_single.py [--exe FILE]"""
+  python tools/check_single.py [--exe FILE] [--out FOLDER] [--only ff,two]   (two runs at once need a folder each)"""
 import argparse, os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageChops
-a = argparse.ArgumentParser(); a.add_argument('--exe', default='build-win/dwm-thor.exe'); a = a.parse_args()
-EXE = os.path.abspath(a.exe); W = os.path.abspath('local/check_single').replace('\\', '/')
+a = argparse.ArgumentParser(); a.add_argument('--exe', default='build-win/dwm-thor.exe'); a.add_argument('--out', default='local/check_single'); a.add_argument('--only', default=''); a = a.parse_args()
+EXE = os.path.abspath(a.exe); W = os.path.abspath(a.out).replace('\\', '/')
 if b'--hidden' not in open(EXE, 'rb').read(): sys.exit('this program does not know --hidden: a window would open on the desktop')
 FLOOR, BATTLE, ROOM = 'local/hd2d/enc_6700.state', 'local/hd2d/battle1.state', 'local/hd2d/throne.state'
 shutil.rmtree(W, ignore_errors=True); os.makedirs(W)
 rd = lambda p: open(p, 'rb').read()
 res = []
 def ok(n, w, v): res.append((n, w, bool(v)))
+class Lines(list):
+    def __init__(self, x, log): super().__init__(x); self.log = log
 def go(name, state, args=(), ini='', end=60, size='1280x720', keep=False):
     d = f'{W}/{name}'
     if not keep:
@@ -22,7 +24,7 @@ def go(name, state, args=(), ini='', end=60, size='1280x720', keep=False):
                        env=dict(os.environ, SDL_AUDIO_DRIVER='dummy', DWM_HELD_TRACE='1', USERPROFILE=d, APPDATA=d), capture_output=True, text=True, timeout=100)
     if r.returncode: print(name, 'exit', r.returncode, r.stderr[-300:])
     sw = [l.split() for l in r.stderr.splitlines() if l.startswith('switch')]
-    return d, [(int(x[1]), int(x[3]), int(x[5]), int(x[7])) for x in sw]     # frame, fast forward, auto battle, rewind's history
+    return d, Lines([tuple(int(v) for v in x[1::2]) for x in sw], r.stderr)     # frame, fast forward, auto battle, rewind's history, the field's switch, the battles', in a battle
 def binds(d): return {k: v for k, v in (l.split('=') for l in rd(d + '/settings.ini').decode().split()) if k[:4] in ('pad_', 'key_')}
 def press(f, name, hold=4): return ['--pad-press', f'{f}:0:{name}:{hold}']
 def keys(*names, at=30, step=12): return [y for i, n in enumerate(names) if n for y in ('--key', f'{at + step * i}:{n}')]
@@ -38,7 +40,7 @@ def t_ff():
     _, s = go('ff_hover', FLOOR, PAD + hover, end=200); ok('fast forward', 'a trigger trembling at its edge flips once', flips(s, 1) == 1)
     _, s = go('ff_key', FLOOR, keys('Tab')); ok('fast forward', 'Tab turns it on', last(s, 1) == 3)
     d, s = go('ff_own', BATTLE, keys('Tab'), 'ff_speed=3\n'); ok('fast forward', 'a battle has the speed of the setting', last(s, 1) == 6)
-    d, s = go('ff_into', 'local/hd2d/enc_6740.state', keys('Tab') + keys('Tab', at=400) + keys('Tab', at=430), end=500); ok('fast forward', 'a speed from the field goes on into the battle, a press there turns it off, the next has the battles\' speed', [x[1] for x in s] == [0, 3, 0, 8] or print(s))
+    d, s = go('ff_into', 'local/hd2d/enc_6740.state', keys('Tab') + keys('Tab', at=400) + keys('Tab', at=430), end=500); ok('fast forward', "the field's speed stays out of a battle, a press there turns the battles' own on and off", [x[1] for x in s] == [0, 3, 0, 8, 0] or print(s))
     _, s = go('ff_start', FLOOR); ok('fast forward', 'off when the game opens', last(s, 1) == 0 and last(s, 2) == 0)
     # the card: while it runs, x1 for a second when it goes off (at 60 pictures a second), then gone
     for hd in (0, 1, 2):
@@ -46,6 +48,45 @@ def t_ff():
         shots = [go(f'ff_card{hd}_{n}_{e}', FLOOR, ['--pace', 60] + [y for i in range(n) for y in ('--key', f'{20 + 8 * i}:Tab')], ini, e)[0] for n, e in ((0, 60), (1, 60), (4, 70), (4, 130), (0, 130))]
         ok('fast forward', f'display {hd}: the card is there at x1.5', diff(shots[0], shots[1], box) > 0.05); ok('fast forward', f'display {hd}: x1 just after it goes off', diff(shots[0], shots[2], box) > 0.05); ok('fast forward', f'display {hd}: gone a second later', diff(shots[3], shots[4], box) < 0.02)
     _, s = go('ff_moved', FLOOR, PAD + press(20, 'lefttrigger') + press(60, 'leftstick', 40), 'pad_ff=7,-1\npad_auto=101,-1\n', end=140); ok('fast forward', 'on another button', flips(s, 1) == 1 and s[-1][0] >= 55)
+def t_two():
+    # two switches (12-24, the user): what counts is the one of where you are, each stays as it was left; frame by frame, x8 = 16 halves
+    ENC = 'local/hd2d/enc_6740.state'
+    right = lambda s, speed=4: all(x[1] == (speed * 2 * x[5] if x[6] else x[4]) for x in s)
+    seq = lambda s: [(x[6], x[1]) for x in s]
+    def two(name, state, args, want, ini='', end=400, slots=False):
+        d = f'{W}/{name}'; os.makedirs(d); open(d + '/settings.ini', 'w').write('start_screen=0\nresume=0\n' + ini)
+        if slots: shutil.copy(FLOOR, d + '/state1.state'); shutil.copy(BATTLE, d + '/state2.state')
+        _, s = go(name, state, args, end=end, keep=True); got = [q for i, q in enumerate(seq(s)) if not i or q != seq(s)[i - 1]]
+        ok('two switches', name[4:].replace('_', ' '), right(s) and got == want or print(name, got, list(s))); return s
+    cmd = lambda f, c: ('--command', f'{f}:{c}')
+    talk = [y for i in range(60) for y in ('--press', f'{700 + 16 * i}:a:4')]
+    weak = [y for f in range(600, 603) for k in ('dbab=1', 'dbac=0', 'dbad=1', 'dbae=0', 'dbaf=1', 'dbb0=0') for y in ('--poke', f'{f}:{k}')]
+    end_it = lambda lost: [y for k in (f'db55={lost}', 'd9ec=a', 'dd61=0') for y in ('--poke', f'500:{k}')]
+    won = keys('R', at=410) + weak + talk
+    two('two_the_field_on,_battles_off,_won', ENC, keys('Tab', 'Tab', at=10) + won, [(0, 0), (0, 3), (0, 4), (1, 0), (0, 4)], end=1900)
+    two('two_battles_on,_the_field_off,_won', ENC, keys('Tab', at=400) + won, [(0, 0), (1, 0), (1, 8), (0, 0)], 'ff_speed=4\n', end=1300)
+    two('two_both_on,_lost', ENC, keys('Tab', 'Tab', at=10) + keys('Tab', at=400) + end_it(1), [(0, 0), (0, 3), (0, 4), (1, 0), (1, 8), (0, 4)], 'ff_speed=4\n', end=900)
+    two('two_states_loaded', FLOOR, [z for f, c in ((40, 202), (120, 201), (160, 202), (240, 201)) for z in cmd(f, c)] + keys('Tab', at=10) + keys('Tab', at=80) + keys('Tab', at=200) + keys('Tab', at=280),
+        [(0, 0), (0, 3), (1, 0), (1, 8), (0, 3), (1, 8), (1, 0), (0, 3), (0, 4)], slots=True)
+    two('two_rewound_out_of_a_battle', ENC, PAD + keys('Tab', at=10) + keys('Tab', at=200) + press(240, 'leftstick', 90), [(0, 0), (0, 3), (1, 0), (1, 8), (0, 3)], 'pad_rewind=7,-1\npad_auto=101,-1\n', end=330)
+    two('two_reset_in_a_battle', BATTLE, keys('Tab', at=10) + list(cmd(60, 3)) + keys('Tab', at=200), [(1, 0), (1, 8), (0, 0), (0, 3)], end=260)
+    # the lower screen's settings: the field's (x4), the battles' on, both off again, the other way round in the field
+    two('two_the_panel_in_a_battle', BATTLE, [z for f, c in ((20, 1008), (40, 3101), (80, 1000), (100, 3100), (120, 1003), (140, 201), (160, 3101), (180, 1000)) for z in cmd(f, c)],
+        [(1, 0), (1, 8), (1, 0), (0, 3), (0, 0)], slots=True, end=220)
+    # the game frames really run, a picture at a time at 60 Hz: 2 on the field, 1 in the battle until it is on, then 4, and 2 again
+    os.environ['DWM_PACE_TRACE'] = '1'
+    s = two('two_the_speeds_run', ENC, ['--pace', 60] + keys('Tab', 'Tab', at=10, step=4) + keys('Tab', at=400) + end_it(0), [(0, 0), (0, 3), (0, 4), (1, 0), (1, 8), (0, 4)], end=900)
+    del os.environ['DWM_PACE_TRACE']
+    runs, was = [], None
+    for l in s.log.splitlines():
+        x = l.split()
+        if l.startswith('pace ') and x[2] == 'ran': runs.append((int(x[5]), int(x[3])))
+    for halves in (4, 0, 8): n = [r for h, r in runs if h == halves]; ok('two switches', f'at x{halves / 2 or 1:g} a picture has {halves // 2 or 1} game frames', len(n) > 20 and abs(sum(n) / len(n) - (halves / 2 or 1)) < 0.06 or print(halves, len(n), sum(n) / max(1, len(n))))
+    # the card and the icon say what runs now: a battle entered with the field's on has no card and an empty icon
+    ini = 'hd2d=0\nminimap=0\nparty_cards=0\n'; card, icon = (1040, 0, 1280, 110), (1130, 540, 1280, 720)
+    for nm, a, want in (('field_on', keys('Tab', at=10), False), ('battle_on', keys('Tab', at=300), True)):
+        p, q = (go(f'two_pic_{nm}_{i}', ENC, ['--pace', 60] + (a if i else []), ini, 420)[0] for i in (0, 1))
+        for what, box in (('card', card), ('icon', icon)): v = diff(p, q, box); ok('two switches', f'in a battle, {nm.replace("_", " ")}: the {what} says ' + ('on' if want else 'off'), (v > 0.03) == want or print(nm, what, v))
 def t_auto():
     _, s = go('au_hold', BATTLE, PAD + press(20, 'righttrigger', 200), end=300); ok('auto battle', 'held: one flip', flips(s, 2) == 1 and last(s, 2) == 1)
     _, s = go('au_off', BATTLE, PAD + press(20, 'righttrigger') + press(80, 'righttrigger'), end=120); ok('auto battle', 'pressed again: off', flips(s, 2) == 2 and last(s, 2) == 0)
@@ -98,8 +139,9 @@ def t_icons():
         pts = [f'{20 + 6 * i}:1230:{568 + 6 * i}' for i in range(24)]
         _, s = go('ic_' + nm.replace(' ', '_'), BATTLE, [z for p in pts for z in ('--mouse', p)], end=200); ok('icons', f'{nm} by the mouse', flips(s, k) >= 1)
     _, s = go('ic_field', FLOOR, [z for i in range(24) for z in ('--mouse', f'{20 + 6 * i}:1230:{568 + 6 * i}')], 'minimap=0\n', end=200); ok('icons', 'nothing there outside a battle', flips(s, 1) == 0 and flips(s, 2) == 0)
-T = [t_ff, t_auto, t_old, t_map, t_states, t_icons]
-with ThreadPoolExecutor(5) as ex:
+T = [t_ff, t_two, t_auto, t_old, t_map, t_states, t_icons]
+if a.only: T = [t for t in T if t.__name__[2:] in a.only.split(',')]
+with ThreadPoolExecutor(6) as ex:
     for t, f in [(t, ex.submit(t)) for t in T]:
         try: f.result()
         except Exception as e: ok(t.__name__, repr(e)[:200], False)

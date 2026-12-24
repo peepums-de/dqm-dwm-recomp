@@ -1287,13 +1287,16 @@ static bool grp(int s) {
   return 0;
 }
 static bool magic(int id) { return !(id >= 0x1b && id <= 0x27 && id != 0x1c) && id != 0x2c; }
+// a breath: blown from the mouth over the whole other side, no spell (the game's own breath mark, record byte 7 bit 4)
+static bool breath(int s) { return (s >= 0x5c && s <= 0x63) || (s >= 0x6a && s <= 0x6d); }
 static bool big(int id) { return id < 18 ? id % 3 == 2 : id >= 0x26 && id <= 0x2a; }
 // ---- plain attacks: the one attacking draws back, dashes in and strikes; the one hit is knocked back
 BattleFxPose battle_fx_pose[8];
 float battle_fx_home[8][2];
 static struct {
-  int on, act, tgt, sk, crit, miss, kind, own, said; // own: it goes with an effect of its own, before its number
-  long f0, fs;
+  int on, act, tgt, sk, crit, miss, kind, own, said, val; // own: it goes with an effect of its own, before its number
+  int jump;                                    // it comes down from a HighJump
+  long f0, fs, gs;                             // gs: the game's frame at fs
 } A;
 static struct {
   int on, s, val, kind, up; // up: how high over the ground, by how tall the battler is
@@ -1312,7 +1315,7 @@ enum { HIT_AT = 5 };
 static bool struck(int s) {
   if (s >= 0x3a && s <= 0x5b)
     return s != 0x41 && s != 0x43 && s != 0x52 && s != 0x53 && s != 0x54 && s != 0x56 && s != 0x57 && s < 0x58;
-  return (s >= 0x67 && s <= 0x69) || s == 0x7b || s == 0x7c || (s >= 0x99 && s <= 0x9b) || (s >= 0xd6 && s <= 0xd8);
+  return (s >= 0x67 && s <= 0x69) || (s >= 0x99 && s <= 0x9b) || (s >= 0xd6 && s <= 0xd8);
 }
 // how a family strikes: claws (dragons, beasts, birds, devils), a sting (bugs), else its whole weight
 static int kind_of(int sp) {
@@ -1507,7 +1510,9 @@ static void pop(int s, int val, int kind, long f) {
 // A blow or a cure from an effect: at f the one hit flashes white and is pushed back, then its number
 // jumps off, as the effect clears (the later games: every target at once, at the moment it is hit).
 static struct { int on, kind, val, said; long f; float dx, dz; } HIT[8];
-static long slash;      // when an effect of a slash's own started
+static void own_reset(void);
+static struct { int on, act, tgt, sk; long f0, fs; } B;   // a breath (breath_frame): from f0 on; fs: when it blew (0: not yet)
+static long slash, slash_g;   // when an effect of a slash's own started; the game's frame then
 static int psub, pstep, pS;
 static int drop[8];     // the HP it was shown to lose or gain
 static bool shown[8];   // its number has been seen: the game has still to say it
@@ -1515,6 +1520,13 @@ enum { NUMBER_AFTER = 7 };
 // ---- the party's fallen: 1 falling, 2 getting up, from frame f; early: battle_ahead.c saw it, the game has yet to do it
 static struct { int st, act; long f; bool early; } GONE[4];
 static long last_f;     // the last frame drawn
+// The effects' own time, in frames: every time below is counted in it. It is the game's but in fast forward (battle_fx_haste)
+float battle_fx_haste = 1;
+static double clock_;
+static long clock_at(long frame) {
+  long d = frame - last_f;
+  return (long)(clock_ + (d < 0 || d > 30 ? 0 : d) / (battle_fx_haste > 1 ? battle_fx_haste : 1) + 1e-4);
+}
 enum { FALL_OUT = 7, FALL_LAND = 15, FALL_END = 30, RISE_OUT = 10, RISE_END = 30, FALL_AFTER = 20 };
 #define M(a) w1[(a) - 0xd000]
 // down, as far as the picture goes: with the fight over (state 10 on) the game may stand the party up again
@@ -1527,6 +1539,7 @@ BattleFxFallen battle_fx_fallen(const GB *gb, int s) {
   long f = (long)gb->frame_count;
   BattleFxFallen r = {lies(w1, s), 0, 0, 1, 1, 0};
   if (s > 3 || battle_fx_moved || !hp_ok || f < last_f || f - last_f > 30) return r;   // (another moment: as it is there)
+  f = clock_at(f);
   int t = (int)(f - GONE[s].f);
   if (GONE[s].st == 1) {
     r.coffin = t >= FALL_OUT;
@@ -1564,6 +1577,7 @@ static bool fallen(int s, long f) {
 }
 static void hit(int s, int val, int kind, long f, float ax, float az) {
   if (s < 0 || s > 7 || (kind > 1 && fallen(s, f))) return;
+  if (HIT[s].on && !HIT[s].said) pop(s, HIT[s].val, HIT[s].kind, f);   // (the next one is here already: its number now)
   float dx = battle_fx_home[s][0] - ax, dz = battle_fx_home[s][1] - az, l = sqrtf(dx * dx + dz * dz);
   HIT[s].on = 1, HIT[s].said = 0, HIT[s].val = val, HIT[s].kind = kind, HIT[s].f = f;
   HIT[s].dx = l > 1 ? dx / l : 0, HIT[s].dz = l > 1 ? dz / l : 0;
@@ -1602,6 +1616,7 @@ static void atk_reset(void) {
   memset(shown, 0, sizeof shown);
   memset(drop, 0, sizeof drop);
   memset(&A, 0, sizeof A);
+  memset(&B, 0, sizeof B);
   memset(NUM, 0, sizeof NUM);
   memset(FALL, 0, sizeof FALL);
   memset(battle_fx_pose, 0, sizeof battle_fx_pose);
@@ -1610,8 +1625,9 @@ static void atk_reset(void) {
   memset(GONE, 0, sizeof GONE);
   landed = -1;
   hp_ok = 0;
+  own_reset();
 }
-bool battle_fx_told(int s, long f) { return ATTACK_MOVES && s >= 0 && s < 8 && told[s] && f - told[s] >= 0 && f - told[s] < 600; }
+bool battle_fx_told(int s) { return ATTACK_MOVES && s >= 0 && s < 8 && told[s] && clock_at(last_f) - told[s] < 600; }
 // Whether this blow is a critical: the game's own mark ($db04 bit 7) is set and taken back within one
 // frame, but "A critical hit!" (message $79) or "A pitiful attack!" ($7a) prints until the blow lands:
 // the printer's place at the message's start ($c831) is in the list of bank $4c's messages.
@@ -1627,13 +1643,616 @@ bool battle_fx_crit(const GB *gb) {
     if (at == (b[list + 2 * m] | b[list + 2 * m + 1] << 8)) return true;
   return false;
 }
+// ---- breaths: the breather draws its breath in while it is named, thrusts forward as it blows, and settles back
+enum { BLOW_AT = 5, BLOW_END = 32, BLOW_OVER = 50 };
+static const uint32_t DROWSE[4] = {0x2c58a8, 0x5894e0, 0x9cccfa, 0xe6f6ff}, NUMB[4] = {0xb07c00, 0xf0b800, 0xffe860, 0xffffff};
+static const uint32_t *breath_colours(int sk) {
+  return sk < 0x5f ? FIRE0 + 1 : sk == 0x5f ? PALE + 1 : sk < 0x64 ? SNOW : sk == 0x6a ? DROWSE : sk == 0x6b ? NUMB : MIAS;
+}
+// the side battler s is on: its middle and half its width, the fallen and the empty places left out
+static bool side_of(const Hd2dScene *v, int s, long f, float *x, float *z, float *half) {
+  float lo = 1e9f, hi = -1e9f, sum = 0;
+  int n = 0;
+  for (int i = s & 4; i < (s & 4) + 3; i++) {
+    if (v->card_sprite[i] < 0 || fallen(i, f)) continue;
+    float X = battle_fx_home[i][0];
+    lo = fminf(lo, X), hi = fmaxf(hi, X), sum += battle_fx_home[i][1], n++;
+  }
+  if (!n) return false;
+  *x = (lo + hi) / 2, *half = (hi - lo) / 2, *z = sum / n;
+  return true;
+}
+// where battler s breathes from, on its picture (one of the party is seen from behind: its breath starts behind it)
+static void mouth(const Hd2dScene *v, int s, float *x, float *y, float *z) {
+  const BattleFxPose *q = &battle_fx_pose[s];
+  float h = tall(v, s) * (q->on ? q->sh : 1) * .6f, c = s < 4 ? -3 : 5;
+  *x = battle_fx_home[s][0] + q->x;
+  *y = v->battle_y + q->lift + UY * h - UZ * c;
+  *z = battle_fx_home[s][1] + q->z + UZ * h + UY * c;
+}
+static void breath_start(int act, int tgt, int sk, long f) { B.on = 1, B.act = act, B.tgt = tgt, B.sk = sk, B.f0 = f, B.fs = 0; }
+static void breath_frame(const Hd2dScene *v, const uint8_t *w1, long f) {
+  if (!B.on) return;
+  int n = (int)(f - B.f0), m = (int)(f - B.fs);
+  bool goes = w1[0x9ec] == 7 && w1[0xb88] == B.act && w1[0xb8a] == B.sk;
+  if (B.fs ? m >= BLOW_OVER && !goes : !goes || n > 400) { B.on = 0; return; }
+  float x, z, half;
+  if (v->card_sprite[B.act] < 0 || !side_of(v, B.tgt, f, &x, &z, &half)) return;
+  float dx = x - battle_fx_home[B.act][0], dz = z - battle_fx_home[B.act][1], l = sqrtf(dx * dx + dz * dz) + .01f;
+  BattleFxPose *p = &battle_fx_pose[B.act];
+  float in = ss(0, 24, n), go;
+  p->on = 1;
+  if (!B.fs) {              // it leans back and fills up, trembling a little
+    go = -6 * in;
+    p->sh = 1 + .12f * in + .015f * in * sinf(f * .5f), p->sw = 1 + .07f * in;
+  } else if (m < BLOW_END) {
+    float u = ss(0, BLOW_AT, m);
+    go = -6 + 15 * u + (m > BLOW_AT ? .6f * sinf(f * 1.9f) : 0);
+    p->sh = 1.12f - .24f * u, p->sw = 1.07f + .09f * u;
+    p->lift = 2.5f * sinf(u * PI);
+  } else {
+    float u = ss(BLOW_END, BLOW_OVER, m);
+    go = 9 * (1 - u);
+    p->sh = .88f + .12f * u, p->sw = 1.16f - .16f * u;
+  }
+  p->x = dx / l * go, p->z = dz / l * go;
+  if (B.fs || n < 8) return;
+  const uint32_t *P = breath_colours(B.sk);
+  float mx, my, mz;
+  mouth(v, B.act, &mx, &my, &mz);
+  for (int k = 0; k < 18; k++) {
+    float q = fmodf(h1(k, 5) + n * .034f, 1), a = h1(k, 6) * 2 * PI, d = 24 * (1 - q) * (1 - q) + 2;
+    dot(mx + cosf(a) * d, my + sinf(a) * d * .7f, mz + dz / l * d * .5f, 2 + 1.6f * q, P[1 + k % 3], in * ss(0, .3f, q), 0);
+  }
+  glow(mx, my, mz + 1, 9 + 9 * in, P[1], .9f * in);
+  light(mx, my, mz, 34, P[1], .5f * in);
+}
 static long strikes_at(int s, long f);
-static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want, float *zoom, float *pan, float *cx,
-                      float *cz) {
+static void wisp(float x, float y, float z, float s, const uint32_t *P, float t, float a, int seed) {
+  int n = s + 2;
+  R r = canvas(n * 2, n * 2);
+  for (int j = 0; j < n * 2; j++)
+    for (int i = 0; i < n * 2; i++) {
+      float dx = (i - n + .5f) / s, dy = (j - n + .5f) / s, d = hypotf(dx, dy) + (vn(i * .4f + seed, j * .4f + t * 3, seed) - .5f) * .5f;
+      if (d > 1 || (d > .85f && ((i + j) & 1))) continue;
+      float l = dy * .7f - dx * .5f + .25f;
+      px(r, i, j, P[l > .55f ? 3 : l > .1f ? 2 : l > -.35f ? 1 : 0], 205);
+    }
+  card(r, x, y - UY * n, z - UZ * n, a, 0);
+}
+#undef M
+// ---- the moves with a scene of their own (12-24): Beat, Defeat, Sacrifice, HighJump, K.O.Dance, LegSweep, BigTrip.
+// They hurt by the game's word alone, said of one target after another: nothing is looked up ahead. What
+// waits over a target (an orb, the smoke) waits for that word, then bursts or comes to nothing.
+enum { SK_BEAT = 0x12, SK_DEFEAT, SK_SACRIFICE, SK_JUMP = 0x42, SK_KODANCE = 0x71, SK_SWEEP = 0x7b, SK_BIGSWEEP };
+enum { ORB_OUT = 18, ORB_THERE = 34, SPLIT_AT = 26, LEAP_AT = 22, BLAST_AT = 34, SWEEP_IN = 5, ALOFT = 170 };
+static const uint32_t DOOM[5] = {0x140820, 0x3a1466, 0x8a22c8, 0xff58e8, 0xfff0ff};
+static bool own(int sk) {
+  return sk == SK_BEAT || sk == SK_DEFEAT || sk == SK_SACRIFICE || sk == SK_JUMP || sk == SK_KODANCE || sk == SK_SWEEP || sk == SK_BIGSWEEP;
+}
+static struct {
+  int on, act, tgt, sk, step, sub, last;    // last: the target the game spoke of last
+  long f0, fv, ft;                          // named; the latest word; when it turned to another target
+  int was;                                  // the target before that
+  bool seen[8];
+} X;
+// what a target gets at f: ok: the move did its work
+static struct { int on, sk, s, act; bool ok, said; long f; } SHOT[8];
+static struct { float x, z, gx, gz; } OFF[8];   // where a battler has gone from its place, and where to
+static long rise[8], off_f;                 // when it leapt (HighJump); the frame OFF stands at
+static float low[8];
+static long down_[8];                        // when it came down again with no blow
+static bool aloft[8];                       // up in the air by the game's own mark
+static void own_reset(void) {
+  memset(&X, 0, sizeof X), memset(SHOT, 0, sizeof SHOT), memset(OFF, 0, sizeof OFF), memset(rise, 0, sizeof rise);
+  memset(aloft, 0, sizeof aloft), memset(low, 0, sizeof low), memset(down_, 0, sizeof down_), off_f = 0;
+}
+static void shot(int sk, int s, bool ok, long f) {
+  int k = 0;
+  for (int i = 0; i < 8; i++) {
+    if (!SHOT[i].on) { k = i; break; }
+    if (SHOT[i].f < SHOT[k].f) k = i;
+  }
+  SHOT[k].on = 1, SHOT[k].sk = sk, SHOT[k].s = s, SHOT[k].act = X.act, SHOT[k].ok = ok, SHOT[k].said = !ok && st_[s] == 1, SHOT[k].f = f;
+  LOG("%ld shot %02x s%d ok %d at %ld\n", f, sk, s, ok, f);
+}
+// when what has been decided for battler s is seen to fell it (0: nothing has)
+static long shot_at(int s, long f) {
+  for (int i = 0; i < 8; i++)
+    if (SHOT[i].on && SHOT[i].ok && SHOT[i].s == s && f - SHOT[i].f < 60 && SHOT[i].sk != SK_SWEEP && SHOT[i].sk != SK_BIGSWEEP)
+      return SHOT[i].f + (SHOT[i].sk == SK_KODANCE ? 22 : SHOT[i].sk == SK_SACRIFICE ? 10 : 12);
+  return 0;
+}
+#define M(a) w1[(a) - 0xd000]
+static void own_step(const uint8_t *w1, long f) {
+  int S = M(0xd9ec), sub = M(0xd9ed), step = M(0xd9ee), act = M(0xdb88), tgt = M(0xdb89), sk = M(0xdb8a);
+  for (int s = 0; s < 8; s++) {
+    aloft[s] = (M(0xdb06 + 8 * s) & 0x0c) && M(0xdd1b + s) == 0 && M(0xdc3c + s) != 0xff;
+    if (rise[s] && !aloft[s] && f - rise[s] > 4 && !(X.on && X.act == s && X.sk == SK_JUMP)) {
+      rise[s] = 0;
+      if (!(S == 7 && act == s && sk == SK_JUMP) && M(0xdd1b + s) == 0) down_[s] = f;
+    }
+  }
+  if (X.on && (S != 7 || act != X.act || sk != X.sk)) {
+    if (X.sk == SK_BEAT || X.sk == SK_DEFEAT)   // (nothing was said of them: iron, a wall)
+      for (int s = 0; s < 8; s++)
+        if (X.sk == SK_BEAT ? s == X.tgt && !X.fv : (s > 3) == (X.tgt > 3) && !X.seen[s] && !(X.fv && st_[s] == 1) && s != 3 && s != 7 && sp_[s] != 0xff && st_[s] != 1)
+          shot(X.sk, s, false, f);
+    if (X.sk == SK_JUMP && aloft[X.act] && !rise[X.act]) rise[X.act] = f;
+    OFF[X.act].gx = OFF[X.act].gz = 0;
+    X.on = 0;
+  }
+  if (!X.on && S == 7 && sub == 1 && step >= 1 && step < 14 && own(sk) && act < 8 && !(sk == SK_JUMP && aloft[act])) {
+    memset(&X, 0, sizeof X);
+    X.on = 1, X.act = act, X.sk = sk, X.f0 = f, X.tgt = X.was = tgt < 8 ? tgt : act ^ 4, X.last = -1;
+    LOG("%ld own %02x act %d tgt %d\n", f, sk, act, tgt);
+  }
+  if (X.on && tgt < 8) {
+    if (tgt != X.tgt) X.was = X.tgt, X.tgt = tgt, X.ft = f;
+    bool word = sub == 1 && step >= 14 && !(X.sub == 1 && X.step >= 14), dodge = sub == 5 && X.sub != 5;
+    float ax = battle_fx_home[act][0], az = battle_fx_home[act][1], x = battle_fx_home[tgt][0], z = battle_fx_home[tgt][1];
+    if (sk == SK_JUMP) {
+      if (!rise[act] && f >= X.f0 + LEAP_AT) rise[act] = f;
+    } else if (sk == SK_SACRIFICE) {
+      if (sub == 3 && !X.fv) X.fv = f, shot(sk, act, false, f > X.f0 + BLAST_AT ? f : X.f0 + BLAST_AT);
+      long at_ = X.fv && X.f0 + BLAST_AT > f ? X.f0 + BLAST_AT + 6 : f;
+      if (sub == 3 && step != X.step) {
+        int val = M(0xdb56) | M(0xdb57) << 8, hp = M(0xdba3 + 2 * tgt) | M(0xdba4 + 2 * tgt) << 8;
+        if (step == 2 && !X.seen[tgt]) {        // what it does to this one is being said: a number where the game gives one
+          X.seen[tgt] = true;
+          shot(sk | 0x100, tgt, val >= hp, at_);
+          if (val < hp) hit(tgt, val, 0, at_, ax, az), told[tgt] = f;
+        } else if (step == 3 && X.step == 1 && !X.seen[tgt]) X.seen[tgt] = true, shot(sk | 0x200, tgt, false, at_);
+        else if (step == 5 && X.step == 4) {    // and to the one who cast it
+          hp = M(0xdba3 + 2 * act) | M(0xdba4 + 2 * act) << 8;
+          if (val && val < hp && M(0xdd1b + act) == 0) hit(act, val, 0, at_, ax, az), told[act] = f;
+        }
+      }
+    } else if ((word || dodge) && !X.seen[tgt]) {
+      X.seen[tgt] = true, X.fv = f, X.last = tgt;
+      if (sk == SK_SWEEP || sk == SK_BIGSWEEP) {
+        float dx = x - ax, dz = z - az, l = sqrtf(dx * dx + dz * dz) + .01f;
+        OFF[act].gx = dx * (l - 17) / l, OFF[act].gz = dz * (l - 17) / l;
+        shot(sk, tgt, word && (M(0xdb05 + 8 * tgt) & 4), f + SWEEP_IN);
+      } else {
+        long from = X.f0 + (sk == SK_KODANCE ? 24 : ORB_THERE + (sk == SK_DEFEAT ? 8 : 0));
+        shot(sk, tgt, word && M(0xdd1b + tgt) == 1, f > from ? f : from);
+      }
+    }
+    if ((sk == SK_SWEEP && X.fv && f - X.fv > 26) || (sk == SK_BIGSWEEP && X.fv && f - X.fv > 78)) OFF[act].gx = OFF[act].gz = 0;
+    X.sub = sub, X.step = step;
+  }
+  for (; off_f < f; off_f++) {
+    if (f - off_f > 60) off_f = f - 1;
+    for (int s = 0; s < 8; s++) {
+      float k = OFF[s].gx || OFF[s].gz ? .42f : .2f;
+      OFF[s].x += (OFF[s].gx - OFF[s].x) * k, OFF[s].z += (OFF[s].gz - OFF[s].z) * k;
+      if (fabsf(OFF[s].x) + fabsf(OFF[s].z) < .3f && !OFF[s].gx && !OFF[s].gz) OFF[s].x = OFF[s].z = 0;
+    }
+  }
+}
+#undef M
+// the orb of a death spell (Dragon Quest XI): a bright core in black and violet flames
+static void doom_orb(float x, float y, float z, float R1, float t, float a) {
+  if (R1 < 1.5f || a <= 0) return;
+  int n = R1 * 1.7f + 2;
+  R r = canvas(n * 2, n * 2);
+  for (int j = 0; j < n * 2; j++)
+    for (int i = 0; i < n * 2; i++) {
+      float X_ = (i - n + .5f) / R1, Y = (j - n + .5f) / R1, d = sqrtf(X_ * X_ + Y * Y), nn = fbm(X_ * 2.3f + 5, Y * 2.3f - t * 5 + 9, 4);
+      float e = 1.45f - d + (nn - .5f) * 1.5f - (Y < 0 ? -Y * .25f : 0);
+      if (d > 1.65f || e < .28f) continue;
+      float c = d + (nn - .5f) * .35f;
+      px(r, i, j, c < .3f ? DOOM[4] : c < .55f ? DOOM[3] : c < .78f ? DOOM[2] : c < 1.08f ? DOOM[1] : DOOM[0], c > 1.25f ? 205 : 255);
+    }
+  face(r, x, y, z, a);
+  glow(x, y, z + 1, R1 * 2.4f, 0xc030ff, .5f * a);
+  for (int i = 0; i < 9; i++) {
+    float v = fmodf(h1(i, 201) + t * 1.7f, 1);
+    dot(roundf(x + (h1(i, 202) - .5f) * R1 * 2), y + R1 * (.3f + v * 2.2f), z - 1, 2.4f - 1.4f * v, DOOM[1 + i % 3], a * (1 - v), 0);
+  }
+}
+// it takes: four blades of light and dark out of a bright core, a shell of rose, and splinters
+static void doom_burst(float x, float y, float z, float t, bool one, int seed) {
+  if (t < 0 || t > .75f) return;
+  float e = 1 - ss(.16f, .55f, t), g = ss(0, .09f, t);
+  if (one && t < .5f) {
+    int l = 26 + 48 * g, n = l + 3;
+    R r = canvas(n * 2, n * 2);
+    for (int j = 0; j < n * 2; j++)
+      for (int i = 0; i < n * 2; i++) {
+        float dx = i - n + .5f, dy = j - n + .5f, u = (dx + dy) * .7071f, v = (dx - dy) * .7071f, au = fabsf(u), av = fabsf(v);
+        float lo = au > av ? au : av, sh = au > av ? av : au;
+        if (lo > l) continue;
+        float w = 6.5f * (1 - lo / l) * e + .9f * e;
+        if (sh > w) continue;
+        px(r, i, j, sh < w * .38f && lo > 9 ? DOOM[0] : sh < w * .75f ? 0xffffff : DOOM[3], 255);
+      }
+    face(r, x, y, z + 2, 1 - ss(.3f, .5f, t));
+  }
+  float Rr = (one ? 25 : 20) * (.55f + .45f * g) + 9 * t;
+  if (t < .55f) {   // the shell
+    int n = Rr + 2;
+    R r = canvas(n * 2, n * 2);
+    for (int j = 0; j < n * 2; j++)
+      for (int i = 0; i < n * 2; i++) {
+        float d = hypotf(i - n + .5f, j - n + .5f) / Rr, nn = vn(i * .3f, j * .3f + t * 20, seed);
+        if (d > 1 || (t > .22f && nn < (t - .22f) * 3.2f)) continue;
+        px(r, i, j, d > .93f ? 0xffd8ff : d > .8f ? 0xff90f4 : 0xf050e8, d > .93f ? 230 : d > .8f ? 150 : 95);
+      }
+    face(r, x, y, z + 1, 1);
+  }
+  star(x, y, z + 4, (one ? 25 : 20) * (.6f + .4f * g) * (1 - .5f * ss(.2f, .5f, t)), 11, seed + t * .6f, (const uint32_t[5]){DOOM[0], DOOM[1], DOOM[2], DOOM[3], DOOM[4]},
+       ss(.14f, .5f, t), 1 - ss(.35f, .5f, t));
+  static const uint32_t SPL[4] = {0x3a1466, 0x8a22c8, 0xff58e8, 0xffd8ff};
+  burst(x, y - 4, z + 4, t, one ? 40 : 26, 610 + seed, SPL, 4, 105, 95, .75f);
+  glow(x, y, z + 5, 46, 0xff50e0, 1.1f * expf(-t * 7));
+  light(x, y, z + 4, 96, 0xe050ff, 1.2f * expf(-t * 5));
+  ring(x, y - 11, z, 8 + t * 120, 2.6f, 0xd070ff, 1 - t * 2.6f, 1);
+}
+// it does not: the orb swells, dull, and comes apart in smoke
+static void doom_fizzle(float x, float y, float z, float t, float R0, int seed) {
+  static const uint32_t Q[4] = {0x1c1230, 0x35244e, 0x54406e, 0x7a6890};
+  if (t < 0 || t > .8f) return;
+  for (int k = 0; k < 9; k++) {
+    float a = k * .698f + seed, g = ss(0, .5f, t), s = (4.5f + 3 * h1(k, seed + 7)) * (.7f + .5f * g) * (1 - ss(.3f, .8f, t));
+    if (s < 1) continue;
+    int n = s + 2;
+    R r = canvas(n * 2, n * 2);
+    for (int j = 0; j < n * 2; j++)
+      for (int i = 0; i < n * 2; i++) {
+        float dx = (i - n + .5f) / s, dy = (j - n + .5f) / s, d = hypotf(dx, dy) + (vn(i * .4f + k, j * .4f + t * 3, k) - .5f) * .6f;
+        if (d > 1 || (d > .7f && ((i + j) & 1))) continue;
+        float l = dy * .7f - dx * .5f + .2f;
+        px(r, i, j, Q[l > .55f ? 3 : l > .1f ? 2 : l > -.35f ? 1 : 0], 220);
+      }
+    face(r, x + cosf(a + t * 2.4f) * (R0 * .5f + 15 * g), y + sinf(a + t * 2.4f) * (R0 * .4f + 9 * g) + 8 * t, z + 2, 1);
+  }
+  vring(x, y, z + 2, R0 + 3 + t * 16, 1, 0x4a3470, .55f * (1 - t * 2.2f));
+}
+// smoke that swallows one (Joker's Death Dance): up from the feet, then it closes on the one it takes, or blows away
+static void doom_smoke(float x, float y, float z, float t, bool ok, int seed) {
+  static const uint32_t Q[4] = {0x1a0e3c, 0x3a1c78, 0x6a30a8, 0xa860d8};
+  if (t < 0 || t > 1.05f) return;
+  float up = ss(0, .22f, t), go = ss(.42f, ok ? .8f : 1.0f, t);
+  for (int k = 0; k < 17; k++) {
+    float h = h1(k, seed + 1), a = k * 2.4f + t * (ok ? 5.f : 2.2f), rr = (13 + 5 * h1(k, seed + 2)) * (ok ? 1 - .8f * go : 1 + 1.3f * go);
+    float s = (6.5f + 4 * h1(k, seed + 3)) * ss(h * .16f, h * .16f + .14f, t) * (1 - go * (ok ? .55f : .75f));
+    if (s < 1.3f) continue;
+    int n = s + 2;
+    R r = canvas(n * 2, n * 2);
+    for (int j = 0; j < n * 2; j++)
+      for (int i = 0; i < n * 2; i++) {
+        float dx = (i - n + .5f) / s, dy = (j - n + .5f) / s, d = hypotf(dx, dy) + (vn(i * .4f + k, j * .4f - t * 5, k) - .5f) * .6f;
+        if (d > 1 || (d > .8f && ((i + j) & 1))) continue;
+        float l = dy * .75f - dx * .45f + .15f;
+        px(r, i, j, Q[l > .6f ? 3 : l > .2f ? 2 : l > -.3f ? 1 : 0], ok ? 235 : 235 - 90 * go);
+      }
+    card(r, x + cosf(a) * rr, y - 7 + (1 + 21 * h) * up + (ok ? 5 : 14) * go, z + sinf(a) * rr * .6f + 4, 1, 0);
+  }
+  if (ok) {
+    float v = (t - .5f) / .4f;
+    if (v > 0 && v < 1) {
+      glint(x, y + 14, z + 12, 15 * sinf(v * PI), 0xe090ff, 1);
+      vring(x, y + 14, z + 11, 22 * (1 - v), 2, 0xc060ff, .9f);
+      light(x, y + 14, z + 8, 60, 0xc050ff, 1.1f * sinf(v * PI));
+    }
+  }
+  light(x, y + 8, z + 8, 46, 0x7030d0, .6f * up * (1 - go));
+  gglow(x, y, z, 32, 0x6a28c8, .4f * up * (1 - go));
+}
+// Kamikazee (Joker): a dome of golden streaks that grows over everything
+static void doom_dome(float x, float y, float z, float t) {
+  if (t < 0 || t > 1.25f) return;
+  float Rr = 128 * ss(-.1f, .62f, t) + 12, e = 1 - ss(.72f, 1.2f, t);
+  int w = Rr, h = Rr * .98f, st = 1;
+  R r = canvas(w * 2, h);
+  for (int j = 0; j < h; j += st) {
+    float dy = (j + .5f) / Rr, c = sqrtf(1 - dy * dy);
+    for (int i = 0; i < w * 2; i++) {
+      float dx = (i - w + .5f) / Rr;
+      if (fabsf(dx) >= c) continue;
+      float s = dx / c, lon = asinf(s) * 7.6f, k = floorf(lon * 1.5f), fr = fabsf(lon * 1.5f - k - .5f) * 2;
+      float cut = vn(k * 3.1f, dy * 5 - t * 5, 6), rim = s * s * s * s * s * s;
+      float b = (1 - fr) * .95f + rim * .75f + (cut - .55f) * 1.1f + (1 - ss(.1f, .35f, dy)) * .3f;
+      if (b < .42f || (e < 1 && cut > e * 1.25f)) continue;
+      px(r, i, j, b > 1.12f ? 0xfffbe0 : b > .86f ? 0xffe45c : b > .6f ? 0xffbe20 : 0xe88a10, (b > 1.12f ? 235 : b > .86f ? 200 : b > .6f ? 150 : 90) * ss(0, .16f, dy + .02f));
+    }
+  }
+  card(r, x, y, z, 1, 0);
+  for (int k = 0; k < 3; k++) ring(x, y, z - 20, fminf(Rr * (1 - k * .16f), 118), 5 - k, k ? 0xffd040 : 0xfff6c0, e * (1 - k * .25f), 1);
+  glow(x, y + 24, z + 6, 60 + Rr, 0xffc030, .8f * e);
+  gglow(x, y, z - 20, Rr * 1.1f, 0xffb020, 1.0f * e);
+  light(x, y + 26, z - 10, 150, 0xffd060, 1.25f * e);
+}
+// a kick along the ground: a crescent that goes round at the height of the feet; big: with the water it throws up
+static void sweep_arc(float x, float y, float z, float t, int dir, bool wet) {
+  float q = t / (wet ? .34f : .26f), Rr = wet ? 40 : 25;
+  if (t < 0) return;
+  if (q < 1) {
+    int n = Rr + 3;
+    float hd = ss(0, .55f, q), tl = ss(.3f, 1, q);
+    R r = canvas(n * 2, n * 2);
+    for (int j = 0; j < n * 2; j++)
+      for (int i = 0; i < n * 2; i++) {
+        float dx = (i - n + .5f) * dir, dy = j - n + .5f, d = hypotf(dx, dy), u = atan2f(-dy, -dx) / (2 * PI) + .5f;
+        u = fmodf(u + .25f, 1);          // (from behind it, all the way round)
+        if (u < tl * .95f || u > hd) continue;
+        float v = (u - tl) / (hd - tl + .01f), w = (wet ? 12 : 13) * v * sinf(cl(1.15f - v, 0, 1) * PI * .5f + .35f), k = (Rr - d) / (w + .01f);
+        if (k < 0 || k > 1) continue;
+        px(r, i, j, k < .38f ? 0xffffff : k < .7f ? (wet ? AQUA[2] : 0xfff2b8) : wet ? AQUA[1] : 0xf4c860, k < .7f ? 245 : 170);
+      }
+    ground(r, x, y + 2, z, 1, 0);
+    float an = (hd - .25f) * 2 * PI;
+    light(x + cosf(an) * Rr * .6f * dir, y + 5, z + sinf(an) * Rr * .6f, 52, wet ? 0x70e0ff : 0xffe8a0, .8f * (1 - q));
+  }
+  if (!wet) return;
+  for (int k = 0; k < 26; k++) {   // a wall of water behind the foot
+    float u = k / 26.f, t0 = u * .2f, v = (t - t0) / .42f, an = (u - .25f) * 2 * PI;
+    if (v < 0 || v > 1) continue;
+    int h = (9 + 15 * h1(k, 231)) * sinf(v * PI) + 1, w = 5 + 3 * h1(k, 232);
+    R r = canvas(w, h);
+    for (int j = 0; j < h; j++)
+      for (int i = 0; i < w; i++) {
+        float c = fabsf(i - w / 2.f + .5f) / (w / 2.f), top = (j + 1) / (float)h;
+        if (c > 1.15f - top * .8f || (top > .6f && vn(i * .9f + k, j * .7f - t * 30, 3) < .35f)) continue;
+        px(r, i, j, top > .75f ? 0xffffff : c < .45f ? AQUA[2] : AQUA[1], top > .75f ? 240 : 205);
+      }
+    card(r, x + cosf(an) * Rr * .92f * dir, y, z + sinf(an) * Rr * .92f, 1 - ss(.7f, 1, v), 0);
+  }
+  burst(x, y + 3, z + 6, t - .05f, 46, 640, AQUA, 4, 95, 80, .7f);
+}
+// the shadow under one that is out of the picture
+static void high_shadow(float x, float y, float z, float r1, float a) {
+  int n = r1 + 1;
+  R r = canvas(n * 2, n * 2);
+  for (int j = 0; j < n * 2; j++)
+    for (int i = 0; i < n * 2; i++)
+      if (hypotf(i - n + .5f, (j - n + .5f) * 1.5f) < r1) px(r, i, j, 0x100c14, 255);
+  ground(r, x, y, z, a, 0);
+}
+static void own_frame(const Hd2dScene *v, long f, float *want, float *zoom, float *pan, float *cx, float *cz) {
+  float y = v->battle_y;
+  bool shown_[8];
+  for (int s = 0; s < 8; s++) {
+    BattleFxPose *p = &battle_fx_pose[s];
+    shown_[s] = v->card_sprite[s] >= 0 && !fallen(s, f);
+    if (!shown_[s]) continue;
+    float hx = battle_fx_home[s][0], hz = battle_fx_home[s][1];
+    if ((OFF[s].x || OFF[s].z) && !p->on) {
+      float dz = battle_fx_home[s ^ 4][1] - hz;
+      p->on = p->dash = 1, p->sw = p->sh = 1, p->x = OFF[s].x, p->z = OFF[s].z, p->k = fabsf(dz) > 1 ? cl(OFF[s].z / dz, 0, 1) : 0;
+    }
+    if ((aloft[s] || (rise[s] && f >= rise[s])) && !(A.on && A.act == s && A.fs)) {   // it has leapt out of the picture, until its next turn
+      float n = rise[s] ? f - rise[s] : 99, up = fminf(ALOFT, 2.6f * n + .5f * n * n);
+      // (a blow that reaches it up there finds it lower down, for as long as that takes)
+      bool met = HIT[s].on || (A.on && A.fs && A.tgt == s && f - A.fs < 40);
+      low[s] += ((met ? 1 : 0) - low[s]) * .2f, up += (30 - up) * low[s];
+      p->on = 1, p->lift = up, p->sw = .84f, p->sh = 1.24f, p->x = p->z = 0;
+      high_shadow(hx, y, hz - 3, 11 - 5 * cl(up / ALOFT, 0, 1), .5f - .14f * cl(up / ALOFT, 0, 1));
+      if (n < 26) {
+        float t = n / 60.f;
+        ring(hx, y, hz, 6 + t * 130, 3, 0xf0e8d0, 1 - t * 2.4f, 1);
+        puff(hx, y, hz, t, 12, 81, 24);
+        burst(hx, y + 1, hz + 2, t, 16, 650, (const uint32_t[3]){0xb8a884, 0xd8ccac, 0xf0e8d0}, 3, 60, 60, .4f);
+        for (int g = 1; g < 5 && n < 18; g++) {
+          float m = fmaxf(0, n - g * 1.3f), u2 = 2.6f * m + .5f * m * m;
+          ghost(v, s, hx, y + u2 * UY, hz + u2 * UZ * 0 - 1, g == 1 ? 0 : s < 4 ? 0x9ad4ff : 0xff9a8a, .5f - .1f * g);
+        }
+        for (int k = 0; k < 7; k++) {     // the air it tears
+          int l = 34 + 26 * h1(k, 241);
+          R r = canvas(2, l);
+          for (int j = 0; j < l; j++) px(r, 0, j, 0xffffff, 210 * j / l), px(r, 1, j, 0xcfe4ff, 130 * j / l);
+          card(r, hx + (h1(k, 242) - .5f) * 26, y + n * 5 * h1(k, 243), hz + 4, (1 - ss(6, 24, n)) * ss(0, 3, n), 0);
+        }
+        *want = fminf(*want, .7f);
+      }
+    }
+  }
+  for (int s = 0; s < 8; s++) {
+    int n = (int)(f - down_[s]);
+    if (!down_[s] || !shown_[s] || n > 40) continue;
+    BattleFxPose *p = &battle_fx_pose[s];
+    float hx = battle_fx_home[s][0], hz = battle_fx_home[s][1], u = cl(n / 12.f, 0, 1);
+    if (!p->on && n < 20) p->on = 1, p->x = p->z = 0, p->lift = 130 * (1 - u * u), p->sw = u < 1 ? .86f : 1.14f, p->sh = u < 1 ? 1.22f : .84f;
+    if (n >= 12) puff(hx, y, hz, (n - 12) / 60.f, 9, 83, 20);
+  }
+  if (X.on && shown_[X.act]) {
+    int n = (int)(f - X.f0), sk = X.sk, tg = X.tgt;
+    float ax = battle_fx_home[X.act][0], az = battle_fx_home[X.act][1], t = n / 60.f;
+    float x = battle_fx_home[tg][0], z = battle_fx_home[tg][1], gx = x, gz = z, half = 0;
+    if (sk == SK_DEFEAT || sk == SK_KODANCE || sk == SK_BIGSWEEP || sk == SK_SACRIFICE) side_of(v, X.act ^ 4, f, &gx, &gz, &half);
+    BattleFxPose *p = &battle_fx_pose[X.act];
+    bool foe = tg > 3;
+    if (sk == SK_BEAT || sk == SK_DEFEAT || sk == SK_SACRIFICE) fx_sign(ax, y, az, t, sk == SK_SACRIFICE ? BLAST_AT / 60.f : .8f);
+    if (sk == SK_BEAT && !X.fv) {
+      if (X.ft) {                         // (it was thrown back at another)
+        float q = ss(0, 12, f - X.ft);
+        x = battle_fx_home[X.was][0] + (x - battle_fx_home[X.was][0]) * q, z = battle_fx_home[X.was][1] + (z - battle_fx_home[X.was][1]) * q;
+      }
+      float g = ss(4, ORB_OUT, n), q = cl((n - ORB_OUT) / (float)(ORB_THERE - ORB_OUT), 0, 1), k = q * q * (1.5f - .5f * q);
+      doom_orb(ax + (x - ax) * k, y + 24 - 11 * k + 9 * sinf(k * PI), az + (z - az) * k + 8, (5.5f + 2.5f * k + .7f * sinf(f * .5f)) * g, t, 1);
+      light(ax + (x - ax) * k, y + 14, az + (z - az) * k + 6, 52, 0xb040ff, .7f * g);
+    }
+    if (sk == SK_DEFEAT) {
+      float g = ss(4, SPLIT_AT - 4, n), o = 1 - ss(SPLIT_AT, SPLIT_AT + 10, n);
+      if (o > 0 && g > 0) {               // letters gather over all of them
+        int m = 30;
+        R r = canvas(m * 2, m * 2);
+        for (int b = 0; b < 4; b++)
+          for (int k = 0; k < 4; k++) {
+            float an = b * PI / 2 + .6f + t * 1.4f, u = (5 + k * 6.5f) * g;
+            int X_ = m + roundf(cosf(an) * u) - 2, Y_ = m + roundf(sinf(an) * u) - 2;
+            for (int j = 0; j < 5; j++)
+              for (int i = 0; i < 5; i++)
+                if (rune(k * 3 + b, i, j)) px(r, X_ + i, Y_ + j, k < 2 ? 0xffc8ff : 0xff58e8, 255);
+          }
+        face(r, gx, y + 24, gz + 8, o * g);
+        float s = ss(SPLIT_AT - 10, SPLIT_AT, n);
+        vdisc(gx, y + 24, gz + 9, 13 * s, 0xfff0ff, 0xff70ec, .85f * o);
+        vring(gx, y + 24, gz + 9, 10 + 10 * s, 1.4f, 0xf080ff, .8f * o * s);
+        glow(gx, y + 24, gz + 10, 40, 0xff40e0, .8f * g * o);
+        light(gx, y + 22, gz + 4, 80, 0xd040ff, .9f * g * o);
+      }
+      for (int s = X.act ^ 4, b = s & 4, i = b; i < b + 3; i++) {   // and part: one waits over each
+        if (X.seen[i] || !shown_[i]) continue;
+        float q = ss(SPLIT_AT, SPLIT_AT + 16, n), hx = battle_fx_home[i][0], hz = battle_fx_home[i][1];
+        if (n < SPLIT_AT) continue;
+        float h = fminf(tall(v, i) + 9, 32), w = f * .11f + i * 2.1f;
+        doom_orb(gx + (hx - gx) * q + 4 * cosf(w) * q, y + 24 + (h - 24) * q + 10 * sinf(q * PI) + 1.5f * sinf(w * 1.7f), gz + (hz - gz) * q + 8, 5.2f + .5f * sinf(f * .4f + i), t + i, 1);
+      }
+    }
+    if (sk == SK_SACRIFICE && !p->on) {
+      long blast = X.fv ? (X.fv > X.f0 + BLAST_AT ? X.fv : X.f0 + BLAST_AT) : f + 1;
+      p->on = 1, p->sw = p->sh = 1;
+      if (f < blast) {                    // everything it has, drawn together
+        float g = ss(6, BLAST_AT, n);
+        p->x = 1.6f * g * sinf(f * 2.3f), p->sw = 1 + .14f * g, p->sh = 1 + .1f * g + .02f * sinf(f * 1.4f), p->flash = .75f * g;
+        for (int k = 0; k < 30; k++) {
+          float q = fmodf(h1(k, 251) + n * .035f, 1), a = h1(k, 252) * 2 * PI, d = 46 * (1 - q) * (1 - q) + 4;
+          dot(roundf(ax + cosf(a) * d), y + 12 + sinf(a) * d * .6f, az + 6, 1.5f + 1.5f * q, k & 1 ? 0xffe45c : 0xfffbe0, ss(0, .3f, q) * g, 0);
+        }
+        rays(ax, y + 12, az + 8, 18 + 26 * g, t, 0xffd040, .8f * ss(.35f, 1, g));
+        glow(ax, y + 12, az + 9, 20 + 26 * g, 0xffc030, .9f * g);
+        light(ax, y + 12, az + 4, 70, 0xffd060, 1.1f * g);
+      } else {                            // burnt out: whether it still stands is for the game to say
+        float u = (f - blast) / 60.f;
+        p->flash = 1 - ss(.1f, .7f, u), p->sh = .84f + .015f * sinf(f * .3f), p->sw = 1.06f;
+        for (int k = 0; k < 7; k++) {
+          float q = fmodf(h1(k, 261) + u * .8f, 1), s = 2 + 4 * q;
+          if (u > .6f) wisp(ax + (h1(k, 262) - .5f) * 14 + 3 * sinf(q * 5 + k), y + 8 + 26 * q, az + 5, s, SMOKE, u, (1 - q) * .8f * ss(.6f, .9f, u), k);
+        }
+      }
+    }
+    if (sk == SK_KODANCE && !p->on) {     // it dances till the last of them has been dealt with
+      float b = n * .16f, on = ss(0, 10, n), hop = fabsf(sinf(b));
+      float turn = cosf(b * .5f);
+      p->on = 1, p->x = 9 * sinf(b * .5f) * on, p->lift = 7 * hop * on;
+      p->sw = 1 - on + on * (.3f + .7f * fabsf(turn)) * (1.1f - .15f * hop), p->sh = 1 + on * (.26f * hop - .1f);
+      for (int k = 0; k < 22; k++) {
+        float q = fmodf(h1(k, 271) + t * .8f, 1), a = h1(k, 272) * 2 * PI + t * 3, d = 12 + 9 * q;
+        dot(roundf(ax + p->x * .5f + cosf(a) * d), y + 2 + q * 30, az + sinf(a) * d * .7f, 2.6f - 1.6f * q, DOOM[1 + k % 3], on * (1 - q), 0);
+      }
+      for (int k = 0; k < 2; k++) ring(ax, y, az, 10 + 16 * fmodf(t * .9f + k * .5f, 1), 1.8f, k ? 0x8a34d8 : 0xd07cff, on * (1 - fmodf(t * .9f + k * .5f, 1)), 1);
+      gglow(ax, y, az, 34, 0x8a30e0, .5f * on), light(ax, y + 10, az + 4, 50, 0xa040ff, .6f * on);
+    }
+    if (sk == SK_SWEEP || sk == SK_BIGSWEEP) {
+      float dx = gx - ax, dz = gz - az, l = sqrtf(dx * dx + dz * dz) + .01f, b = ss(0, 16, n);
+      if (!X.fv && !p->on) p->on = 1, p->x = -dx / l * 6 * b, p->z = -dz / l * 6 * b, p->sh = 1 - .24f * b + .015f * sinf(f * .35f), p->sw = 1 + .16f * b;
+      else if (X.fv && p->on) {           // low, and round and round
+        float m = f - X.fv, w = sk == SK_SWEEP ? 24 : 78, u = ss(0, 4, m) * (1 - ss(w - 8, w, m));
+        p->sh = 1 - .26f * u, p->sw = 1 - u + u * (.4f + .72f * fabsf(cosf(m * .42f)));
+        if (sk == SK_BIGSWEEP && m > 24 && u > .1f)
+          for (int k = 0; k < 8; k++) {
+            float q = fmodf(h1(k, 281) + m * .05f, 1), a = m * .42f + k * .8f;
+            dot(ax + p->x + cosf(a) * (8 + 12 * q), y + 2 + 7 * sinf(q * PI), az + p->z + sinf(a) * (8 + 12 * q) * .8f, 2, AQUA[1 + k % 3], u * (1 - q), 0);
+          }
+      }
+    }
+    if (sk == SK_JUMP && f < X.f0 + LEAP_AT && !p->on) {   // it gathers itself
+      float b = ss(0, LEAP_AT - 5, n);
+      p->on = 1, p->sh = 1 - .36f * b + .02f * sinf(f * 1.3f) * b, p->sw = 1 + .24f * b;
+    }
+    // the camera
+    bool wide = sk == SK_DEFEAT || sk == SK_KODANCE || sk == SK_BIGSWEEP;
+    float zo = sk == SK_SACRIFICE ? (X.fv ? 1.0f : .74f) : sk == SK_JUMP ? .92f : sk == SK_SWEEP || sk == SK_BIGSWEEP ? (X.fv ? .8f : .92f) : wide ? .84f : .72f;
+    bool near_ = sk == SK_SACRIFICE || (sk == SK_KODANCE && !X.fv) || (sk < 0x14 && n < ORB_OUT);
+    *zoom = fminf(*zoom, zo), *want = fminf(*want, sk == SK_JUMP ? .8f : sk == SK_SWEEP || sk == SK_BIGSWEEP ? .62f : sk == SK_KODANCE ? .46f : .38f);
+    *pan = sk == SK_JUMP ? .2f : sk == SK_SACRIFICE && X.fv ? .25f : near_ ? .45f : .62f;
+    *cx = near_ ? ax : wide ? gx : x, *cz = (near_ ? az : wide ? gz : z) - (near_ ? X.act > 3 : foe) * 14;
+  }
+  for (int i = 0; i < 8; i++) {
+    if (!SHOT[i].on || f < SHOT[i].f) continue;
+    int s = SHOT[i].s, sk = SHOT[i].sk & 0xff, how = SHOT[i].sk >> 8, n = (int)(f - SHOT[i].f);
+    float t = n / 60.f, x = battle_fx_home[s][0], z = battle_fx_home[s][1], sx = 0;
+    if (n > 90) { SHOT[i].on = 0; continue; }
+    bool foe = s > 3, ok = SHOT[i].ok;
+    if ((sk != SK_SACRIFICE || how == 2) && !ok && !SHOT[i].said && n >= 8) SHOT[i].said = true, pop(s, 0, 3, f);
+    if (sk == SK_BEAT || sk == SK_DEFEAT) {
+      float h = 13, fall = 0;
+      if (sk == SK_DEFEAT) fall = 5 / 60.f, h = 13 + (fminf(tall(v, s) + 9, 32) - 13) * (1 - cl(t / fall, 0, 1));
+      if (t < fall) doom_orb(x, y + h, z + 8, 5.5f, t, 1);
+      else if (ok) doom_burst(x, y + 13, z + 9, t - fall, sk == SK_BEAT, i * 3), sx = 3.4f * expf(-(t - fall) * 7);
+      else doom_fizzle(x, y + 13, z + 9, t - fall, 8, i * 3);
+      if (n < 50) *want = fminf(*want, .32f);
+    } else if (sk == SK_KODANCE) {
+      doom_smoke(x, y, z, t, ok, i * 5);
+      if (n < 50) *want = fminf(*want, .4f);
+    } else if (sk == SK_SWEEP || sk == SK_BIGSWEEP) {
+      float ax = battle_fx_home[SHOT[i].act][0], az = battle_fx_home[SHOT[i].act][1], dx = x - ax, dz = z - az, l = sqrtf(dx * dx + dz * dz) + .01f;
+      sweep_arc(x - dx / l * 13, y, z - dz / l * 13, t, foe ? 1 : -1, sk == SK_BIGSWEEP);
+      BattleFxPose *q = &battle_fx_pose[s];
+      puff(x, y, z + 3, t - .05f, 7, 91, 16);
+      if (shown_[s] && n >= 3 && !(aloft[s] && rise[s])) {
+        float u = (n - 3) / 27.f;
+        if (ok && n < 78) {               // off its feet, over and down
+          if (!q->on) q->sw = q->sh = 1;
+          q->on = q->hit = 1;
+          if (u < 1) {
+            float c = cosf(u * 2 * PI);
+            q->x = dx / l * 7 * u, q->lift = 17 * 4 * u * (1 - u), q->sh = c;
+            if (c < 0) q->lift += 24 * -c;
+            q->flash = u < .14f ? 1 : 0;
+          } else {
+            float w = (n - 30) / 48.f, b = 1 - ss(.55f, .85f, w);
+            q->x = dx / l * 7 * (1 - ss(.55f, 1, w)), q->sh = 1 - .52f * b * (1 - .25f * expf(-w * 9) * cosf(w * 40)), q->sw = 1 + .3f * b;
+          }
+        } else if (!ok && n < 27) {       // it hops over it
+          if (!q->on) q->sw = q->sh = 1;
+          q->on = 1, q->lift += 15 * sinf(cl(u * 1.15f, 0, 1) * PI), q->sh *= 1 + .1f * sinf(u * PI);
+        }
+      }
+      if (ok && n >= 30) puff(x + dx / l * 7, y, z + 2, (n - 30) / 60.f, 10, 95, 20), sx = 2.6f * expf(-(n - 30) * .16f);
+      else if (n < 12) sx = 1.2f * expf(-n * .3f);
+      if (n < 34) *want = fminf(*want, .6f), *zoom = fminf(*zoom, .8f);
+    } else if (!how) {                    // the blast
+      float zz = z + (foe ? 46 : 6);
+      doom_dome(x, y, zz, t);
+      FIRE = HOLY, XG = 0xffd060;
+      fx_bang(x, y, z + 4, 2, t + .2f, 1.1f);
+      FIRE = FIRE0, XG = 0xffb060;
+      if (n < 9) glow(x, y + 14, z + 14, 130, 0xfff4d0, 1.15f * (1 - n / 9.f));
+      if (n < 60) *want = fminf(*want, .3f), *zoom = fmaxf(*zoom, 1.0f), *pan = .15f;
+      sx = 5.5f * expf(-t * 3.2f);
+    } else {                              // one it reaches: golden fire through it; one it can't touch: it runs off
+      if (how == 1) {
+        if (t < .4f) rays(x, y + 12, z + 9, ok ? 40 : 26, t, 0xffd040, 1 - t / .4f);
+        burst(x, y + 8, z + 6, t, ok ? 44 : 20, 660 + s, HOLY, 5, 95, 85, .7f);
+        glow(x, y + 12, z + 10, ok ? 46 : 30, 0xffc030, .9f * expf(-t * 6));
+        light(x, y + 12, z + 5, 70, 0xffd060, .9f * expf(-t * 4));
+        ring(x, y, z, 8 + t * 95, 3, 0xffe45c, 1 - t * 2.4f, 1);
+        if (ok && shown_[s]) {
+          BattleFxPose *q = &battle_fx_pose[s];
+          if (!q->on) q->on = 1, q->sw = q->sh = 1;
+          q->hit = 1, q->x += sinf(n * 1.7f) * 2.4f * expf(-t * 3), q->flash = fmaxf(q->flash, n % 11 < 5 && n < 30 ? 1 : 0);
+        }
+      } else if (t < .5f) vring(x, y + 12, z + 9, 13 + 9 * t, 2, 0xffe9a0, .8f * (1 - t * 2));
+    }
+    battle_fx.sx += sinf(n * 1.62f) * sx, battle_fx.sy += cosf(n * 1.3f) * sx * .7f;
+  }
+}
+// whether the enemies are in the middle of one (their names and the party's boxes make way)
+static bool own_on_foes(long f) {
+  if (X.on && X.act < 4 && f - X.f0 > 12 && X.sk != SK_JUMP) return true;
+  for (int i = 0; i < 8; i++)
+    if (SHOT[i].on && f >= SHOT[i].f && f - SHOT[i].f < 50 && (SHOT[i].s > 3 || SHOT[i].sk == SK_SACRIFICE)) return true;
+  return false;
+}
+// a blow's number, if it is still to come (in fast forward the next one may be here first)
+static void atk_said(long f) {
+  if (!A.on || !A.fs || A.own || A.said) return;
+  A.said = 1;
+  pop(A.tgt, A.miss ? 0 : A.val, A.miss ? 3 : A.crit, f);
+  if (A.miss) shown[A.tgt] = true;
+}
+// what one frame of the game did: blows, dodges, HP lost, falls
+static void atk_step(const Hd2dScene *v, const uint8_t *w1, long f) {
+#undef M
 #define M(a) w1[(a) - 0xd000]
   int S = M(0xd9ec), sub = M(0xd9ed), step = M(0xd9ee), act = M(0xdb88), tgt = M(0xdb89), sk = M(0xdb8a);
   bool strike = S == 7 && sub == 1 && step >= 14 && !(pS == 7 && psub == 1 && pstep >= 14),
-       miss = S == 7 && sub == 5 && psub != 5, cross = act < 8 && tgt < 8 && (act < 4) != (tgt < 4);
+       miss = S == 7 && sub == 5 && psub != 5, cross = act < 8 && tgt < 8 && (act < 4) != (tgt < 4), jump = sk == SK_JUMP;
+  if (jump && step < 14 && sub == 1 && !aloft[act & 7]) cross = false;   // (HighJump, the first half: own_frame's)
   if (landed >= 0 && (S != 7 || act != landed)) landed = -1;
   // a slash with an effect of its own has landed with it, long before the game rolls what it did: only
   // the number (or MISS) is left to come
@@ -1648,28 +2267,32 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
     strike = miss = false;
   }
   if (landed < 0 && S == 7 && sub == 1 && step >= 3 && step < 14 && cross && struck(sk) && (!A.on || A.fs || A.act != act) && !strike) {
+    atk_said(f);
     memset(&A, 0, sizeof A);
     A.on = 1;
     A.act = act;
     A.tgt = tgt;
     A.sk = sk;
+    A.jump = jump;
     A.f0 = f;
   }
-  if ((strike || miss) && cross && struck(sk) && (!A.on || (A.fs && f - A.fs > 8))) {
+  if ((strike || miss) && cross && struck(sk) && (!A.on || (A.fs && last_f - A.gs > 8))) {
+    atk_said(f);
     memset(&A, 0, sizeof A);
     A.on = 1;
     A.act = act;
     A.tgt = tgt;
     A.sk = sk;
+    A.jump = jump;
     A.f0 = f - 6;
   }
   if (A.on && !A.fs) {
     A.tgt = cross ? tgt : A.tgt;
     if (S == 7 && A.act < 8 && (crit_said || M(0xdb04 + 8 * A.act) & 0x80)) A.crit = 1;
-    if (slash && f - slash < 3 && !strike)
+    if (slash && last_f - slash_g < 3 && !strike)
 {
       A.fs = f, A.own = 1, A.crit = 0, landed = A.act;
-      for (int i = 0; labs(battle_ahead.f0 - slash) < 4 && i < battle_ahead.n; i++)
+      for (int i = 0; labs(battle_ahead.f0 - slash_g) < 4 && i < battle_ahead.n; i++)
         if (battle_ahead.ev[i].s == A.tgt) A.crit = battle_ahead.ev[i].kind == 1, A.miss = battle_ahead.ev[i].kind == 3;
     }
     else if (strike) {
@@ -1686,8 +2309,10 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
     else if (miss)
       A.fs = f, A.miss = 1;
     if (A.fs && !A.own && !(M(0xdb56) | M(0xdb57))) A.miss = 1, A.crit = 0;
+    if (A.fs && !A.own && !A.miss) A.val = M(0xdb56) | M(0xdb57) << 8, told[A.tgt] = f;   // (the HP may drop before it is drawn)
     if (A.fs) A.kind = kind_of(M(0xdc3c + A.act));
   }
+  if (A.on && A.fs && !A.gs) A.gs = last_f;
   pS = S;
   psub = sub;
   pstep = step;
@@ -1699,8 +2324,8 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
       bool down = M(0xdd1b + s) == 1, fell = down && st_[s] != 1, blow = S != 7 || struck(sk) || battle_fx_hurts(sk);
       int d = fell ? (blow ? M(0xdb56) | M(0xdb57) << 8 : 0) : down ? 0 : hp_[s] - h;
       if (d) {
-        LOG("%ld hp s%d %d told %d\n", f, s, -d, battle_fx_told(s, f));
-        if (!battle_fx_told(s, f)) {
+        LOG("%ld hp s%d %d told %d\n", f, s, -d, battle_fx_told(s));
+        if (!battle_fx_told(s)) {
           long at_ = strikes_at(s, f);     // (its effect may still be on the way)
           hit(s, abs(d), d < 0 ? 2 : 0, at_ > f ? at_ : f, d > 0 && act < 8 ? battle_fx_home[act][0] : 0,
               d > 0 && act < 8 ? battle_fx_home[act][1] : 0);
@@ -1715,7 +2340,7 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
         for (int i = 0; i < 4; i++)
           if (!FALL[i].on) {
             FALL[i].on = 1;
-            FALL[i].f = f;
+            FALL[i].f = shot_at(s, f) > f ? shot_at(s, f) : f;
             FALL[i].x = battle_fx_home[s][0];
             FALL[i].y = v->battle_y;
             FALL[i].z = battle_fx_home[s][1];
@@ -1756,6 +2381,10 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
   }
   hp_ok = 1;
   if (S != 7) memset(told, 0, sizeof told), memset(drop, 0, sizeof drop), memset(shown, 0, sizeof shown);
+}
+// the picture of it, as it stands at f
+static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want, float *zoom, float *pan, float *cx,
+                      float *cz) {
   memset(battle_fx_pose, 0, sizeof battle_fx_pose);
   float y = v->battle_y;
   if (A.on) {
@@ -1768,12 +2397,16 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
     p->sw = p->sh = q->sw = q->sh = 1;
     float back = 6 * ss(0, 14, f - A.f0), reach = l - 15;
     if (!A.fs) {
-      float b = ss(0, 14, f - A.f0), br = A.crit ? .8f * sinf(f * 2.4f) : .35f * sinf(f * .35f);
+      float b = A.jump ? 0 : ss(0, 14, f - A.f0), br = A.crit ? .8f * sinf(f * 2.4f) : .35f * sinf(f * .35f);
       p->x = -dx * back + br * (A.crit ? 1 : .0f);
       p->z = -dz * back;
       p->sh = 1 - .16f * b + .02f * sinf(f * .35f);
       p->sw = 1 + .13f * b;
       if (f - A.f0 > 150) A.on = 0;
+      if (A.jump) {                     // it is right above: its shadow comes over the one it falls on
+        float w = ss(4, 40, f - A.f0), a_ = f * .06f;
+        high_shadow(x + (1 - w) * (ax - x) - dx * 13 * w + 3 * cosf(a_), y, z + (1 - w) * (az - z) - dz * 13 * w + 2 * sinf(a_), 6 + 3 * w, .3f + .16f * w);
+      }
       if (b > 0) {
         *zoom = fminf(*zoom, A.crit ? .78f : .93f);
         *pan = A.crit ? .5f : .22f;
@@ -1818,8 +2451,14 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
       p->z = dz * l * k;
       p->lift = up;
       p->k = k;
+      if (A.jump && n < HIT_AT + hold) {
+        float u = cl(n / (float)HIT_AT, 0, 1);
+        p->k = reach / l, p->x = dx * reach, p->z = dz * reach;
+        p->lift = 120 * (1 - u * u), p->sw = u < 1 ? .8f : 1.2f, p->sh = u < 1 ? 1.32f : .74f;
+        if (u < 1) high_shadow(ax + p->x, y, az + p->z - 2, 5 + 8 * u, .3f + .3f * u);
+      }
       // what it leaves behind as it dashes
-      if (n >= 1 && n < HIT_AT + 4)
+      if (n >= 1 && n < HIT_AT + 4 && !A.jump)
         for (int g = 1; g < 4; g++) {
           float u = cl((n - g * 1.2f) / HIT_AT, 0, 1);
           float kk = -back / l + (reach / l + back / l) * u * u;
@@ -1829,7 +2468,28 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
                             : 0xff9a8a,
                 .5f - .12f * g);
         }
-      puff(ax, y, az, n / 60.f, 7, 11, 15);
+      if (A.jump) {
+        float t = (n - HIT_AT) / 60.f, lx = ax + dx * reach, lz = az + dz * reach;
+        static const uint32_t EARTH[4] = {0x6e5a40, 0xa08c64, 0xd8ccac, 0xfff8e0};
+        for (int g = 1; g < 6 && n > 0 && n < HIT_AT + 5; g++) {
+          float u = cl((n - g * .8f) / HIT_AT, 0, 1), h = 120 * (1 - u * u);
+          if (n - g * .8f > 0) ghost(v, A.act, lx, y + h * UY, lz + h * UZ * .05f - 1, g == 1 ? 0 : A.act < 4 ? 0x9ad4ff : 0xff9a8a, .55f - .09f * g);
+        }
+        for (int k = 0; k < 9 && n < HIT_AT + 7; k++) {   // straight down
+          int len = 50 + 40 * h1(k, 291);
+          R r = canvas(2, len);
+          for (int j = 0; j < len; j++) px(r, 0, j, 0xffffff, 230 * (1 - j / (float)len)), px(r, 1, j, 0xcfe4ff, 140 * (1 - j / (float)len));
+          card(r, lx + (h1(k, 292) - .5f) * 24, y + 60 * (1 - cl(n / (float)HIT_AT, 0, 1)) + 6 * h1(k, 293), lz + 3, 1 - ss(HIT_AT, HIT_AT + 7, n), 0);
+        }
+        if (t >= 0) {
+          for (int k = 0; k < 2; k++) ring(lx, y, lz, 8 + t * (190 - 60 * k), 4.5f - k, k ? 0xd8ccac : 0xfffbe8, 1 - t * 2.4f, 1);
+          burst(lx, y + 1, lz + 3, t, 34, 670, EARTH, 4, 105, 110, .7f);
+          puff(lx, y, lz + 2, t, 16, 85, 34);
+          light(lx, y + 8, lz + 4, 78, 0xffe8b0, 1.0f * expf(-t * 6));
+          float s = 4.2f * expf(-t * 7);
+          battle_fx.sy += cosf(n * 1.5f) * s;
+        }
+      } else puff(ax, y, az, n / 60.f, 7, 11, 15);
       if (n > HIT_AT + hold + 19) puff(ax, y, az, (n - HIT_AT - hold - 19) / 60.f, 5, 21, 11);
       float t = (n - HIT_AT) / 60.f;
       int dir = A.act < 4 ? 1 : -1;
@@ -1846,7 +2506,7 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
         if (n < 16)
           for (int g = 1; g < 4; g++) ghost(v, A.tgt, x + q->x * (1 - g * .27f), y + 1, z - 1, 0xbfd0ff, .42f - .1f * g);
         if (t >= 0 && t < .24f) claws(px_, py, pz, t, dir, STEEL, .85f);
-        if (n >= HIT_AT + 3 && !A.said) A.said = 1, pop(A.tgt, 0, 3, f), shown[A.tgt] = true;
+        if (n >= HIT_AT + 3 && !A.said) atk_said(f);
       } else if (t >= 0) {
         bool own = FXID[A.sk] != N;
         if (!A.own) {
@@ -1859,9 +2519,7 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
         q->flash = t < .07f ? 1 : t < .13f ? 0 : t < .18f ? .8f : 0;
         }   // (else what it does shows with its effect: land())
         if (n >= HIT_AT + 2 && !A.own && !A.said) {
-          A.said = 1;
-          told[A.tgt] = f;
-          pop(A.tgt, M(0xdb56) | M(0xdb57) << 8, A.crit, f);
+          atk_said(f);
         }
         float sc = A.crit ? 1.35f : 1;
         if (!own || A.crit) {
@@ -1897,6 +2555,7 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
   for (int i = 0; i < 4; i++)
     if (FALL[i].on) {
       float t = (f - FALL[i].f) / 60.f;
+      if (t < 0) continue;
       if (t > 1.1f) {
         FALL[i].on = 0;
         continue;
@@ -1913,6 +2572,8 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
       light(x, Y + 10, z + 4, 50, 0xff6a80, .8f * (1 - ss(0, .8f, t)));
       gglow(x, Y, z, 28, 0xff5a80, .5f * (1 - ss(0, .8f, t)));
     }
+  breath_frame(v, w1, f);
+  own_frame(v, f, want, zoom, pan, cx, cz);
   hit_frame(v, f);
   for (int s = 0; s < 4; s++) {
     if (fallen(s, f)) memset(&battle_fx_pose[s], 0, sizeof battle_fx_pose[s]);
@@ -1950,18 +2611,20 @@ static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want
              battle_fx_home[s][1] + 14, NUM[i].val, NUM[i].kind, t, .45f);
     }
 }
-bool battle_fx_strikes(int skill) { return ATTACK_MOVES && struck(skill); }
+bool battle_fx_strikes(int skill) { return ATTACK_MOVES && (struck(skill) || (own(skill) && skill != SK_BEAT && skill != SK_DEFEAT)); }
 typedef struct {
   int on;
-  long f0;
+  long f0, g0;                            // g0: the game's frame at f0
   int id, skill, tgt, n;
   float x, y, z, gx[4], gz[4], half, ax, az;
+  int blown;                              // a breath: its stream goes with it, from the mouth (mx...) over the whole side (wx...)
+  float mx, my, mz, wx, wz, wh, late;     // late: what it does begins once the stream is there
 } Play;
 static bool fxs;
 static Play PL[4];
-static long fx_f0;
+static long fx_g0;                       // the game's frame the last one started at
 static int act_, cast_id;
-static long c0;
+static long c0, c0_g;
 static bool done_, casting;
 static bool at(const Hd2dScene *v, int s, float *x, float *y, float *z) {
   int k = s >= 0 && s < 8 ? v->card_sprite[s] : -1;
@@ -1975,6 +2638,7 @@ static bool at(const Hd2dScene *v, int s, float *x, float *y, float *z) {
 // when, in seconds after it starts, a drawing hits (from the times in draw())
 static float impact(const Play *p) {
   int id = p->id, tier = id % 3;
+  if (p->blown && (p->skill == 0x60 || p->skill >= 0x6a)) return (id == 12 ? .25f : .10f) + p->late;
   if (id < 18) switch (id / 3) {
     case 0: return p->skill < 3 || p->skill == 0xd4 ? (tier == 2 ? .50f : .26f) : .15f;
     case 1: return .32f;
@@ -2001,6 +2665,7 @@ static float impact(const Play *p) {
 }
 // the frame the effect playing on battler s hits it (0: none plays)
 static long strikes_at(int s, long f) {
+  if (shot_at(s, f)) return shot_at(s, f);
   for (int i = 0; i < 4; i++)
     if (PL[i].on && f - PL[i].f0 < 90 && (PL[i].tgt == s || (grp(PL[i].skill) && (PL[i].tgt > 3) == (s > 3))))
       return PL[i].f0 + lroundf(impact(&PL[i]) * 60);
@@ -2011,7 +2676,7 @@ static void land(long f, int act) {
   if (!battle_ahead_hold()) return;
   for (int i = 0; i < 4; i++) {
     Play *p = &PL[i];
-    if (!p->on || p->skill != battle_ahead.skill || p->f0 < battle_ahead.f0 - 3) continue;
+    if (!p->on || p->skill != battle_ahead.skill || p->g0 < battle_ahead.f0 - 3) continue;
     long at_ = p->f0 + lroundf(impact(p) * 60);
     if (f < at_ || (grp(p->skill) && !battle_ahead.ready && f < at_ + 24)) continue;   // (not known yet: all of them a little later)
     for (int k = 0; k < battle_ahead.n; k++) {
@@ -2045,7 +2710,8 @@ static void begin(const Hd2dScene *v, int skill, int id, int tgt, int act, long 
   LOG("%ld fx %02x skill %02x act %d tgt %d\n", f, id, skill, act, tgt);
   p->on = 1;
   p->f0 = f;
-  fx_f0 = f;
+  p->g0 = last_f;
+  fx_g0 = last_f;
   p->id = id;
   p->skill = skill;
   p->tgt = tgt;
@@ -2077,6 +2743,50 @@ static void begin(const Hd2dScene *v, int skill, int id, int tgt, int act, long 
     p->gx[0] = p->x;
     p->gz[0] = p->z;
   }
+  if (breath(skill)) {
+    // (some are said of one target after another: it still blows once, over all of them)
+    if (!B.on || B.act != act || B.sk != skill) breath_start(act, tgt, skill, f - 24);
+    if (!B.fs && side_of(v, tgt, f, &p->wx, &p->wz, &p->wh)) {
+      B.fs = f, B.tgt = tgt, p->blown = 1;
+      float dx = p->wx - p->ax, dz = p->wz - p->az, l = sqrtf(dx * dx + dz * dz) + .01f;
+      mouth(v, act, &p->mx, &p->my, &p->mz);
+      p->mx = battle_fx_home[act][0] + dx / l * 9;
+      p->mz += dz / l * 9 - battle_fx_pose[act].z;   // (where it is once it has thrust forward)
+      p->late = skill == 0x60 ? .15f : skill == 0x5f || skill == 0x63 ? .2f : skill >= 0x6a ? .22f : 0;
+    }
+  }
+}
+// the stream of a breath: it leaves the mouth narrow and is as wide as the other side when it gets there
+static void stream(const Play *p, float t) {
+  enum { MANY = 20 };
+  const float FOR = .45f, WAY = .3f;
+  const uint32_t *P = breath_colours(p->skill);
+  bool fire = p->skill < 0x60;
+  if (t > FOR + WAY + .03f) return;
+  const uint32_t *was = FIRE;
+  if (p->skill == 0x5f) FIRE = PALE;
+  for (int k = 0; k < MANY; k++) {
+    float v = (t - .03f - k * FOR / MANY) / WAY;
+    if (v < 0 || v > 1) continue;
+    float to = p->wx + (h1(k, 101) * 2 - 1) * (p->wh + 13), u = v * (.7f + .3f * v), a = 1 - ss(.75f, 1, v);
+    float X = p->mx + (to - p->mx) * u, Y = p->my + (p->y + 4 + h1(k, 102) * 12 - p->my) * u + 3 * sinf(v * PI),
+          Z = p->mz + (p->wz + 5 + (h1(k, 103) - .5f) * 10 - p->mz) * u;
+    if (fire)
+      flame(X, Y - 5 - 4 * v, Z, 9 + 13 * v, 12 + 15 * v, t + k * .37f, 1 - .25f * v, k + 40, 0, a);
+    else
+      wisp(X, Y, Z, 3 + 7.5f * v, P, t, a * .9f, k + 40);
+    for (int g = 0; g < 2; g++)
+      dot(X + (h1(k, 104 + g) - .5f) * (6 + 18 * v), Y + (h1(k, 106 + g) - .5f) * (5 + 14 * v), Z + 2, 1.5f + 1.5f * h1(k, 108 + g), P[2 + g], a, 0);
+  }
+  if (t < FOR)   // it never leaves the mouth while it blows
+    for (int k = 0; k < 2; k++) {
+      if (fire) flame(p->mx + k * 3 - 1.5f, p->my - 6, p->mz + k, 11, 15, t + k * .4f, 1, 60 + k, 0, ss(0, .04f, t));
+      else wisp(p->mx + k * 4 - 2, p->my, p->mz + k, 4.5f + sinf(t * 40 + k), P, t, ss(0, .04f, t) * .9f, 60 + k);
+    }
+  FIRE = was;
+  float on = ss(0, .05f, t) * (1 - ss(FOR - .05f, FOR + .08f, t)), v = cl(t / WAY, 0, 1);
+  glow(p->mx, p->my, p->mz + 1, 20, P[1], 1.1f * on);
+  light(p->mx + (p->wx - p->mx) * v, p->y + 10, p->mz + (p->wz - p->mz) * v, 72, P[1], .8f * (1 - ss(FOR, FOR + WAY, t)));
 }
 #define EACH(stag)                                                                                                               \
   for (int g = 0; g < p->n; g++)                                                                                                 \
@@ -2085,6 +2795,11 @@ static float draw(Play *p, float t_, float T, float *sx, float *sy) {
   float x = p->x, y = p->y, z = p->z, t = t_, H = p->half + 17;
   int id = p->id, tier = id % 3, m = p->n / 2;
   float q = 0;
+  if (p->blown) {
+    stream(p, t_);
+    t = t_ -= p->late, T -= p->late;
+    if (t < 0) return 0;
+  }
   if (id < 18) switch (id / 3) {
     case 0:
       TW = p->tgt < 4 ? 15 : 23;
@@ -2101,7 +2816,7 @@ static float draw(Play *p, float t_, float T, float *sx, float *sy) {
       return 0;
     case 1: {
       float d = .3f;
-      if (t < d + .15f) {
+      if (!breath(p->skill) && t < d + .15f) {
         for (int k = 0; k < 9; k++) {
           float v = t / d - k * .09f;
           if (v < 0 || v > 1) continue;
@@ -2184,7 +2899,7 @@ static float draw(Play *p, float t_, float T, float *sx, float *sy) {
         }
         return 0;
       }
-      hail(x, y, z, H + 4, 8 + tier * 5, t);
+      if (!breath(p->skill)) hail(x, y, z, H + 4, 8 + tier * 5, t);
       t -= .2f;
       t_ -= .2f;
       T -= .1f;
@@ -2318,7 +3033,7 @@ static float draw(Play *p, float t_, float T, float *sx, float *sy) {
     WG = 0xb4a4ff;
     break;
   case 0x1c:
-    for (int i = 0; i < 60; i++) {
+    for (int i = 0; i < 60 && !p->blown; i++) {
       float v = (t - h1(i, 91) * .7f) / .3f;
       if (v < 0 || v > 1) continue;
       dot(roundf(p->ax + (x + (h1(i, 92) - .5f) * 2 * H - p->ax) * v), y + 10 + 6 * sinf(v * PI), p->az + (z - p->az) * v + 4,
@@ -2480,38 +3195,23 @@ static float draw(Play *p, float t_, float T, float *sx, float *sy) {
   return q;
 }
 bool battle_fx_moved;
-void battle_fx_update(Hd2dScene *v, GB *gb) {
-  long f = gb->frame_count;
-  bool battle = gb->mem[0xc88a] == 2 && v->battle > 0;
-  if (battle && f == last_f && !battle_fx_moved) return; // a display faster than the game: the same picture again
-  bool jumped = f < last_f || f - last_f > 30 || battle_fx_moved;
-  battle_fx_moved = false;
-  last_f = f; // (another moment: a state loaded, a rewind)
-
-  static int used = BATTLE_FX_H;
-  if (battle_fx.cy + battle_fx.rowh + 1 < BATTLE_FX_H)
-    used = battle_fx.cy + battle_fx.rowh + 1;
-  else
-    used = BATTLE_FX_H;
-  battle_fx.n[0] = battle_fx.n[1] = 0;
-  battle_fx.cx = battle_fx.cy = battle_fx.rowh = 0;
-  memset(battle_fx.lp, 0, sizeof battle_fx.lp);
-  nl = 0;
-  battle_fx.sx = battle_fx.sy = 0;
-  static float dim = 1, z_ = 1, p_ = 0, tx, tz, cards = 1;
-  static int was, pst;
-  if (!battle || jumped) {
-    battle_fx.zoom = battle_fx.dim = dim = z_ = 1;
-    battle_fx.pan = p_ = 0;
-    memset(PL, 0, sizeof PL);
-    casting = 0;
-    was = pst = 0;
-    atk_reset();
-    battle_fx.cards = cards = battle_fx.names = 1;
-    return;
-  }
-  memset(battle_fx.px, 0, (size_t)used * BATTLE_FX_W * 4);
-  uint8_t *w1 = gb_wram_bank(gb, 1);
+// the battle's memory at each game frame since the last picture (work RAM bank 1)
+enum { SNAPS = 32 };
+typedef struct { long f; bool crit; uint8_t w1[0x1000]; } Snap;
+static Snap SNAP[SNAPS];
+static int snap_at, snaps;                // the next one's place; how many are kept
+void battle_fx_frame(GB *gb) {
+  if (gb->mem[0xc88a] != 2) { snaps = 0; return; }
+  Snap *q = &SNAP[snap_at];
+  q->f = (long)gb->frame_count;
+  q->crit = battle_fx_crit(gb);
+  memcpy(q->w1, gb_wram_bank(gb, 1), sizeof q->w1);
+  snap_at = (snap_at + 1) % SNAPS;
+  if (snaps < SNAPS) snaps++;
+}
+static int was, pst;
+// one frame of the game: what starts with it (w1: the battle's memory then; f: the effects' own time)
+static void fx_step(const Hd2dScene *v, const uint8_t *w1, bool crit, long f) {
 #undef M
 #define M(a) w1[(a) - 0xd000]
   int e = M(0xda80), sk = M(0xdb8a), act = M(0xdb88), tgt = M(0xdb89), S = M(0xd9ec), sub = M(0xd9ed), step = M(0xd9ee);
@@ -2524,18 +3224,21 @@ void battle_fx_update(Hd2dScene *v, GB *gb) {
   if (S == 7 && sub == 1 && step >= 1 && step < 14 && !casting && !done_ && id != N) {
     casting = 1;
     c0 = f;
+    c0_g = last_f;
     cast_id = id;
     act_ = act;
+    if (breath(sk) && act < 8) breath_start(act, tgt < 8 && (tgt ^ act) & 4 ? tgt : act ^ 4, sk, f);
   } // named: the caster gets ready
   bool plays = false;                     // (an enemy healing itself: the original's effect comes after the blow, ours with it)
-  for (int i = 0; i < 4; i++) plays |= PL[i].on && PL[i].id == id && PL[i].tgt == tgt && f - PL[i].f0 < 45 && id == 0x14;
+  for (int i = 0; i < 4; i++) plays |= PL[i].on && PL[i].id == id && PL[i].tgt == tgt && last_f - PL[i].g0 < 45 && (id == 0x14 || breath(sk));
   if (e == 2 && was != 2 && id != N && !plays) {
     begin(v, sk, id, tgt, act, f);
     done_ = 1;
   }
-  bool now = S == 7 && ((sub == 1 && step >= 14) || (sk == 0x26 && casting && f - c0 > 22) ||
+  bool now = S == 7 && ((sub == 1 && step >= 14) || (sk == 0x26 && casting && last_f - c0_g > 22) ||
                         (sub == 4 && step >= 2 &&
                             id == 0x14)); // MagicWall says nothing more once it is named; Farewell heals in a state of its own
+  now |= S == 7 && sub == 5 && tgt < 4 && act > 3;   // (one of the party gets out of its way: it is there all the same)
   if (sk == 0x26) tgt = act;
   if (now && !pst && id != N && tgt < 8 && !(done_ && (tgt > 3 || grp(sk)))) {
     begin(v, sk, id, tgt, act, f);
@@ -2543,8 +3246,59 @@ void battle_fx_update(Hd2dScene *v, GB *gb) {
   }
   was = e;
   pst = now;
+  if (!ATTACK_MOVES) return;
+  if (e == 2 && id != N && struck(sk) && fx_g0 == last_f) slash = f, slash_g = last_f;
+  crit_said = crit;
+  land(f, act);
+  own_step(w1, f);
+  atk_step(v, w1, f);
+}
+void battle_fx_update(Hd2dScene *v, GB *gb) {
+  long f = gb->frame_count;
+  bool battle = gb->mem[0xc88a] == 2 && v->battle > 0;
+  if (battle && f == last_f && !battle_fx_moved) return; // a display faster than the game: the same picture again
+  bool jumped = f < last_f || f - last_f > 30 || battle_fx_moved;
+  battle_fx_moved = false;
+  // (another moment: a state loaded, a rewind)
+  if (jumped || !battle) clock_ = f, last_f = f;
+
+  static int used = BATTLE_FX_H;
+  if (battle_fx.cy + battle_fx.rowh + 1 < BATTLE_FX_H)
+    used = battle_fx.cy + battle_fx.rowh + 1;
+  else
+    used = BATTLE_FX_H;
+  battle_fx.n[0] = battle_fx.n[1] = 0;
+  battle_fx.cx = battle_fx.cy = battle_fx.rowh = 0;
+  memset(battle_fx.lp, 0, sizeof battle_fx.lp);
+  nl = 0;
+  battle_fx.sx = battle_fx.sy = 0;
+  static float dim = 1, z_ = 1, p_ = 0, tx, tz, cards = 1;
+  if (!battle || jumped) {
+    battle_fx.zoom = battle_fx.dim = dim = z_ = 1;
+    battle_fx.pan = p_ = 0;
+    memset(PL, 0, sizeof PL);
+    casting = 0;
+    was = pst = snaps = 0;
+    atk_reset();
+    battle_fx.cards = cards = battle_fx.names = 1;
+    return;
+  }
+  memset(battle_fx.px, 0, (size_t)used * BATTLE_FX_W * 4);
+  if (!snaps || SNAP[(snap_at + SNAPS - 1) % SNAPS].f != f) battle_fx_frame(gb);
+  for (int i = snaps; i > 0; i--) {       // each frame since the last picture, as if there had been a picture of it
+    const Snap *q = &SNAP[(snap_at + SNAPS - i) % SNAPS];
+    if (q->f <= last_f) continue;
+    clock_ += (q->f - last_f) / (battle_fx_haste > 1 ? battle_fx_haste : 1);
+    last_f = q->f;
+    fx_step(v, q->w1, q->crit, (long)(clock_ + 1e-4));
+  }
+  snaps = 0;
+  f = (long)(clock_ + 1e-4);
+  uint8_t *w1 = gb_wram_bank(gb, 1);
+  int sk = M(0xdb8a), tgt = M(0xdb89), S = M(0xd9ec), id = sk < 0xe0 ? FXID[sk] : N;
+  if (tgt == 255) tgt = M(0xdb88);
   float x, y, z;
-  if (casting && magic(cast_id) && at(v, act_, &x, &y, &z)) fx_sign(x, y, z, (f - c0) / 60.f, .95f);
+  if (casting && magic(cast_id) && !breath(sk) && at(v, act_, &x, &y, &z)) fx_sign(x, y, z, (f - c0) / 60.f, .95f);
   float want = 1, zoom = 1, pan = 0;
   Play *last = 0;
   if (casting && f - c0 < 100) {
@@ -2575,10 +3329,7 @@ void battle_fx_update(Hd2dScene *v, GB *gb) {
     if (!foe) pan = .5f;
   }
   if (ATTACK_MOVES) {
-    if (e == 2 && id != N && struck(sk) && fx_f0 == f) slash = f;
     float w2 = want, z2 = zoom, p2 = pan, x2 = tx, zz = tz;
-    crit_said = battle_fx_crit(gb);
-    land(f, act);
     atk_frame(v, w1, f, &w2, &z2, &p2, &x2, &zz);
     want = w2;
     if (!last) {
@@ -2590,11 +3341,12 @@ void battle_fx_update(Hd2dScene *v, GB *gb) {
   }
   fxs = A.on && A.fs && f - A.fs < 14;
   if (S == 7 && id != N) v->fx_any = false; // the original's own small effect, drawn anew here
-  cards += ((last && last->tgt > 3 ? 0 : 1) - cards) * .2f;
+  bool scene = ATTACK_MOVES && own_on_foes(f);
+  cards += ((scene || (last && last->tgt > 3) ? 0 : 1) - cards) * .2f;
   battle_fx.cards = cards;
   // the enemies' names: away for an effect on them, a blow to or from one, and while a number stands where they are
   // (done_: a spell has played and the game still says what it did, one enemy after another)
-  bool busy = (last && last->tgt > 3) || (done_ && tgt > 3 && tgt < 8) || (A.on && A.fs && f - A.fs < 50);
+  bool busy = scene || (last && last->tgt > 3) || (done_ && tgt > 3 && tgt < 8) || (A.on && A.fs && f - A.fs < 50);
   for (int i = 0; i < 6; i++) busy |= NUM[i].on && NUM[i].s > 3;
   battle_fx.names += ((busy ? 0 : 1) - battle_fx.names) * (busy ? .35f : .15f);
   dim += (want - dim) * (fxs ? .34f : .16f);
@@ -2606,7 +3358,7 @@ void battle_fx_update(Hd2dScene *v, GB *gb) {
   battle_fx.tx = tx;
   battle_fx.tz = tz;
 }
-bool battle_fx_has(int skill) { return skill >= 0 && skill < 0xe0 && FXID[skill] != N; }
+bool battle_fx_has(int skill) { return skill >= 0 && skill < 0xe0 && (FXID[skill] != N || (ATTACK_MOVES && own(skill))); }
 bool battle_fx_whole(int skill) { return grp(skill); }
 bool battle_fx_hurts(int skill) {
   int id = skill >= 0 && skill < 0xe0 ? FXID[skill] : N;

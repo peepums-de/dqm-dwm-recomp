@@ -182,17 +182,15 @@ final class PanelPresentation extends Presentation {
     }
 
     // A gate floor brings up the MAP tab; leaving the gate puts back the tab you had before it. A tab
-    // you pick on a floor stays until the next floor. From the game's memory (DwmActivity.nativeWram,
-    // $c000 up): wIsFloor $c969, the gate $c935 and floor $c939, read while no map change runs
-    // (wMapChangeState $c88f).
-    private static final int W_MAP_CHANGE = 0x088f, W_IS_FLOOR = 0x0969, W_GATE = 0x0935, W_FLOOR = 0x0939;
+    // you pick on a floor stays until the next floor. From the game's memory (DwmActivity.nativeFloorKey:
+    // wIsFloor $c969, the gate $c935 and floor $c939, read while no map change runs, wMapChangeState
+    // $c88f; four bytes asked for five times a second, where the whole 8 KB came over as a new array).
     private int floorKey = -1;              // gate * 256 + floor, -1 off a floor
     private int tabBeforeFloor = -1;
 
     private void followFloor() {
-        byte[] w = DwmActivity.nativeWram();
-        if (w == null || w.length < 0x1000 || w[W_MAP_CHANGE] != 0) return;
-        int key = w[W_IS_FLOOR] != 0 ? (w[W_GATE] & 0xff) << 8 | (w[W_FLOOR] & 0xff) : -1;
+        int key = DwmActivity.nativeFloorKey();
+        if (key < -1) return;
         if (key == floorKey) return;
         int was = floorKey;
         floorKey = key;
@@ -1128,9 +1126,11 @@ final class PanelPresentation extends Presentation {
         new Choice("MENU COLOURS", "night_menus", DwmActivity.SET_NIGHT_MENUS, "Menu colours (HD displays)",
                 new String[] {"GAME", "NIGHT"}, new String[] {"the game's cream and black", "dark panels, light letters"},
                 new int[] {0, 1}),
-        new Choice("FAST FWD", "ff", DwmActivity.SET_FF, "Fast forward",
+        new Choice("FAST FWD", "ff", DwmActivity.SET_FF, "Fast forward outside battles",
                 new String[] {"OFF", "x1.5", "x2", "x4"}, new String[] {"off", "1.5 times", "2 times", "4 times"}, new int[] {0, 3, 4, 8}),   // (in halves)
-        new Choice("BATTLE FAST FWD", "ff_speed", DwmActivity.SET_FF_SPEED, "Fast forward in battles",
+        new Choice("IN BATTLES", "ff_battle", DwmActivity.SET_FF_BATTLE, "Fast forward in battles",
+                new String[] {"OFF", "ON"}, new String[] {"off", "on"}, new int[] {0, 1}),
+        new Choice("BATTLE FAST FWD", "ff_speed", DwmActivity.SET_FF_SPEED, "Fast forward's speed in battles",
                 new String[] {"x2", "x3", "x4", "x8"}, new String[] {"2 times", "3 times", "4 times", "8 times"},
                 new int[] {2, 3, 4, 8}),
         new Choice("FILTER", "filter", DwmActivity.SET_FILTER, "Screen filter",
@@ -1171,7 +1171,7 @@ final class PanelPresentation extends Presentation {
         for (String[] a : h)
             if (!button(a[0]).isEmpty()) s.append(s.length() == 0 ? "Hold " : ", ").append(button(a[0])).append(' ').append(a[1]);
         if (s.length() > 0) s.append('.');
-        if (!button("ff").isEmpty()) s.append(s.length() == 0 ? "" : " ").append(button("ff")).append(": fast forward x1.5, x2, x4, off (on and off in a battle).");
+        if (!button("ff").isEmpty()) s.append(s.length() == 0 ? "" : " ").append(button("ff")).append(": fast forward x1.5, x2, x4, off. In a battle it turns the battles' own on and off.");
         if (!button("auto").isEmpty()) s.append(s.length() == 0 ? "" : " ").append(button("auto")).append(" turns auto battle on and off in a battle.");
         return s.toString();
     }

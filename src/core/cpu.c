@@ -373,7 +373,7 @@ static void step(GB *gb) {
     for (int i = 0; i < 8; i++) gb_tick(gb);
     return;
   }
-  if (hook_active && hook_dispatch(gb)) return;
+  if (hook_active && hook_at(gb->pc) && hook_dispatch(gb)) return;
   execute(gb, fetch(gb));
   if (hook_shadow_depth) hook_shadow_check(gb);
 }

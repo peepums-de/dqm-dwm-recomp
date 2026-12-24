@@ -15,8 +15,8 @@ android {
         applicationId = "org.dwmthor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.2"
+        versionCode = 19
+        versionName = "0.2.1"
         ndk {
             abiFilters += "arm64-v8a"
         }

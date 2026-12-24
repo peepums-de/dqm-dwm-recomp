@@ -86,9 +86,36 @@ uint8_t io_read(GB *gb, uint8_t r) {
   case R_OPRI: return IO(R_OPRI) | 0xfe;
   case R_SVBK: return 0xf8 | (IO(R_SVBK) & 7);
   default:
-    if (r >= 0x10 && r <= 0x3f) return apu_read(&gb->apu, r);
+    if (r >= 0x10 && r <= 0x3f) { gb_apu_sync(gb); return apu_read(&gb->apu, r); }
     return 0xff;
   }
+}
+
+// Every register as io_read gives it, into out[0x80]: the hook layer shows them all to each converted
+// routine (hooks.c io_sync_in), hundreds of times a frame. Most are the stored byte with some bits
+// set, or $ff; the ones worked out when read go through io_read itself. io_read_all must stay
+// io_read's twin: `dwm-headless --statelog` compares the two on every frame.
+void io_read_all(GB *gb, uint8_t *out) {
+  // each register is (the stored byte & keep) | set, except the ones io_read works out (`worked`):
+  // $ff for what io_read does not know is keep 0, set $ff
+  static uint8_t keep[0x80], set[0x80];
+  static const uint8_t worked[] = {R_P1, R_DIV, R_TIMA, R_LY, R_STAT, R_KEY1, R_HDMA5, R_BCPD, R_OCPD};
+  static bool ready;
+  if (!ready) {
+    for (int r = 0; r < 0x80; r++) keep[r] = 0, set[r] = 0xff;
+    static const struct { uint8_t r, keep, set; } plain[] = {
+      {R_SB, 0xff, 0}, {R_SC, 0xff, 0x7c}, {R_TMA, 0xff, 0}, {R_TAC, 0xff, 0xf8}, {R_IF, 0xff, 0xe0},
+      {R_LCDC, 0xff, 0}, {R_SCY, 0xff, 0}, {R_SCX, 0xff, 0}, {R_LYC, 0xff, 0}, {R_DMA, 0xff, 0}, {R_BGP, 0xff, 0},
+      {R_OBP0, 0xff, 0}, {R_OBP1, 0xff, 0}, {R_WY, 0xff, 0}, {R_WX, 0xff, 0}, {R_BCPS, 0xff, 0x40}, {R_OCPS, 0xff, 0x40},
+      {R_VBK, 0x01, 0xfe}, {R_RP, 0xc1, 0x3e}, {R_OPRI, 0xff, 0xfe}, {R_SVBK, 0x07, 0xf8}};
+    for (size_t i = 0; i < sizeof plain / sizeof plain[0]; i++) keep[plain[i].r] = plain[i].keep, set[plain[i].r] = plain[i].set;
+    ready = true;
+  }
+  const uint8_t *io = gb->mem + 0xff00;
+  for (int r = 0; r < 0x80; r++) out[r] = (uint8_t)((io[r] & keep[r]) | set[r]);
+  for (size_t i = 0; i < sizeof worked; i++) out[worked[i]] = io_read(gb, worked[i]);
+  gb_apu_sync(gb);
+  apu_read_all(&gb->apu, out + 0x10);
 }
 
 void io_write(GB *gb, uint8_t r, uint8_t v) {
@@ -136,7 +163,7 @@ void io_write(GB *gb, uint8_t r, uint8_t v) {
   }
   case R_SVBK: IO(R_SVBK) = v & 7; gb_map_wram(gb, v & 7); return;
   default:
-    if (r >= 0x10 && r <= 0x3f) { apu_write(&gb->apu, r, v); return; }
+    if (r >= 0x10 && r <= 0x3f) { gb_apu_sync(gb); apu_write(&gb->apu, r, v); return; }
     IO(r) = v;
     return;
   }

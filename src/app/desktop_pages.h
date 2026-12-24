@@ -147,6 +147,9 @@ static bool rom_ask(SDL_Window *win, SDL_Renderer *ren, char *out, size_t size, 
       SDL_SetAtomicInt(&pick_state, 2);
     }
     SDL_RenderPresent(ren);
+#ifdef _WIN32
+    update_works();
+#endif
     if (go && sel == 1) return false;
     if (go && SDL_GetAtomicInt(&pick_state) != 1) {
       const char *from = SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS);

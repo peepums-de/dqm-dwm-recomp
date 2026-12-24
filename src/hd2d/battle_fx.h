@@ -34,6 +34,13 @@ BattleFxFallen battle_fx_fallen(const GB *gb, int s);
 // set when the machine was put in another moment (a state loaded, a rewind): nothing goes on from before
 extern bool battle_fx_moved;
 
+// how many of the game's frames go by for each one of the effects' own (1: played at the game's pace). In fast forward
+// the effects, blows, numbers and falls keep a slower clock than the game (the app sets it), so each can still be seen
+extern float battle_fx_haste;
+
+// after each game frame while HD-2D is up: keeps the battle's own memory as it is now. In fast forward many frames go by
+// between two pictures, and some of what starts an effect or a blow is there for two of them: battle_fx_update reads each
+void battle_fx_frame(GB *gb);
 // after each hd2d_scene_build, before hd2d_gl_draw
 void battle_fx_update(Hd2dScene *v, GB *gb);
 // whether battle_fx moves the battlers for this action itself
@@ -45,7 +52,7 @@ bool battle_fx_hurts(int skill);
 // whether it draws one effect for the whole side
 bool battle_fx_whole(int skill);
 // whether a blow on battler s has just been shown, its HP to drop for it (no second flash then)
-bool battle_fx_told(int s, long frame);
+bool battle_fx_told(int s);
 // whether battle_fx draws an effect of its own for this action
 bool battle_fx_has(int skill);
 // how tall battler s's picture is, in pixels

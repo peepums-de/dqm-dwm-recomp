@@ -14,6 +14,9 @@
 // config/symbols.txt) lets it follow jumps into routines, such as FarCall's.
 // --replay PATH plays a recording the app made (PATH.state and PATH.inputs, or either file's name):
 // from its state, with its buttons, every frame of it unless --frames is less.
+// --statelog FILE writes, after each frame, a hash of the whole machine as a save state holds it
+// (registers, clocks, PPU and APU state, both pictures, every bank) and a hash of the sound samples
+// that frame made, then one line for the whole run: two cores are the same if their logs are.
 #include "app/panel_data.h"
 #include "hd2d/hd2d.h"
 #include "hd2d/world.h"
@@ -80,6 +83,14 @@ static uint64_t fnv(const void *p, size_t n, uint64_t h) {
   const uint8_t *b = p;
   for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
   return h;
+}
+
+// (eight bytes a step, for the big pictures of --statelog's .aux; a rest under eight bytes by fnv)
+static uint64_t fnv64(const void *p, size_t n, uint64_t h) {
+  const uint8_t *b = p;
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, b + i, 8); h = (h ^ w) * 1099511628211ull; h ^= h >> 29; }
+  return fnv(b + i, n - i, h);
 }
 
 // --hd2d-dump FRAME:PREFIX: HD-2D mode's scene at that frame as pictures: PREFIX_colour.png (the
@@ -169,7 +180,7 @@ int main(int argc, char **argv) {
                           // check that doing so leaves no trace in the run
   unsigned stop_addr = 0, stop_val = 0;   // --stop-when ADDR=VAL (hex): stop after the first frame that byte has that value
   const char *mem_dump = NULL;   // --mem-dump PATH: after the run, $0000-$ffff (WRAM bank 1 at $d000), then VRAM 0 and 1, then WRAM banks 1-7
-  const char *rom_path = argv[1], *sav = NULL, *state_in = NULL, *state_out = NULL, *json = NULL, *disable = NULL, *hashlog = NULL, *only = NULL, *sgb_dump = NULL, *avatar_dump = NULL, *ui_dump = NULL;
+  const char *rom_path = argv[1], *sav = NULL, *state_in = NULL, *state_out = NULL, *json = NULL, *disable = NULL, *hashlog = NULL, *statelog = NULL, *only = NULL, *sgb_dump = NULL, *avatar_dump = NULL, *ui_dump = NULL;
   long frames = 600;
   bool frames_given = false;
   const char *replay = NULL, *profile = NULL, *symbols = NULL;
@@ -239,6 +250,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--json") && v) { json = v; i++; }
     else if (!strcmp(a, "--disable") && v) { disable = v; i++; }
     else if (!strcmp(a, "--hashlog") && v) { hashlog = v; i++; }
+    else if (!strcmp(a, "--statelog") && v) { statelog = v; i++; }
     else if (!strcmp(a, "--only") && v) { only = v; i++; }
     else if (!strcmp(a, "--sgb-dump") && v) { sgb_dump = v; i++; }
     else if (!strcmp(a, "--avatar-dump") && v) { avatar_dump = v; i++; }
@@ -523,6 +535,18 @@ int main(int argc, char **argv) {
   }
   if (disable) printf("disabled %d hooks from %s\n", hooks_disable_file(disable), disable);
   FILE *hl = hashlog ? fopen(hashlog, "w") : NULL;
+  FILE *sl = statelog ? fopen(statelog, "w") : NULL;
+  uint8_t *sl_state = sl ? malloc(gb_state_size()) : NULL;
+  // FILE.aux: what the machine's hash doesn't hold, a line a frame: the other screens' people as --world drew them,
+  // and the scene --hd2d-every built (its figures, their pictures, the game's windows)
+  FILE *sl_aux = NULL;
+  if (sl && (world || hd2d_every)) {
+    char p[1100];
+    snprintf(p, sizeof p, "%s.aux", statelog);
+    sl_aux = fopen(p, "w");
+  }
+  uint64_t sl_all = 1469598103934665603ull, sl_sound = 1469598103934665603ull;
+  unsigned long long sl_samples = 0;
   if (profile && !profile_start(&gb, symbols)) { fprintf(stderr, "no memory for the profile\n"); return 1; }
 
   {
@@ -540,6 +564,7 @@ int main(int argc, char **argv) {
   clock_t t0 = clock();
   uint64_t start_frame = gb.frame_count;
   bool world_on = false;
+  int hd2d_result = HD2D_NONE;
   for (long f = 0; f < frames && !gb.hung; f++) {
     brk_now = f;
     uint8_t joy = 0;
@@ -736,6 +761,32 @@ int main(int argc, char **argv) {
       for (int k = 0; k < PANEL_PAGES; k++)
         for (int r = (k == PANEL_BREED ? 0 : -1); r < (k == PANEL_BREED ? 20 : 0); r++) panel_build(&gb, k, r, scratch, sizeof scratch);
     }
+    if (sl && sl_state) {
+      // the samples first (reading them moves ring_r, which the state holds), then the machine;
+      // the ROM's address in this process is no part of it
+      uint64_t hs = 1469598103934665603ull;
+      static int16_t pcm[2048];
+      for (uint32_t n; (n = apu_read_samples(&gb.apu, pcm, 1024)) != 0;) {
+        hs = fnv(pcm, n * 4, hs);
+        sl_sound = fnv(pcm, n * 4, sl_sound);
+        sl_samples += n;
+      }
+      gb_state_save(&gb, sl_state);
+      memset(sl_state + 16 + offsetof(GB, rom), 0, sizeof gb.rom);
+      {
+        // io_read_all (what converted routines are shown) must be io_read, register for register
+        uint8_t all[0x80];
+        io_read_all(&gb, all);
+        for (int r = 0; r < 0x80; r++)
+          if (all[r] != io_read(&gb, (uint8_t)r)) {
+            fprintf(stderr, "io_read_all: $ff%02x is %02x, io_read gives %02x (frame %ld)\n", r, all[r], io_read(&gb, (uint8_t)r), f);
+            fprintf(sl, "%ld io_read_all differs at $ff%02x\n", f, r);
+          }
+      }
+      uint64_t h = fnv(sl_state, gb_state_size(), 1469598103934665603ull);
+      sl_all = fnv(&h, sizeof h, sl_all);
+      fprintf(sl, "%ld %016llx %016llx\n", f, (unsigned long long)h, (unsigned long long)hs);
+    }
     gb.apu.ring_r = gb.apu.ring_w;    // nobody listens
     if (hl) {
       // memory only: a register that differs but is never read again is no difference at all.
@@ -774,9 +825,54 @@ int main(int argc, char **argv) {
           printf("card %ld %d %.3f %.3f %.0f %.0f %.3f %.2f\n", f, i, s->x, s->z, s->lift, s->h, s->depth_z, s->refl_dz);
         }
       hd2d_built += r != HD2D_NONE;
+      hd2d_result = r;
+    }
+    if (sl_aux) {
+      uint64_t hg = 1469598103934665603ull, hv = hg;
+      if (world_on) {
+        const WorldGhost *g;
+        int n = world_ghosts(&g);
+        hg = fnv(&n, sizeof n, hg);
+        for (int i = 0; i < n; i++) {
+          hg = fnv(&g[i].screen, sizeof g[i].screen, hg), hg = fnv(&g[i].n, sizeof g[i].n, hg);
+          for (int k = 0; k < g[i].n; k++) {
+            hg = fnv(&g[i].spr[k].x, 2, hg), hg = fnv(&g[i].spr[k].y, 2, hg);
+            hg = fnv(&g[i].spr[k].tile, 1, hg), hg = fnv(&g[i].spr[k].attr, 1, hg);
+          }
+          hg = fnv64(g[i].vram, sizeof g[i].vram, hg), hg = fnv(g[i].ob_pal, sizeof g[i].ob_pal, hg);
+          uint8_t tall = g[i].tall;
+          hg = fnv(&tall, 1, hg), hg = fnv(&g[i].swirl, sizeof g[i].swirl, hg);
+        }
+      }
+      if (hd2d_every) {
+        const Hd2dScene *s = &hd2d_view;
+        int head[8] = {hd2d_result, s->w, s->h, s->sprites, s->flat_sprites, s->ui_any, s->fx_any, s->ui_panels};
+        hv = fnv(head, sizeof head, hv);
+        if (hd2d_result != HD2D_NONE) {
+          hv = fnv(&s->heights_version, sizeof s->heights_version, hv), hv = fnv(&s->colours_version, sizeof s->colours_version, hv);
+          for (int i = 0; i < s->sprites; i++) {
+            uint8_t behind = s->sprite[i].behind;
+            hv = fnv(&s->sprite[i], offsetof(Hd2dSprite, behind), hv), hv = fnv(&behind, 1, hv);
+          }
+          hv = fnv64(s->atlas, sizeof s->atlas, hv);
+          for (int i = 0; i < s->flat_sprites; i++) {
+            const Hd2dFlatSprite *q = &s->flat_sprite[i];
+            hv = fnv(&q->x, 8, hv), hv = fnv(&q->h, 3, hv), hv = fnv(&q->ax, 4, hv);
+          }
+          if (s->flat) hv = fnv64(s->flat_atlas, sizeof s->flat_atlas, hv);
+          if (s->ui_any) hv = fnv64(s->ui_rgba, sizeof s->ui_rgba, hv);
+        }
+      }
+      fprintf(sl_aux, "%ld %016llx %016llx\n", f, (unsigned long long)hg, (unsigned long long)hv);
     }
   }
+  if (sl_aux) fclose(sl_aux);
   if (hl) fclose(hl);
+  if (sl) {
+    fprintf(sl, "all %016llx sound %016llx samples %llu\n", (unsigned long long)sl_all, (unsigned long long)sl_sound, sl_samples);
+    fclose(sl);
+    printf("statelog machine %016llx sound %016llx samples %llu\n", (unsigned long long)sl_all, (unsigned long long)sl_sound, sl_samples);
+  }
   if (hd2d_every) printf("hd2d: scene built on %ld frames\n", hd2d_built);
   if (profile) {
     profile_stop(&gb);

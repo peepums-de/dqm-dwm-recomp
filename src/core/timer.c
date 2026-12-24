@@ -1,43 +1,23 @@
 // The timer (DIV, TIMA). From the Oracles port's engine (kirby-letsgo/oracles-decomp, GPL-3.0).
 #include "core/gb.h"
-
-static const int tac_bit[4] = {9, 3, 5, 7};
-
-static bool timer_bit(uint16_t counter, uint8_t tac) {
-  return (tac & 4) && ((counter >> tac_bit[tac & 3]) & 1);
-}
+#include "core/tick.h"
 
 static void tima_inc(GB *gb) {
   if (++IO(R_TIMA) == 0) gb->tima_reload = 1;
-}
-
-static void timer_step(GB *gb) {
-  if (gb->tima_reload == 1) {
-    IO(R_TIMA) = IO(R_TMA);
-    IO(R_IF) |= INT_TIMER;
-    gb->tima_reload = 2;
-  } else if (gb->tima_reload == 2) {
-    gb->tima_reload = 0;
-  }
-  uint16_t old = gb->div_counter;
-  gb->div_counter += 4;
-  if (timer_bit(old, IO(R_TAC)) && !timer_bit(gb->div_counter, IO(R_TAC))) tima_inc(gb);
 }
 
 // The CPU accesses the timer at the start of its M-cycle, before the timer's step in that cycle
 // (tw_, tr_, th_, thr_, dv_ ROMs: SameBoy and GBHawk), while gb_tick steps the timer before the
 // access. timer_tick keeps the state from before its step; reads see it, and writes apply to it and
 // redo the step. The state only lives from a step to the access in the same M-cycle, so it stays out of
-// the GB struct (and out of save states).
-static _Thread_local struct { uint16_t div; uint8_t tima, if_timer; int reload; } pre;
+// the GB struct (and out of save states). One thread runs the machine (the game's), so it is a plain
+// global: as _Thread_local it was a call into the C library on every machine cycle on Android below
+// API 29 (emulated TLS: __emutls_get_address and pthread_getspecific, 5% of the app's time).
+// The step itself is timer_tick_inline (core/tick.h), which gb_tick runs every machine cycle.
+TimerPre timer_pre;
+#define pre timer_pre
 
-void timer_tick(GB *gb) {
-  pre.div = gb->div_counter;
-  pre.tima = IO(R_TIMA);
-  pre.reload = gb->tima_reload;
-  pre.if_timer = IO(R_IF) & INT_TIMER;
-  timer_step(gb);
-}
+void timer_tick(GB *gb) { timer_tick_inline(gb); }
 
 uint8_t timer_io_read(GB *gb, uint8_t r) {
   return r == R_DIV ? pre.div >> 8 : pre.tima;

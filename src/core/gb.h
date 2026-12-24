@@ -83,6 +83,7 @@ typedef struct GB {
 
   // not part of the machine: kept across reset and save states
   uint8_t *mem;                   // == gb_mem
+  int apu_lag;                    // dots the sound unit has still to run (gb_apu_sync)
   bool run_armed;                 // hold-B running: one more move this frame (app/assist.h, cpu.c)
   bool glide_armed;               // seamless screen scrolls (app/assist.h, cpu.c)
   int glide_steps;                // scroll steps run this frame
@@ -96,6 +97,10 @@ void gb_init(GB *gb);
 bool gb_load_rom(GB *gb, const uint8_t *rom, size_t size);
 void gb_reset(GB *gb);
 void gb_tick(GB *gb);
+// The sound unit is run late: gb_tick only counts its dots, and they are run before anything reads
+// or changes it: a sound register's read or write, a save state, and the end of gb_run_frame and
+// gb_call. Code that touches gb->apu inside a frame (its ring's counters too) calls this first.
+void gb_apu_sync(GB *gb);
 void gb_step(GB *gb);
 // Runs the routine at `addr` as if the instruction at the current PC had called it, with the
 // registers as they are, until it returns (false if it has not within max_mcycles). Interrupts are
@@ -129,8 +134,15 @@ size_t gb_state_size(void);
 void gb_state_save(GB *gb, uint8_t *out);
 bool gb_state_load(GB *gb, const uint8_t *in, size_t n);
 
+// A machine to run game code on beside the real one (the other screens' people, the field's figures
+// drawn again): `to` becomes `from`, the part no save state holds too, without the two pictures and
+// the sound's ring: the machine only ever writes those, so nothing it does depends on them. gb_mem is
+// one for every machine: whoever runs `to` keeps the 64 KB and puts them back.
+void gb_copy_lean(GB *to, const GB *from);
+
 // IO and hardware (core/io.c, ppu.c, timer.c, dma.c, render.c)
 uint8_t io_read(GB *gb, uint8_t r);
+void io_read_all(GB *gb, uint8_t *out);   // io_read of every register, $ff00-$ff7f
 // A fake link partner for test plays only (dwm-headless --link-partner; the decomp's round 2 link
 // recipe): the game is the asking console and the partner answers each transfer the game starts.
 // $f0 -> $f2 and $f1 -> $f3 (start menu), $f5 -> $f5 (SyncLinkCable), and the $f9 the serial
@@ -162,6 +174,7 @@ void timer_write_tac(GB *gb, uint8_t v);
 uint8_t timer_io_read(GB *gb, uint8_t r);
 void timer_io_write(GB *gb, uint8_t r, uint8_t v);
 void ppu_tick(GB *gb, int dots);
+void ppu_tick_dots(GB *gb, int dots);     // dot by dot, the screen on (core/tick.h takes the quiet spans)
 void ppu_write_lcdc(GB *gb, uint8_t v);
 void ppu_update_stat(GB *gb);
 void render_scanline(GB *gb);

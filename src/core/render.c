@@ -24,32 +24,41 @@ void render_scanline(GB *gb) {
   uint8_t bg_ci[FB_W], bg_prio[FB_W];
   uint8_t scx = io[R_SCX], scy = io[R_SCY], wx = io[R_WX], wy = io[R_WY];
   bool win_enabled = (lcdc & 0x20) && ly >= wy && wx <= 166;
-  bool win_used = false;
 
-  for (int x = 0; x < FB_W; x++) {
-    int map, tx, ty, fx, fy;
-    if (win_enabled && x + 7 >= wx) {
-      int wxp = x + 7 - wx;
-      map = (lcdc & 0x40) ? 0x1c00 : 0x1800;
-      tx = wxp >> 3; fx = wxp & 7;
-      ty = gb->window_line >> 3; fy = gb->window_line & 7;
-      win_used = true;
-    } else {
-      int px = (x + scx) & 0xff, py = (ly + scy) & 0xff;
-      map = (lcdc & 0x08) ? 0x1c00 : 0x1800;
-      tx = px >> 3; fx = px & 7; ty = py >> 3; fy = py & 7;
+  // The line is the background up to the window's left edge (pixel wx - 7) and the window from
+  // there, each a run of tiles from one row of a map: a tile's row is looked up once for its (up to)
+  // eight pixels. (Pixel by pixel, each one looked up its map cell, tile row and palette again.)
+  int win_x = win_enabled ? (wx > 7 ? wx - 7 : 0) : FB_W;
+  for (int part = 0; part < 2; part++) {
+    int x = part ? win_x : 0, x1 = part ? FB_W : win_x, px, py, map;
+    if (x >= x1) continue;
+    if (part) px = x + 7 - wx, py = gb->window_line, map = (lcdc & 0x40) ? 0x1c00 : 0x1800;
+    else px = scx, py = (ly + scy) & 0xff, map = (lcdc & 0x08) ? 0x1c00 : 0x1800;
+    const uint8_t *cells = vram[0] + map + (py >> 3) * 32, *attrs = vram[1] + map + (py >> 3) * 32;
+    int fy = py & 7;
+    while (x < x1) {
+      int tx = (px >> 3) & 31, fx = px & 7;
+      uint8_t tile = cells[tx], attr = attrs[tx];
+      int addr = (lcdc & 0x10) ? tile * 16 : 0x1000 + (int8_t)tile * 16;
+      const uint8_t *td = &vram[(attr >> 3) & 1][addr + ((attr & 0x40) ? 7 - fy : fy) * 2];
+      uint8_t lo = td[0], hi = td[1], prio = attr >> 7;
+      const uint8_t *pal = gb->bg_pal + (attr & 7) * 8;
+      uint16_t colour[4];
+      for (int c = 0; c < 4; c++) colour[c] = (uint16_t)(pal[c * 2] | ((uint16_t)pal[c * 2 + 1] << 8));
+      int n = 8 - fx;
+      if (n > x1 - x) n = x1 - x;
+      for (int k = 0; k < n; k++) {
+        int bit = (attr & 0x20) ? fx + k : 7 - (fx + k);
+        int ci = (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1);
+        row[x + k] = colour[ci];
+        bg_ci[x + k] = (uint8_t)ci;
+        bg_prio[x + k] = prio;
+      }
+      x += n;
+      px += n;
     }
-    int idx = map + ty * 32 + tx;
-    uint8_t tile = vram[0][idx], attr = vram[1][idx];
-    int addr = (lcdc & 0x10) ? tile * 16 : 0x1000 + (int8_t)tile * 16;
-    if (attr & 0x40) fy = 7 - fy;
-    const uint8_t *td = &vram[(attr >> 3) & 1][addr + fy * 2];
-    int ci = tile_pixel(td, (attr & 0x20) ? fx : 7 - fx);
-    row[x] = pal_color(gb->bg_pal, attr & 7, ci);
-    bg_ci[x] = (uint8_t)ci;
-    bg_prio[x] = attr >> 7;
   }
-  if (win_used) gb->window_line++;
+  if (win_enabled) gb->window_line++;     // (wx <= 166: the window always has a pixel on the line)
   if (!(lcdc & 0x02)) return;
 
   int h = (lcdc & 0x04) ? 16 : 8;

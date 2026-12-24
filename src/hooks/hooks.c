@@ -18,8 +18,11 @@ unsigned hook_adopt_mask = 0xff;
 
 static HookMode g_mode;
 static HookStat *g_stats;
-static uint8_t g_addr_bits[0x8000 / 8];     // any hook at this address, in any bank
+uint8_t hook_addr_bits[0x8000 / 8];         // any hook at this address, in any bank (hooks.h hook_at)
 static int *g_order;                         // hook_table indexes sorted by (bank, addr)
+// find's last answers by address (the table never changes after hooks_init, which empties this): a
+// game loop asks for the same few routines hundreds of times a frame
+static struct { uint32_t key; int idx; } g_found[256];
 
 static uint32_t key_of(const HookEntry *e) { return ((uint32_t)e->bank << 16) | e->addr; }
 
@@ -30,6 +33,7 @@ static int cmp_order(const void *x, const void *y) {
 
 static void watch_io(GB *gb, uint8_t r, uint8_t v);
 static void watch_bus(GB *gb, uint16_t a, uint8_t v);
+static void hooks_init_tables(void);
 
 void hooks_init(HookMode mode) {
   g_mode = mode;
@@ -37,14 +41,16 @@ void hooks_init(HookMode mode) {
   free(g_order);
   g_stats = calloc((size_t)hook_count + 1, sizeof *g_stats);
   g_order = calloc((size_t)hook_count + 1, sizeof *g_order);
-  memset(g_addr_bits, 0, sizeof g_addr_bits);
+  memset(hook_addr_bits, 0, sizeof hook_addr_bits);
   for (int i = 0; i < hook_count; i++) {
     g_order[i] = i;
     g_stats[i].enabled = true;
     uint16_t a = hook_table[i].addr;
-    g_addr_bits[a >> 3] |= (uint8_t)(1 << (a & 7));
+    hook_addr_bits[a >> 3] |= (uint8_t)(1 << (a & 7));
   }
   qsort(g_order, (size_t)hook_count, sizeof *g_order, cmp_order);
+  memset(g_found, 0, sizeof g_found);
+  hooks_init_tables();
   hook_active = mode != HOOK_OFF && hook_count > 0;
   io_write_watch = mode == HOOK_SHADOW || mode == HOOK_ADOPT ? watch_io : NULL;
   bus_write_watch = mode == HOOK_SHADOW || mode == HOOK_ADOPT ? watch_bus : NULL;
@@ -80,8 +86,7 @@ int hooks_disable_file(const char *path) {
 
 const HookStat *hook_stat(int i) { return i >= 0 && i < hook_count ? &g_stats[i] : NULL; }
 
-static int find(uint8_t bank, uint16_t addr) {
-  uint32_t key = ((uint32_t)bank << 16) | addr;
+static int find_slow(uint32_t key) {
   int lo = 0, hi = hook_count - 1;
   while (lo <= hi) {
     int mid = (lo + hi) / 2;
@@ -90,6 +95,16 @@ static int find(uint8_t bank, uint16_t addr) {
     if (k < key) lo = mid + 1; else hi = mid - 1;
   }
   return -1;
+}
+
+static int find(uint8_t bank, uint16_t addr) {
+  uint32_t key = ((uint32_t)bank << 16) | addr;
+  unsigned slot = (addr ^ (addr >> 8) ^ bank) & 255;
+  if (g_found[slot].key == key + 1) return g_found[slot].idx;
+  int idx = find_slow(key);
+  g_found[slot].key = key + 1;        // + 1: an empty slot (0) is no key
+  g_found[slot].idx = idx;
+  return idx;
 }
 
 // The decomp's C reads and writes the hardware registers ($ff00-$ff7f) as plain memory. In this core
@@ -104,15 +119,17 @@ extern int io_log_real;
 static void io_sync_in(GB *gb) {
   int real = io_log_real;
   io_log_real = 0;
-  for (int r = 0; r < 0x80; r++) {
-    io_raw[r] = gb->mem[0xff00 + r];
-    io_seen[r] = io_read(gb, (uint8_t)r);
-    gb->mem[0xff00 + r] = io_seen[r];
-  }
+  // (register by register this was: raw = the byte, seen = io_read, the byte = seen. No register's
+  // read depends on another's byte in a way `seen` changes: a palette's index is its low 6 bits.)
+  memcpy(io_raw, gb->mem + 0xff00, 0x80);
+  io_read_all(gb, io_seen);
+  memcpy(gb->mem + 0xff00, io_seen, 0x80);
   io_log_real = real;
 }
 
 static void io_sync_out(GB *gb) {
+  // the usual call changed no register: the core's bytes come back and nothing is written
+  if (!memcmp(gb->mem + 0xff00, io_seen, 0x80)) { memcpy(gb->mem + 0xff00, io_raw, 0x80); return; }
   for (int r = 0; r < 0x80; r++) {
     uint8_t v = gb->mem[0xff00 + r];
     gb->mem[0xff00 + r] = io_raw[r];
@@ -138,9 +155,15 @@ static void io_hw_enter(GB *gb) {
 }
 
 static void io_hw_leave(GB *gb) {
+  uint8_t now[0x80];
+  memcpy(io_raw, gb->mem + 0xff00, 0x80);
+  io_read_all(gb, now);
+  // register by register, a palette's data was read after its index register's byte had become what
+  // the C sees: the C's own value when it had changed that byte itself
+  if (io_poked[R_BCPS]) now[R_BCPD] = gb->bg_pal[io_cval[R_BCPS] & 0x3f];
+  if (io_poked[R_OCPS]) now[R_OCPD] = gb->ob_pal[io_cval[R_OCPS] & 0x3f];
   for (int r = 0; r < 0x80; r++) {
-    io_raw[r] = gb->mem[0xff00 + r];
-    uint8_t s = io_read(gb, (uint8_t)r);
+    uint8_t s = now[r];
     if (s != io_seen[r]) io_moved[r] = true;
     io_seen[r] = s;
     gb->mem[0xff00 + r] = io_poked[r] ? io_cval[r] : s;
@@ -159,7 +182,18 @@ static bool hw_overflow;
 // gb_restart (the game starting over from Init, `jp $015a`) leaves the C at once: back here, and
 // the CPU goes on at $015a instead of returning (Init resets the stack itself)
 #define RESTART_PC 0x015a
-static jmp_buf hw_restart_jmp;
+// (Not setjmp itself outside Windows: Android's saves the signal mask, a system call on every
+// converted routine's call, hundreds a frame. Nothing here changes the mask.)
+#if defined(_WIN32)
+typedef jmp_buf HwJmp;
+#define hw_setjmp(b) setjmp(b)
+#define hw_longjmp(b, v) longjmp(b, v)
+#else
+typedef sigjmp_buf HwJmp;
+#define hw_setjmp(b) sigsetjmp(b, 0)
+#define hw_longjmp(b, v) siglongjmp(b, v)
+#endif
+static HwJmp hw_restart_jmp;
 static unsigned long long missing_runs;   // jumps to a routine not in C (gb_hw_missing_routine)
 static bool hw_restarted;
 bool hook_exit_taken;
@@ -237,17 +271,24 @@ static const uint8_t *hook_rom(GB *gb) {
 // call one of them (WaitVRAM) still get theirs.
 static const char *const timed_routines[] = {"LCDStatInterrupt", "LCDStatHandler", "LCDStatDisableSprites",
                                              "LCDStatScrollXPerLine", "LCDStatScrollYPerLine", "WaitVRAM"};
+static uint8_t *g_timed;              // per hook_table index (hooks_init)
 static bool hw_clocked;               // the top-level routine is one of them
 static bool hw_ticked;                // gb_hw_cycles ran since the last register access: no polling pass
 static u32 hw_cycle_total;            // T-cycles counted by gb_hw_cycles in this call
 static int hw_access_debt;            // machine cycles gb_hw_cycles_into ran ahead (hw_cycles)
 
+static void hooks_init_tables(void) {
+  free(g_timed);
+  g_timed = calloc((size_t)hook_count + 1, 1);
+  for (int i = 0; g_timed && i < hook_count; i++)
+    for (size_t k = 0; k < sizeof timed_routines / sizeof timed_routines[0]; k++)
+      if (!strcmp(hook_table[i].name, timed_routines[k])) g_timed[i] = 1;
+}
+
 static void run_thunk(GB *gb, const HookEntry *e) {
   hw_gb = gb;
   io_log_real = 0;
-  hw_clocked = false;
-  for (size_t i = 0; i < sizeof timed_routines / sizeof timed_routines[0]; i++)
-    if (!strcmp(e->name, timed_routines[i])) hw_clocked = true;
+  hw_clocked = g_timed && g_timed[e - hook_table];
   hw_ticked = false;
   hw_cycle_total = 0;
   hw_access_debt = 0;
@@ -267,7 +308,7 @@ static void run_thunk(GB *gb, const HookEntry *e) {
     fprintf(stderr, "C %s in  frame %llu bank %02x sp %04x DE %02x%02x HL %02x%02x\n", e->name,
             (unsigned long long)gb->frame_count, (unsigned)gb->rom_bank, gb->sp, gb->d, gb->e, gb->h, gb->l);
   uint64_t c0 = gb->mcycles;
-  if (!setjmp(hw_restart_jmp)) e->thunk(gb);
+  if (!hw_setjmp(hw_restart_jmp)) e->thunk(gb);
   else hw_restarted = true;
   io_log_real = 1;
   // DWM_TIME_TRACE=1: the machine cycles each timed routine's C took (research)
@@ -366,6 +407,7 @@ static bool shadow_begin(GB *gb, int idx) {
     fr->hw_c[fr->n_c++] = hw_events[i];
   }
   if (hw_snapped) {
+    gb_apu_sync(gb);
     uint32_t ring_r = gb->apu.ring_r, ring_w = gb->apu.ring_w;
     gb_state_load(gb, hw_snap, gb_state_size());
     link_partner = hw_link_snap;
@@ -662,7 +704,7 @@ static struct {
   uint32_t count, yields, hung_jump;
   u32 cycle_total;
   int debt, log_real;
-  jmp_buf jmp;
+  HwJmp jmp;
 } parked;
 
 static void parked_keep(void) {
@@ -703,7 +745,7 @@ int hook_find(uint8_t bank, uint16_t addr) {
 
 bool hook_dispatch(GB *gb) {
   uint16_t pc = gb->pc;
-  if (pc >= 0x8000 || !(g_addr_bits[pc >> 3] & (1 << (pc & 7)))) return false;
+  if (pc >= 0x8000 || !(hook_addr_bits[pc >> 3] & (1 << (pc & 7)))) return false;
   int idx = find(pc < 0x4000 ? 0 : (uint8_t)gb->rom_bank, pc);
   if (idx < 0) return false;
   HookStat *st = &g_stats[idx];
@@ -990,7 +1032,7 @@ void gb_hw_yield(void) {
   if (!gb) return;
   if (hw_shadow && ++hw_yields > SHADOW_YIELD_MAX) {
     hw_hung = true;
-    longjmp(hw_restart_jmp, 1);
+    hw_longjmp(hw_restart_jmp, 1);
   }
   void (*iw)(GB *, uint8_t, uint8_t), (*bw)(GB *, uint16_t, uint8_t);
   hw_time_begin(gb, &iw, &bw);
@@ -1024,7 +1066,7 @@ void gb_hw_delay(u16 turns) {
 // The game starting over (`jp $015a`, the decomp's gb_restart in gb_far.h): back to run_thunk,
 // which leaves the routine; the CPU then goes on at $015a.
 void gb_restart(void) {
-  if (hw_gb) longjmp(hw_restart_jmp, 1);
+  if (hw_gb) hw_longjmp(hw_restart_jmp, 1);
 }
 
 // In shadow mode, the hardware writes of original code run for the C (below) are the C's own.
@@ -1088,7 +1130,7 @@ void gb_hw_missing_routine(u8 bank, u16 addr) {
     hw_time_end(gb, iw, bw);
     hw_hung = true;
     hw_hung_jump = (uint32_t)(bank << 16 | addr);
-    longjmp(hw_restart_jmp, 1);
+    hw_longjmp(hw_restart_jmp, 1);
   }
   if (n == limit)
     fprintf(stderr, "hooks: %02x:%04x (a jump from the C of %02x:%04x) run as the original never returned\n", bank,

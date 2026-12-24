@@ -52,7 +52,9 @@ add_library(dwmcore STATIC
 target_include_directories(dwmcore PUBLIC src PRIVATE src/gen ${DWM_DECOMP_DIR}/c/include hw)
 # the decomp's C is checked with -Wall -Wextra -Werror there; here it only has to build
 set_source_files_properties(${DWM_C_SRC} ${DWM_PATCHED_SRC} PROPERTIES COMPILE_OPTIONS "-w")
-target_compile_options(dwmcore PRIVATE -O2)
+set(DWM_CORE_OPT "-O2" CACHE STRING "Optimisation flags of the engine")
+separate_arguments(DWM_CORE_OPT_LIST NATIVE_COMMAND "${DWM_CORE_OPT}")
+target_compile_options(dwmcore PRIVATE ${DWM_CORE_OPT_LIST})
 
 add_library(dwmutil STATIC src/app/png.c src/app/archive.c src/app/avatar.c src/app/rewind.c src/app/panel_data.c src/app/profile.c src/hd2d/hd2d_scene.c src/hd2d/battle_fx.c src/hd2d/battle_ahead.c src/hd2d/world.c)
 target_include_directories(dwmutil PUBLIC src)
@@ -104,14 +106,29 @@ if(ANDROID)
   enable_language(CXX)          # SDL's Android HIDAPI is C++
   add_library(main SHARED src/app/app.c src/hd2d/hd2d_gl.c)
   target_link_libraries(main dwmra dwmcore dwmutil SDL3::SDL3-static android log)
+  # Calls between the library's own functions go straight to them, not through the PLT (a shared
+  # library's default, so that another library could replace them: nothing does). The interpreter
+  # calls gb_tick and bus_read for every machine cycle; the stubs were 2-3% of the app's time.
+  target_link_options(main PRIVATE -Wl,-Bsymbolic-functions)
   set_target_properties(main PROPERTIES LINKER_LANGUAGE CXX)
 else()
   # the version is the Android app's (android/app/build.gradle.kts)
   file(STRINGS android/app/build.gradle.kts DWM_VERSION_LINE REGEX "versionName = ")
   string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" DWM_VERSION "${DWM_VERSION_LINE}")
   add_executable(dwm-thor WIN32 src/app/app.c src/hd2d/hd2d_gl.c)
+  # Only for tools/check_update.py: a program that asks a test server on this machine for updates, and one that says
+  # it is another version. Never for a release.
+  option(DWM_UPDATE_TEST "The updater's test build" OFF)
+  if(DWM_UPDATE_TEST)
+    target_compile_definitions(dwm-thor PRIVATE DWM_UPDATE_TEST)
+    if(DWM_TEST_VERSION)
+      set(DWM_VERSION "${DWM_TEST_VERSION}")
+    endif()
+  endif()
   target_compile_definitions(dwm-thor PRIVATE DWM_VERSION="${DWM_VERSION}")
   if(WIN32)
+    target_sources(dwm-thor PRIVATE src/app/update_win.c)
+    target_link_libraries(dwm-thor winhttp bcrypt)
     enable_language(RC)
     target_sources(dwm-thor PRIVATE pc/app.rc)      # the icon and what Windows shows about the file
   endif()

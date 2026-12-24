@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "hd2d/env_once.h"
 
 enum {
   W_FADE_MODE = 0xc850, W_GAME_MODE = 0xc88a, W_MAP_CHANGE = 0xc88f, W_PLAYER_PAUSE = 0xc8a8,
@@ -22,10 +23,19 @@ enum {
   CALL_LIMIT = 2000000,
 };
 
+// A machine of its own: its GB and the 64 KB gb_mem holds while it runs. A ghost runs where it lies:
+// gb_mem takes its 64 KB for the calls and gives them back, the GB is used as it is. Until 12-24 each
+// ghost was a save state loaded into the live machine, saved again and the live one loaded back: three
+// copies of 300 KB a ghost a frame, most of what the HD displays moved through memory.
+typedef struct {
+  GB m;
+  uint8_t mem[0x10000];
+} Machine;
+
 typedef struct {
   bool exists;                  // a screen of the map (not a missing one)
-  uint8_t *state;               // the machine with this screen's objects (gb_state_save); NULL for
-                                // the screen the player is on (the game has its people)
+  Machine *state;               // the machine with this screen's objects; NULL for the screen the
+                                // player is on (the game has its people)
   uint8_t initial[MAP_OBJECTS_SIZE];   // its records as LoadMapObjects builds them
 } Ghost;
 
@@ -43,8 +53,43 @@ static struct {
 static WorldGhost drawn[16];
 static int drawn_n;
 static uint64_t drawn_id;
-static uint8_t *live;           // the machine as the last step left it (the frame before, at the next)
+static Machine *live;           // the machine as the last step left it (the frame before, at the next)
+static Machine *aside;          // a ghost that is only drawn runs here, and stays as it was
+static uint8_t *whole;          // a save state of the live machine while the ghosts are made (build)
 static size_t state_n;
+
+// What gb_state_save does, into a machine: the live one as it is now (its pictures and sound aside)
+static void machine_take(Machine *to, GB *gb) {
+  gb_apu_sync(gb);
+  gb_sync_stores(gb);
+  gb_copy_lean(&to->m, gb);
+  memcpy(to->mem, gb_mem, sizeof to->mem);
+}
+static void machine_copy(Machine *to, const Machine *from) {
+  gb_copy_lean(&to->m, &from->m);
+  memcpy(to->mem, from->mem, sizeof to->mem);
+}
+// what gb_state_load leaves of the machine it loads into, and what it sets
+static void machine_enter(GB *m, const GB *gb) {
+  memcpy((uint8_t *)m + GB_STATE_BYTES, (const uint8_t *)gb + GB_STATE_BYTES, sizeof(GB) - GB_STATE_BYTES);
+  m->rom = gb->rom, m->rom_size = gb->rom_size;
+  m->mem = gb_mem;
+  m->hung = false;
+  m->apu_lag = 0;
+  m->apu.ring_r = m->apu.ring_w;
+}
+// the part no state holds (the run and glide switches, a stop's reason) is one for every machine
+static void machine_leave(const GB *m, GB *gb) {
+  memcpy((uint8_t *)gb + GB_STATE_BYTES, (const uint8_t *)m + GB_STATE_BYTES, sizeof(GB) - GB_STATE_BYTES);
+  gb->mem = gb_mem;
+}
+// a machine's memory where it lies ($d000-$dfff: bank 1 of work RAM, as rd)
+static void machine_rd_block(const Machine *g, uint16_t a, uint8_t *out, int n) {
+  for (int i = 0; i < n; i++) {
+    uint16_t at = (uint16_t)(a + i);
+    out[i] = at >= 0xd000 && at < 0xe000 && g->m.wram_mapped != 1 ? g->m.wram[1][at - 0xd000] : g->mem[at];
+  }
+}
 
 static uint8_t rd(GB *gb, uint16_t a) {
   if (a >= 0xd000 && a < 0xe000 && gb->wram_mapped != 1) return gb->wram[1][a - 0xd000];
@@ -176,10 +221,11 @@ static bool build(GB *gb, uint64_t key, uint64_t id) {
     w.g[i].exists = false;
   }
   int map = rd(gb, W_CUR_MAP), cur = rd(gb, W_SCREEN_INDEX);
-  gb_state_save(gb, live);
+  gb_state_save(gb, whole);
+  machine_take(live, gb);
   for (int s = 0; s < 16; s++) {
     if (s % 4 >= w.sw || s / 4 >= w.sh || !screen_exists(gb, map, s)) continue;
-    gb_state_load(gb, live, state_n);
+    gb_state_load(gb, whole, state_n);
     int px = (s % 4) * SCREEN_W + SCREEN_W / 2, py = (s / 4) * SCREEN_H + SCREEN_H / 2;
     wr(gb, H_PLAYER_X, (uint8_t)px), wr(gb, H_PLAYER_X + 1, (uint8_t)(px >> 8));
     wr(gb, H_PLAYER_Y, (uint8_t)py), wr(gb, H_PLAYER_Y + 1, (uint8_t)(py >> 8));
@@ -199,11 +245,11 @@ static bool build(GB *gb, uint64_t key, uint64_t id) {
       old[s].state = NULL;
       continue;
     }
-    g->state = malloc(state_n);
-    if (g->state) gb_state_save(gb, g->state);
+    g->state = calloc(1, sizeof *g->state);
+    if (g->state) machine_take(g->state, gb);
   }
   for (int i = 0; i < 16; i++) free(old[i].state), old[i].state = NULL;
-  gb_state_load(gb, live, state_n);
+  gb_state_load(gb, whole, state_n);
   w.valid = true;
   w.key = key;
   w.id = id;
@@ -255,11 +301,19 @@ int world_swirl(GB *gb) {
 // one ghost on the machine: its people take a step (when the field's did), then are drawn with the
 // scroll at its screen's corner
 static bool trace_people;       // DWM_WORLD_TRACE=2: every record, each time one is switched
-static void run_ghost(GB *gb, int s, bool move, WorldGhost *out) {
+typedef struct { int px, py; uint8_t sub[2], facing; } PlayerAt;
+static PlayerAt player_at(GB *gb) {
+  return (PlayerAt){rd16(gb, H_PLAYER_X), rd16(gb, H_PLAYER_Y), {rd(gb, H_PLAYER_X_SUB), rd(gb, H_PLAYER_Y_SUB)}, rd(gb, H_PLAYER_FACING)};
+}
+// (`real` is the live machine, its 64 KB kept by the caller: gb_mem is the ghost's from here on)
+static void run_ghost(GB *real, int s, bool move, const PlayerAt *at, WorldGhost *out) {
   Ghost *g = &w.g[s];
-  int px = rd16(gb, H_PLAYER_X), py = rd16(gb, H_PLAYER_Y);
-  uint8_t sub[2] = {rd(gb, H_PLAYER_X_SUB), rd(gb, H_PLAYER_Y_SUB)}, facing = rd(gb, H_PLAYER_FACING);
-  gb_state_load(gb, g->state, state_n);
+  int px = at->px, py = at->py;
+  uint8_t sub[2] = {at->sub[0], at->sub[1]}, facing = at->facing;
+  GB *gb = &g->state->m;
+  if (!move) gb_copy_lean(&aside->m, gb), gb = &aside->m;       // drawn only: the ghost itself stays as it is
+  memcpy(gb_mem, g->state->mem, sizeof gb_mem);
+  machine_enter(gb, real);
   // where the player really is: a person at the edge turns or stops for the player across it
   wr(gb, H_PLAYER_X, (uint8_t)px), wr(gb, H_PLAYER_X + 1, (uint8_t)(px >> 8));
   wr(gb, H_PLAYER_Y, (uint8_t)py), wr(gb, H_PLAYER_Y + 1, (uint8_t)(py >> 8));
@@ -308,15 +362,21 @@ static void run_ghost(GB *gb, int s, bool move, WorldGhost *out) {
   }
   for (int i = 0; i < 8; i++)
     if (hid[i]) wr(gb, (uint16_t)(W_MAP_OBJECTS + i * REC), was[i]);
-  if (move) gb_state_save(gb, g->state);
+  if (move) {
+    gb_apu_sync(gb);
+    memcpy(g->state->mem, gb_mem, sizeof gb_mem);
+  }
+  machine_leave(gb, real);
 }
 
 void world_step(GB *gb) {
   if (hook_c_busy()) return;          // a C call waits mid-frame: no game code runs meanwhile
-  if (!live) {
+  if (!live || !aside || !whole) {
     state_n = gb_state_size();
-    live = malloc(state_n);
-    if (!live) return;
+    if (!live) live = calloc(1, sizeof *live);
+    if (!aside) aside = calloc(1, sizeof *aside);
+    if (!whole) whole = malloc(state_n);
+    if (!live || !aside || !whole) return;
   }
   if (rd(gb, W_GAME_MODE) != FIELD_MODE || rd(gb, W_MAP_CHANGE) || rd(gb, W_CUR_MAP_IS_FLOOR)) {
     drawn_n = 0;
@@ -335,14 +395,14 @@ void world_step(GB *gb) {
     }
   }
   bool stale = w.key != key;
-  uint32_t ring_r = gb->apu.ring_r, ring_w = gb->apu.ring_w;
+  gb_apu_sync(gb);
   // the player crossed into another screen this frame: the screen left gets a ghost, the machine
   // as the last step left it (still on that screen: its tiles, its records)
   if (cur != w.screen && cur < 16 && w.screen < 16) {
     Ghost *left = &w.g[w.screen];
     if (left->exists) {
-      if (!left->state) left->state = malloc(state_n);
-      if (left->state) memcpy(left->state, live, state_n);
+      if (!left->state) left->state = calloc(1, sizeof *left->state);
+      if (left->state) machine_copy(left->state, live);
     }
     if (w.entering >= 0 && w.entering != cur) drop(w.entering);
     w.entering = cur;
@@ -358,10 +418,9 @@ void world_step(GB *gb) {
     bool fresh = !memcmp(now, g->initial, MAP_OBJECTS_SIZE);
     if (g->state && fresh && !stale && !rd(gb, W_SCRIPT_FLAGS)) {
       uint8_t theirs[MAP_OBJECTS_SIZE];
-      gb_state_save(gb, live);
-      gb_state_load(gb, g->state, state_n);
-      rd_block(gb, W_MAP_OBJECTS, theirs, MAP_OBJECTS_SIZE);
-      gb_state_load(gb, live, state_n);
+      gb_sync_stores(gb);
+      machine_rd_block(g->state, W_MAP_OBJECTS, theirs, MAP_OBJECTS_SIZE);
+      gb->hung = false;                 // (as the state loads this was)
       wr_block(gb, W_MAP_OBJECTS, theirs, MAP_OBJECTS_SIZE);
       trace("screen %d: its people as they were", w.entering);
     } else
@@ -397,15 +456,20 @@ void world_step(GB *gb) {
       }
     }
   }
-  gb_state_save(gb, live);
+  machine_take(live, gb);
+  PlayerAt at = player_at(gb);
   drawn_n = 0;
   for (int s = 0; s < 16; s++) {
     if (!w.g[s].state || s == cur) continue;
-    run_ghost(gb, s, move, &drawn[drawn_n]);
+    run_ghost(gb, s, move, &at, &drawn[drawn_n]);
     drawn_n++;
-    gb_state_load(gb, live, state_n);
   }
-  gb->apu.ring_r = ring_r, gb->apu.ring_w = ring_w;     // the sound already made stays to be played
+  if (drawn_n) {
+    // the live machine again: its GB was never touched, its 64 KB come back
+    memcpy(gb_mem, live->mem, sizeof gb_mem);
+    gb->hung = false;
+    gb->apu_lag = 0;
+  }
   rd_block(gb, W_MAP_OBJECTS, w.records, MAP_OBJECTS_SIZE);
   drawn_id = id;
 }

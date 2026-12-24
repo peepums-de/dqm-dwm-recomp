@@ -84,6 +84,10 @@ int hook_find(uint8_t bank, uint16_t addr);
 // read a list of names to leave off (one per line, # comments); returns how many were disabled
 int hooks_disable_file(const char *path);
 bool hook_dispatch(GB *gb);
+// whether any bank has a converted routine at this address: the step loop asks before each
+// instruction, and only then calls hook_dispatch
+extern uint8_t hook_addr_bits[0x8000 / 8];
+static inline bool hook_at(uint16_t pc) { return pc < 0x8000 && ((hook_addr_bits[pc >> 3] >> (pc & 7)) & 1); }
 // gb_hw_yield from outside a hook, until an interrupt is taken (dwm-headless --yield-test)
 int hook_yield_test(GB *gb, int max);
 // gb_hw_missing_routine (a jump from C to a routine not in C) from outside a hook (--missing-test)

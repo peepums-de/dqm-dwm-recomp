@@ -29,6 +29,8 @@ public class DwmActivity extends SDLActivity {
     static native byte[] nativeAvatar(int species);  // 6 frames of 24x24 RGBA (src/app/avatar.h)
     static native byte[] nativeUiTiles();       // the menus' font and window tiles (GameUi)
     static native int[] nativeUiPalette();      // the menus' colours, through the screen filter
+    static native boolean nativeUiPaletteInto(int[] four);   // the same into the caller's array
+    static native int nativeFloorKey();         // gate * 256 + floor, -1 off a floor, -2 while a map changes (or not up yet)
     static native int nativeFrame();            // counts frames, so the panel can tell when to redraw
     static native void nativeCommand(int cmd);  // a CMD_* from app.c, run on the game's thread
     static native boolean nativeSuspended();    // CMD_SUSPEND has run (onPause)
@@ -54,7 +56,7 @@ public class DwmActivity extends SDLActivity {
     // a setting to one value: CMD_SET + key * 100 + value; nativeSettings gives the current ones
     static final int CMD_SET = 1000, SET_FF = 0, SET_FF_SPEED = 1, SET_FILTER = 2, SET_SCALE = 3, SET_SMOOTH = 4,
             SET_BORDER = 5, SET_FPS = 6, SET_INSTANT = 7, SET_RECORD = 8, SET_HOOKS = 9, SET_HD2D = 10, SET_CARDS = 11,
-            SET_MENUS = 12, SET_MENU_PARTY = 13, SET_ITEM_LIST = 14, /* 15 was the menu button, now on the Controls page */ SET_RUN = 16, SET_SEAMLESS = 17, SET_START_SCREEN = 18, SET_NIGHT_MENUS = 19, SET_MINIMAP = 20;
+            SET_MENUS = 12, SET_MENU_PARTY = 13, SET_ITEM_LIST = 14, /* 15 was the menu button, now on the Controls page */ SET_RUN = 16, SET_SEAMLESS = 17, SET_START_SCREEN = 18, SET_NIGHT_MENUS = 19, SET_MINIMAP = 20, SET_FF_BATTLE = 21;
     static native String nativeSettings();      // "key=value" lines: ff, ff_speed, filter, integer_scale, ...
 
     @Override

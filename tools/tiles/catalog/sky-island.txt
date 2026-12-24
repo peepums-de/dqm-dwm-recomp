@@ -6,7 +6,7 @@ family sky-island tilesets 2a:14 view oblique
 020-03e             fringe  leaves
 000-003,010-013     fringe  stump-bark      # hangs from the stump's top as the leaves from the meadow
 00a-00b             ground  chest-lid
-01a-01b             box     chest-front
+01a-01b             ground  chest-front         # a prop (make_chest.py)
 040-041             ground  stall-lid
 042-043             box     stall-front
 00c-00f,01c-01d     ground  counter             # the stall of 2,0's second version: a prop (make_counter.py)

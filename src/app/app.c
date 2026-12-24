@@ -27,6 +27,7 @@
 #include "hd2d/battle_ahead.h"
 #include "hd2d/world.h"
 #include "app/png.h"
+#include "app/update.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <math.h>
@@ -471,26 +472,25 @@ static bool flag_asked;          // HD-2D's flag mode in or out (F9, R3, the pan
 enum { CMD_SET = 1000 };
 enum { SET_FF, SET_FF_SPEED, SET_FILTER, SET_SCALE, SET_SMOOTH, SET_BORDER, SET_FPS, SET_INSTANT, SET_RECORD,
        SET_HOOKS, SET_HD2D, SET_CARDS, SET_MENUS, SET_MENU_PARTY, SET_ITEM_LIST, SET_START_MENU_GONE, SET_RUN,
-       SET_SEAMLESS, SET_START_SCREEN, SET_NIGHT_MENUS, SET_MINIMAP, SET_KEYS };
+       SET_SEAMLESS, SET_START_SCREEN, SET_NIGHT_MENUS, SET_MINIMAP, SET_FF_BATTLE, SET_KEYS };
 static void set_setting(int key, int value);
 static bool minimap_on(void);
 static bool start_active(void);   // the start screen is up (its machine is the pictures', not a place to keep)
 
 static SDL_Mutex *share_lock;    // guards what the panel reads and the command queue
 static int cmd_queue[32], cmd_count;
-static int ff_halves;            // fast forward's speed in halves (3: x1.5), 0 off; off at launch
-static Uint64 ff_off_at;         // when it was last turned off (now_ns): the card says x1 for a second
-static bool in_battle_now(void);
+// Fast forward is two switches that know nothing of each other (12-24, the user): the field's and the battles'. The
+// game's own mode says which one counts, so a state loaded, a rewind or a reset needs nothing of its own. Off at launch
+static int ff_field;             // outside battles: the speed in halves (3: x1.5), 0 off
+static bool ff_battle;           // in battles: on, at settings.ff_speed; kept for the next battle
+static Uint64 ff_off_at;         // when the game last went back to its own speed (now_ns): the card says x1 for a second
 static Uint64 now_ns(void);
-static void ff_set(int halves) {
-  if (ff_halves && !halves) ff_off_at = now_ns();
-  ff_halves = halves;
-}
-// its button (12-23, the user): on the field x1.5, x2, x4, off; in a battle on, at the battles' own speed, and off. A
-// speed goes on into a battle and out of it; one that is no step here goes off
+static bool ff_in_battle(void) { return rom && rom_is_usa && gb.mem[0xc88a] == 2; }     // wGameMode
+static int ff_halves(void) { return !ff_in_battle() ? ff_field : ff_battle ? settings.ff_speed * 2 : 0; }   // the speed now
+// its button (12-23, the user): on the field x1.5, x2, x4, off; in a battle on and off
 static void ff_press(void) {
-  if (in_battle_now()) ff_set(ff_halves ? 0 : settings.ff_speed * 2);
-  else ff_set(ff_halves == 0 ? 3 : ff_halves == 3 ? 4 : ff_halves == 4 ? 8 : 0);
+  if (ff_in_battle()) ff_battle = !ff_battle;
+  else ff_field = ff_field == 0 ? 3 : ff_field == 3 ? 4 : ff_field == 4 ? 8 : 0;
 }
 static int state_slot = 1;
 
@@ -661,7 +661,8 @@ static void run_command(int cmd) {
 static void set_setting(int key, int value) {
   bool on = value != 0;
   switch (key) {
-  case SET_FF: ff_set(value < 3 ? 0 : value > 32 ? 32 : value); break;   // (in halves)
+  case SET_FF: ff_field = value < 3 ? 0 : value > 32 ? 32 : value; break;   // (in halves)
+  case SET_FF_BATTLE: ff_battle = on; break;
   case SET_FF_SPEED: {
     int v = value < 2 ? 2 : value > 16 ? 16 : value;
     if (v == settings.ff_speed) break;
@@ -911,6 +912,64 @@ static void frame_to_rgba(const uint16_t *fb, uint8_t *rgba) {
   }
 }
 
+// --- textures that seldom change ---------------------------------------------------------------------
+// The window layers, the figures' atlas, a battle's cards, the Game Boy's own picture: on most refreshes
+// their pixels are what the texture already holds, and every upload is a copy through the driver and a
+// texture the GPU takes in again. tex_put sends only pixels that differ from the last ones sent (to the
+// same part of the same texture). Nothing is trusted for long: everything is sent again once in
+// TEX_RESEND pictures, and at once after the renderer says its textures may be gone or the app comes
+// back to the front, so a texture lost on the way comes back by itself.
+enum { TEX_KEPT = 16, TEX_RESEND = 60 };
+static uint32_t tex_epoch = 1;         // counts up when the textures may be gone (tex_forget)
+static uint32_t pictures;              // pictures presented so far
+static struct { SDL_Texture *tex; uint8_t *have; size_t n; SDL_Rect r; uint32_t epoch, at; } tex_kept[TEX_KEPT];
+
+static void tex_forget(void) { tex_epoch++; }
+
+static void tex_put(SDL_Texture *tex, const SDL_Rect *rect, const void *px, int pitch) {
+  float tw = 0, th = 0;
+  SDL_GetTextureSize(tex, &tw, &th);
+  SDL_Rect r = rect ? *rect : (SDL_Rect){0, 0, (int)tw, (int)th};
+  size_t n = (size_t)pitch * (size_t)r.h;
+  int k = 0, old = 0;
+  for (; k < TEX_KEPT && tex_kept[k].tex != tex; k++)
+    if (!tex_kept[k].tex || (tex_kept[old].tex && pictures - tex_kept[k].at > pictures - tex_kept[old].at)) old = k;
+  if (k == TEX_KEPT) k = old;          // (a new texture: a free place, else the one longest unused)
+  bool same = tex_kept[k].tex == tex && tex_kept[k].have && tex_kept[k].n == n && !memcmp(&tex_kept[k].r, &r, sizeof r) &&
+              tex_kept[k].epoch == tex_epoch && pictures - tex_kept[k].at < TEX_RESEND && !memcmp(tex_kept[k].have, px, n);
+  if (same) return;
+  SDL_UpdateTexture(tex, rect, px, pitch);
+  if (tex_kept[k].n != n || !tex_kept[k].have) {
+    free(tex_kept[k].have);
+    tex_kept[k].have = malloc(n);
+  }
+  if (tex_kept[k].have) memcpy(tex_kept[k].have, px, n);
+  tex_kept[k].tex = tex, tex_kept[k].n = n, tex_kept[k].r = r, tex_kept[k].epoch = tex_epoch, tex_kept[k].at = pictures;
+}
+
+// The Game Boy's picture as a texture (the main loop's `tex`). The HD displays draw their own scene and
+// seldom need it, so it is made when something is about to draw it (draw_game), and sent only when the
+// picture or the colour filter changed since it was last sent.
+static SDL_Texture *game_tex;
+static bool game_tex_stale;
+static void game_picture(SDL_Texture *tex) {
+  static uint16_t seen[FB_W * FB_H];
+  static uint8_t rgba[FB_W * FB_H * 4];
+  static int seen_filter = -1;
+  static uint32_t epoch, at;
+  if (tex != game_tex || !game_tex_stale) return;      // (the start screen's Original box has a texture of its own)
+  game_tex_stale = false;
+  bool same = seen_filter == (int)settings.filter && !memcmp(seen, gb.frame, sizeof seen);
+  if (same && epoch == tex_epoch && pictures - at < TEX_RESEND) return;
+  if (!same) {
+    frame_to_rgba(gb.frame, rgba);
+    memcpy(seen, gb.frame, sizeof seen);
+    seen_filter = (int)settings.filter;
+  }
+  SDL_UpdateTexture(tex, NULL, rgba, FB_W * 4);
+  epoch = tex_epoch, at = pictures;
+}
+
 // The LCD grid. The game and its grid are drawn together at a whole-number scale k (every Game Boy
 // pixel k x k screen pixels, its last row and column darker), and that picture is then scaled to the
 // game's size on screen in one step. Drawing the grid straight at a fractional scale cannot work:
@@ -1094,6 +1153,34 @@ static float battle_ui_scale_of(const Hd2dScene *v, int h) {
   return (float)h / FB_H * (1 - 0.28f * (bt * bt * (3 - 2 * bt)));
 }
 
+// DWM_WIN_CHECK=1 (tests, tools/check_windows.py): where each picture's windows are drawn, by kind, and each pair where
+// one of the message window's kind (M, its plate P, an answer A, one opening O) or a card stands on another window
+static struct { char kind; SDL_FRect r; } win_seen[64];
+static int win_seen_n, win_check = -1;
+static void win_note(char kind, SDL_FRect r) {
+  if (win_check < 0) win_check = getenv("DWM_WIN_CHECK") != NULL;
+  if (win_check && win_seen_n < 64) win_seen[win_seen_n].kind = kind, win_seen[win_seen_n++].r = r;
+}
+static void win_report(int w, int h) {
+  if (win_check <= 0) return;
+  char line[1600];
+  int at = snprintf(line, sizeof line, "win %llu:", (unsigned long long)gb.frame_count);
+  for (int i = 0; i < win_seen_n && at < (int)sizeof line - 60; i++) {
+    SDL_FRect a = win_seen[i].r;
+    at += snprintf(line + at, sizeof line - at, " %c%.0f,%.0f,%.0f,%.0f", win_seen[i].kind, a.x, a.y, a.w, a.h);
+    if (a.x < -2 || a.y < -2 || a.x + a.w > w + 2 || a.y + a.h > h + 2) at += snprintf(line + at, sizeof line - at, "[OUT]");
+    for (int k = 0; k < i; k++) {
+      SDL_FRect b = win_seen[k].r;
+      char p = win_seen[k].kind, q = win_seen[i].kind;
+      float x = fminf(a.x + a.w, b.x + b.w) - fmaxf(a.x, b.x), y = fminf(a.y + a.h, b.y + b.h) - fmaxf(a.y, b.y);
+      if (x < 2 || y < 2 || (p == 'W' && q == 'W') || (p == 'M' && q == 'P')) continue;   // (the game's own layers; the plate on its window)
+      at += snprintf(line + at, sizeof line - at, "[ON:%c:%.0fx%.0f]", p, x, y);
+      if (at >= (int)sizeof line - 80) break;
+    }
+  }
+  if (win_seen_n) printf("%s\n", line);
+}
+
 // one tile-sized piece of the battle's windows: tile (tx, ty) of the game's screen, cols x rows
 // tiles, to (x, y) on the screen at s
 static void ui_piece(SDL_Renderer *ren, int tx, int ty, int cols, int rows, float x, float y, float s) {
@@ -1108,6 +1195,39 @@ static void ui_piece(SDL_Renderer *ren, int tx, int ty, int cols, int rows, floa
 // (v the scene, project where a map point is on the screen, 0..1: HD-2D's camera or HD Enhanced's;
 // no_message: the whole-width message window left out, HD Enhanced draws it as the field's)
 static bool is_battle_message(int x0, int y0, int x1, int y1);
+static SDL_FRect battle_window_at(const Hd2dScene *v, int r, float s, float m, int w, int h) {
+  int x0 = v->ui_rect[r].x0, y0 = v->ui_rect[r].y0, x1 = v->ui_rect[r].x1, y1 = v->ui_rect[r].y1;
+  SDL_FRect src = {x0 * 8.0f, y0 * 8.0f, (x1 - x0 + 1) * 8.0f, (y1 - y0 + 1) * 8.0f}, dst = {0, 0, src.w * s, src.h * s};
+  if (y1 >= 12) dst.x = m + src.x * s, dst.y = h - m - (FB_H - src.y) * s;
+  else if (y0 <= 5) dst.x = m + src.x * s, dst.y = m + src.y * s;
+  else dst.x = w / 2.0f + (src.x - FB_W / 2.0f) * s, dst.y = h / 2.0f + (src.y - FB_H / 2.0f) * s;
+  return dst;
+}
+// The party's boxes clear of the windows at the bottom, which hid their HP (12-24): all of them up over the
+// message; one at a narrower window (the commands, the items) a little to its right where that does, else up.
+// Returns how much of them shows: they are away while the camera is so close that they would be up on their monsters.
+static float battle_boxes_clear(const Hd2dScene *v, SDL_FRect box[3], const bool on[3], float s, float m, int w, int h, bool no_message) {
+  float gap = 2 * s, up = 0;
+  for (int r = 0; r < v->ui_rects; r++) {
+    int x0 = v->ui_rect[r].x0, y0 = v->ui_rect[r].y0, x1 = v->ui_rect[r].x1, y1 = v->ui_rect[r].y1;
+    if (y1 < 12) continue;
+    SDL_FRect at = battle_window_at(v, r, s, m, w, h);
+    bool message = is_battle_message(x0, y0, x1, y1);
+    if (message && no_message) continue;
+    for (int k = 0; k < 3; k++) {
+      if (!on[k] || box[k].x >= at.x + at.w + gap || box[k].x + box[k].w + gap <= at.x || box[k].y + box[k].h + gap <= at.y) continue;
+      if (message) {
+        up = fmaxf(up, box[k].y + box[k].h + gap - at.y);
+        continue;
+      }
+      float right = at.x + at.w + gap - box[k].x;
+      if (right <= box[k].w * 0.4f && (k == 2 || !on[k + 1] || box[k].x + right + box[k].w + gap <= box[k + 1].x)) box[k].x += right;
+      else box[k].y = at.y - gap - box[k].h;
+    }
+  }
+  for (int k = 0; k < 3; k++) box[k].y -= up;
+  return fminf(1, fmaxf(0, 1 - (up - h * 0.1f) / (h * 0.05f)));
+}
 static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*project)(float, float, float, float *, float *),
                               int w, int h, bool no_message) {
   float s = battle_ui_scale_of(v, h), m = h * 0.02f;
@@ -1116,16 +1236,24 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
     if (x0 == 0 && y0 == 0 && x1 == 19 && y1 == 5) {
       // the status window: border, a 5-tile column per monster (name; HP; MP)
       float b = s * 0.72f, show = v->flat ? 1 : battle_fx.cards;    // (away while an effect plays on the enemies)
+      SDL_FRect box[3] = {0};
+      bool on[3];
+      for (int k = 0; k < 3; k++) {
+        float u, vv;
+        // under the monster: just in front of its feet, on the ground
+        on[k] = v->ally_on[k] && project(v->ally_x[k], v->battle_y + (v->flat ? 0 : hd2d_floor_at(v, v->ally_x[k], v->ally_z[k])), v->ally_z[k] + 2, &u, &vv);
+        if (on[k]) box[k] = (SDL_FRect){u * w - 7 * 8 * b / 2, vv * h + 2 * b, 7 * 8 * b, 5 * 8 * b};
+      }
+      show *= battle_boxes_clear(v, box, on, s, m, w, h, no_message);
       if (show < 0.05f) continue;
       Uint8 solid;
       SDL_GetTextureAlphaMod(hd2d_ui_tex, &solid);
       SDL_SetTextureAlphaMod(hd2d_ui_tex, (Uint8)(solid * show));
       for (int k = 0; k < 3; k++) {
-        float u, vv;
-        // under the monster: just in front of its feet, on the ground
-        if (!v->ally_on[k] || !project(v->ally_x[k], v->battle_y + (v->flat ? 0 : hd2d_floor_at(v, v->ally_x[k], v->ally_z[k])), v->ally_z[k] + 2, &u, &vv)) continue;
-        float bx = u * w - 7 * 8 * b / 2, by = vv * h + 2 * b;
+        if (!on[k]) continue;
+        float bx = box[k].x, by = box[k].y;
         int c = 1 + 6 * k;
+        win_note('U', box[k]);
         ui_piece(ren, 0, 0, 1, 1, bx, by, b);                       // corners and edges
         ui_piece(ren, 19, 0, 1, 1, bx + 6 * 8 * b, by, b);
         ui_piece(ren, 0, 5, 1, 1, bx, by + 4 * 8 * b, b);
@@ -1145,11 +1273,8 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
       continue;
     }
     if (no_message && is_battle_message(x0, y0, x1, y1)) continue;
-    SDL_FRect src = {x0 * 8.0f, y0 * 8.0f, (x1 - x0 + 1) * 8.0f, (y1 - y0 + 1) * 8.0f}, dst;
-    dst.w = src.w * s, dst.h = src.h * s;
-    if (y1 >= 12) dst.x = m + src.x * s, dst.y = h - m - (FB_H - src.y) * s;
-    else if (y0 <= 5) dst.x = m + src.x * s, dst.y = m + src.y * s;
-    else dst.x = w / 2.0f + (src.x - FB_W / 2.0f) * s, dst.y = h / 2.0f + (src.y - FB_H / 2.0f) * s;
+    SDL_FRect src = {x0 * 8.0f, y0 * 8.0f, (x1 - x0 + 1) * 8.0f, (y1 - y0 + 1) * 8.0f}, dst = battle_window_at(v, r, s, m, w, h);
+    win_note(is_battle_message(x0, y0, x1, y1) ? 'M' : 'V', dst);
     SDL_RenderTexture(ren, hd2d_ui_tex, &src, &dst);
   }
 }
@@ -1248,6 +1373,7 @@ static void ui_panels(SDL_Renderer *ren, const UiPanel *p, int n, const SDL_FRec
     }
     SDL_FRect f = window_frame(&p[k]);
     r = (SDL_FRect){game->x + f.x * s, game->y + f.y * s, f.w * s, f.h * s};
+    win_note('W', r);
     dq_window(ren, r, s, settings.night_menus ? 5 * u : 3 * s);
   }
 }
@@ -1343,6 +1469,9 @@ static const PageOpt page_opts[] = {
   {"Start screen", SET_START_SCREEN, 2, {"Off", "On"}, {0, 1}},
   {"Menu colours", SET_NIGHT_MENUS, 2, {"Game", "Night"}, {0, 1}},
 #ifdef DESKTOP
+#ifdef _WIN32
+  {"Updates", PAGE_UPDATES, 1, {"Check now"}, {0}},
+#endif
   {"Achievements", PAGE_ACCOUNT, 1, {"Sign in"}, {0}},
   {"Flag reports", PAGE_FLAGS, 1, {"Open folder"}, {0}},
   {"Quit", PAGE_QUIT, 1, {""}, {0}},
@@ -1411,11 +1540,16 @@ static void call_activity_static(const char *name) {
 #endif
 }
 
+#ifdef _WIN32
+static void update_page_ask(void);
+#endif
 static void check_updates_now(void) {
 #ifdef __ANDROID__
   call_activity_static("checkForUpdatesNow");
+#elif defined(_WIN32)
+  update_page_ask();
 #else
-  note("Updates come through the Android app.", NULL);
+  note("New versions are on the release page.", NULL);
 #endif
 }
 
@@ -1611,6 +1745,7 @@ static void bag_list_draw(SDL_Renderer *ren, const SDL_FRect *r, int w) {
   // or smaller where the menus are drawn big (Panels)
   float ls = r->w / FB_W, m = w * 0.012f, bw = 4 * COL + 10, us = fminf(ls, (w - 2 * m) / bw), u = us / 3;
   SDL_FRect p = {roundf(fmaxf(m, fminf(r->x + 2 * ls, w - m - bw * us))), roundf(r->y + 40 * ls), bw * us, 64 * us};
+  win_note('B', p);
   dq_window(ren, p, us, settings.night_menus ? 5 * u : 3 * us);
   static const char *const order[BAG_SORTS] = {"by number", "by name", "most held"};
   char head[48];
@@ -1985,7 +2120,7 @@ static bool is_message_panel(const UiPanel *q) {
 // a window the game draws against the message window for an answer (YES / NO at row 8, column 14)
 static bool is_answer_panel(const UiPanel *q, const UiPanel *msg) {
   if (q->rule || q->x0 < FB_W / 2 || q->y1 - q->y0 > 48) return false;
-  return msg->y0 > FB_H / 2 ? q->y1 <= msg->y0 + 4 && q->y1 >= msg->y0 - 16 : q->y0 >= msg->y1 - 4 && q->y0 <= msg->y1 + 24;
+  return msg->y0 > FB_H / 2 ? q->y1 <= msg->y0 + 4 && q->y1 >= msg->y0 - 16 : q->y0 >= msg->y1 - 4 && q->y0 <= msg->y1 + 32;
 }
 
 static SDL_Texture *msg_tex;   // the game's window layer as it is (the menu layer's copy has the message taken out)
@@ -2017,17 +2152,40 @@ static int people_under(const Hd2dScene *v, const SDL_FRect *r, int w, int h, fl
 
 // (also where the game's window at the bottom of its square screen leaves someone in sight whom the wide box
 // would cover, and the top is clear: 08's old man before the throne)
+// Never with another window open or a service's menus about to open (bit 4 of wFieldModeFlags): the other windows
+// stand at the top, and the box hid a shop's BUY and SELL and the gold. Then it is at the bottom, and stays there
+// till it has gone (message_company: menu_layer sets it each picture, before it asks where the box goes).
+static bool message_company;
+
+// the script that opens the window goes on to a service (command $ff04 among the words it has left, watch_word's
+// addresses): a shop's box opens empty a second before the service starts, and would jump down from the top then
+static bool service_ahead(void) {
+  if (!rom_is_usa || !(ram1(0xd8d7) & 1) || ram1(0xd8d3) > 0x70 || rom_size < 0x40000) return false;
+  unsigned word, at = watch_word(&gb, rom, &word), bank = ram1(0xd8d3) < 6 ? 0xc : ram1(0xd8d3) < 0x20 ? 0xd : ram1(0xd8d3) < 0x40 ? 0xe : 0xf;
+  for (int k = 1; k <= 64; k++) {
+    unsigned a = bank * 0x4000 + ((at + 2 * k) & 0x3fff);
+    word = rom[a] | rom[(a & ~0x3fffu) | ((a + 1) & 0x3fff)] << 8;
+    if (word == 0xff04) return true;
+    if (word == 0xffff) return false;
+  }
+  return false;
+}
 static bool message_on_top(const UiPanel *msg, int w, int h, SDL_FRect low, float high_y) {
   float box_top = low.y;
   static bool top;
   static uint64_t seen;
   const Hd2dScene *v = hd2d_scene;
+  if (message_company) {
+    top = false, seen = gb.frame_count;
+    return false;
+  }
   if (gb.frame_count - seen > 8) {
     float px, py;
     top = msg->y0 <= 10 && v && !v->flat && v->battle <= 0 &&
           hd2d_gl_project(v->player_x, (float)hd2d_lift_at(v, v->player_x, v->player_z), v->player_z + (float)hd2d_lift_at(v, v->player_x, v->player_z), &px, &py) &&
           py * h > box_top - h * 0.03f;
     SDL_FRect high = {low.x, high_y, low.w, low.h};
+    if (service_ahead()) top = false, v = NULL;
     // (the top only where it covers fewer people: the coliseum's other party lost their heads to it; and not in
     // the sky palace, whose view goes down for a message, nor over an arena's crowd)
     if (!top && msg->y0 > 10 && v && !v->flat && v->battle <= 0 && !(v->sky_rows && v->bare) && !v->crowded)
@@ -2061,7 +2219,7 @@ static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *ms
     if (!msg_tex) return;
     SDL_SetTextureBlendMode(msg_tex, SDL_BLENDMODE_BLEND);
   }
-  SDL_UpdateTexture(msg_tex, NULL, v->ui_rgba, FB_W * 4);
+  tex_put(msg_tex, NULL, v->ui_rgba, FB_W * 4);
   SDL_SetTextureScaleMode(msg_tex, SDL_SCALEMODE_NEAREST);
   // the window's cells: its border cells round the lines' room
   int cx0 = (msg->x0 - 2) / 8, cx1 = (msg->x1 - 5) / 8, cy0 = (msg->y0 - 2) / 8, cy1 = (msg->y1 - 5) / 8;
@@ -2071,6 +2229,7 @@ static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *ms
   SDL_FRect box = message_box_rect(msg, w, h, &us);
   float padx = 14 * us, top = 10 * us;
   float ux = s >= 2 ? roundf(us / 3) : us / 3;
+  win_note('M', box);
   dq_window(ren, box, us, settings.night_menus ? 5 * ux : 3 * us);
   // the speaker, on a plate over the window's top-left edge
   uint8_t name[SPEAKER_MAX + 4];
@@ -2079,6 +2238,7 @@ static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *ms
   if (n && ensure_font(ren)) {
     float g = plate_glyph(us), ph = plate_height(us), pw = n * g + 14 * us;
     SDL_FRect plate = {box.x + 10 * us, roundf(box.y - ph * PLATE_OVER), roundf(pw), roundf(ph)};
+    win_note('P', plate);
     dq_window(ren, plate, us, settings.night_menus ? 4 * ux : 3 * us);
     ink(font_tex, TH.head);
     for (int i = 0; i < n; i++) glyph(ren, name[i], plate.x + 7 * us + i * g, plate.y + (ph - g) / 2, g);
@@ -2118,6 +2278,7 @@ static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *ms
     float clear = right + 2 * us - (f.x - src.x) * us, most = w - 2 * us - (f.x - src.x + f.w) * us;
     if (dst.x < clear) dst.x = roundf(fmaxf(dst.x, fminf(clear, most)));
     SDL_FRect pr = {dst.x + (f.x - src.x) * us, dst.y + (f.y - src.y) * us, f.w * us, f.h * us};
+    win_note('A', pr);
     dq_window(ren, pr, us, settings.night_menus ? 5 * ux : 3 * us);
     SDL_RenderTexture(ren, msg_tex, &src, &dst);
   }
@@ -2214,7 +2375,7 @@ static SDL_Texture *layer_copy(SDL_Renderer *ren, SDL_Texture **tex, const uint3
     if (!*tex) return NULL;
     SDL_SetTextureBlendMode(*tex, SDL_BLENDMODE_BLEND);
   }
-  SDL_UpdateTexture(*tex, NULL, pixels, pw * 4);
+  tex_put(*tex, NULL, pixels, pw * 4);
   SDL_SetTextureScaleMode(*tex, SDL_SCALEMODE_NEAREST);
   return *tex;
 }
@@ -2237,6 +2398,7 @@ static void menu_party_draw(SDL_Renderer *ren, SDL_Texture *tex, const SDL_FRect
   if (need * ps > room) ps = fmaxf(room / need, us * 0.6f);
   float bw = (CW + 2 * PAD) * ps, x = roundf(r->x + (X0 - PAD) * us + ((CW + 2 * PAD) * us - bw) / 2);
   SDL_FRect box = {x, roundf(top), roundf(bw), roundf(need * ps)};
+  win_note('Y', box);
   float u = ps / 3;
   if (settings.night_menus) dq_window(ren, box, ps, 5 * u);
   else dq_window(ren, box, ps, 3 * ps);
@@ -2362,6 +2524,8 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     np = kept;
     memset(px + y0 * FB_W, 0, (size_t)(y1 - y0) * FB_W * 4);
   }
+  message_company = usa && (gb.mem[W_MODE_FLAGS] & 0x10);
+  for (int k = 0; k < np; k++) message_company |= !pan[k].rule && !is_party_strip(&pan[k]);
   // the floor's party strip comes out too: party_strip draws it (over the message window when both
   // are up), all of it at once (full_strip), else the game's own rows
   UiPanel strip = {0};
@@ -2383,12 +2547,14 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     if (full_strip() && layer_copy(ren, &full_tex, strip_px, STRIP_W, STRIP_H)) {
       strip_box = party_strip_rect(STRIP_COLS, STRIP_ROWS, w, h, &strip_us, above);
       ux = strip_us >= 2 ? roundf(strip_us / 3) : strip_us / 3;
+      win_note('S', strip_box);
       dq_window(ren, strip_box, strip_us, settings.night_menus ? 5 * ux : 3 * strip_us);
       SDL_RenderTexture(ren, full_tex, NULL, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 7 * strip_us, STRIP_W * strip_us, STRIP_H * strip_us});
       strip_shown = strip_box;
     } else if (layer_copy(ren, &strip_tex, px, FB_W, FB_H)) {
       strip_box = party_strip_rect(c1 - c0 + 1, r1 - r0 + 1, w, h, &strip_us, above);
       ux = strip_us >= 2 ? roundf(strip_us / 3) : strip_us / 3;
+      win_note('S', strip_box);
       dq_window(ren, strip_box, strip_us, settings.night_menus ? 5 * ux : 3 * strip_us);
       SDL_FRect src = {c0 * 8.0f, r0 * 8.0f, (c1 - c0 + 1) * 8.0f, (r1 - r0 + 1) * 8.0f};
       SDL_RenderTexture(ren, strip_tex, &src, &(SDL_FRect){strip_box.x + 8 * strip_us, strip_box.y + 7 * strip_us, src.w * strip_us, src.h * strip_us});
@@ -2414,7 +2580,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
       memcpy(px + y * FB_W + x0, &v->ui_below[(y * FB_W + x0) * 4], (size_t)n * 4);
     }
   }
-  SDL_UpdateTexture(hd2d_ui_tex, NULL, px, FB_W * 4);
+  tex_put(hd2d_ui_tex, NULL, px, FB_W * 4);
   SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
   SDL_FRect r = ui_place(game, h, menu);
   if ((has_msg && message_box_rect(&msg, w, h, &msg_us).y >= h * 0.3f) || has_strip) {
@@ -2454,6 +2620,25 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
       if (aside_left) r.x = roundf(fminf(r.x, h * 0.035f - (x0 - 3) * k2));
     }
   }
+  // a display about as wide as it is high has no room for an answer window beside a list (YES / NO stood on a shop's
+  // prices): the list smaller, its left end and its bottom where they were
+  if (has_msg && nans) {
+    float us, foot = message_box_rect(&msg, w, h, &us).y, sc = r.w / FB_W, left = w, right = 0, low = 0, widest = 0;
+    for (int k = 0; k < nans; k++) widest = fmaxf(widest, window_frame(&ans[k]).w);
+    for (int k = 0; k < np; k++) {
+      SDL_FRect f = window_frame(&pan[k]);
+      if (pan[k].rule) continue;
+      left = fminf(left, r.x + f.x * sc), low = fmaxf(low, r.y + (f.y + f.h) * sc);
+      if (r.y + (f.y + f.h) * sc > foot - 44 * us) right = fmaxf(right, r.x + (f.x + f.w) * sc);
+    }
+    float room = w - (widest + 4) * us;
+    if (foot >= h * 0.3f && right > room && room > left) {
+      float to = sc * (room - left) / (right - left), k;
+      if (to >= 3) to = floorf(to);
+      k = to / sc;
+      r = (SDL_FRect){roundf(left - (left - r.x) * k), roundf(low - (low - r.y) * k), FB_W * to, FB_H * to};
+    }
+  }
   ui_panels(ren, pan, np, &r);
   SDL_RenderTexture(ren, hd2d_ui_tex, NULL, &r);
   if (aside_dx && layer_copy(ren, &aside_tex, aside_px, FB_W, FB_H)) {
@@ -2473,6 +2658,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     snprintf(hint, sizeof hint, "%s: Settings", act_button(ACT_SELECT));
     if (hint[0] == ':') snprintf(hint, sizeof hint, "Settings: under OPTN");
     SDL_FRect t = {r.x + 2 * us, r.y + 40 * us, strlen(hint) * 6 * us + 14 * us, 20 * us};
+    win_note('H', t);
     dq_window(ren, t, us, settings.night_menus ? 4 * u : 3 * us);
     ink(font_tex, TH.quiet);
     card_text(ren, hint, t.x + 7 * us, t.y + 7 * us, 6 * us, false);
@@ -2493,6 +2679,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     float bh = roundf(fmaxf(box.h * open, 12 * us));
     box.y = roundf(box.y + (box.h - bh) / 2), box.h = bh;
     float ux = us >= 2 ? roundf(us / 3) : us / 3;
+    win_note('O', box);
     dq_window(ren, box, us, settings.night_menus ? 5 * ux : 3 * us);
   }
 }
@@ -2547,6 +2734,7 @@ static void party_cards(SDL_Renderer *ren, int w, int h) {
     float x = w - m - cw, y = m + shown * (ch + 5 * u);
     shown++;
     bool down = hp == 0;
+    win_note('C', (SDL_FRect){x, y, cw, ch});
     dq_window(ren, (SDL_FRect){x, y, cw, ch}, u * 0.9f, 7 * u);
     if (card_pic[i]) {
       int f = (SDL_GetTicks() / 400) & 1;
@@ -2646,10 +2834,11 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
       if (hd2d_ui_tex) SDL_SetTextureBlendMode(hd2d_ui_tex, SDL_BLENDMODE_BLEND);
     }
     if (hd2d_ui_tex) {
-      SDL_UpdateTexture(hd2d_ui_tex, NULL, hd2d_scene->ui_rgba, FB_W * 4);
       SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
       if (in_battle) {
         // a battle's windows see-through, all of each window evenly
+        // (the layer as it is; menu_layer sends its own, with windows taken out of it)
+        tex_put(hd2d_ui_tex, NULL, hd2d_scene->ui_rgba, FB_W * 4);
         SDL_SetTextureAlphaMod(hd2d_ui_tex, BATTLE_UI_ALPHA);
         battle_windows(ren, w, h);
         SDL_SetTextureAlphaMod(hd2d_ui_tex, 255);
@@ -2664,7 +2853,7 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
       if (hd2d_fx_tex) SDL_SetTextureBlendMode(hd2d_fx_tex, SDL_BLENDMODE_BLEND);
     }
     if (hd2d_fx_tex) {
-      SDL_UpdateTexture(hd2d_fx_tex, NULL, hd2d_scene->fx_rgba, FB_W * 4);
+      tex_put(hd2d_fx_tex, NULL, hd2d_scene->fx_rgba, FB_W * 4);
       SDL_SetTextureScaleMode(hd2d_fx_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
       float s = battle_ui_scale(h);
       SDL_FRect d = {w / 2.0f - FB_W / 2.0f * s, h / 2.0f - FB_H / 2.0f * s, FB_W * s, FB_H * s};
@@ -2791,7 +2980,7 @@ static void flat_battle_message(SDL_Renderer *ren, const Hd2dScene *v, int x0, i
         uint32_t c = ui[(ey + y) * FB_W + cx * 8 + x], e = ui[(ey + y) * FB_W + c0 * 8 + x];
         if (c != e && c != paper && (c >> 24)) px[(ey + y) * FB_W + cx * 8 + x] = settings.night_menus ? light : c;
       }
-  SDL_UpdateTexture(tex, NULL, px, FB_W * 4);
+  tex_put(tex, NULL, px, FB_W * 4);
   float s = h / (float)FB_H, m = h * 0.02f, room = h - m - top - 0.01f * h;
   float us = s >= 2 ? roundf(s * 0.8f) : s;
   float th0 = (r1 - r0 + 1) * 8, padx = 14, ptop = 6, pbot = 6;
@@ -2801,6 +2990,7 @@ static void flat_battle_message(SDL_Renderer *ren, const Hd2dScene *v, int x0, i
   SDL_FRect box = {roundf((w - bw) / 2), roundf(h - m - bh), roundf(bw), roundf(bh)};
   float ux = s >= 2 ? roundf(us / 3) : us / 3;
   dq_window(ren, box, us, settings.night_menus ? 5 * ux : 3 * us);
+  win_note('M', box);
   SDL_FRect src = {c0 * 8.0f, r0 * 8.0f, tw / us, th0};
   SDL_RenderTexture(ren, tex, &src, &(SDL_FRect){box.x + padx * us, box.y + ptop * us, tw, th0 * us});
   SDL_FRect asrc = {c0 * 8.0f, ey, (c1 - c0 + 1) * 8.0f, 8};
@@ -2867,7 +3057,7 @@ static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
   float dt = v->time - last;
   last = v->time;
   for (int k = 0; k < 3; k++) {
-    if (battle_fx_told(4 + k, (long)gb.frame_count)) there[k] = 0;
+    if (battle_fx_told(4 + k)) there[k] = 0;
     else there[k] = dt < 0 || dt > 0.5f ? 1 : fminf(1, there[k] + dt * 6);
   }
   float all = battle_fx.names * fminf(1, fmaxf(0, (v->battle - 0.7f) / 0.3f)) * (1 - fminf(1, fmaxf(0, v->crumble)));
@@ -2895,6 +3085,7 @@ static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
       tries++, k = -1;
     }
     placed[np++] = p;
+    win_note('N', p);
     const uint8_t *c = colours[hp * 4 <= max ? 2 : hp * 2 <= max ? 1 : 0];
     SDL_SetTextureAlphaMod(font_tex, (Uint8)(a * a * 255));      // (the outline is eight copies: it would stay behind)
     SDL_SetTextureColorMod(font_tex, 20, 16, 28);
@@ -2944,6 +3135,7 @@ static void enemy_plates(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect 
           placed[k].y < p.y + p.h + us)
         p.y = fmaxf(m, placed[k].y - p.h - us);
     placed[np++] = p;
+    win_note('N', p);
     // drawn into its own picture, then put on the display at the card's alpha
     SDL_Texture *was = SDL_GetRenderTarget(ren);
     SDL_Rect vp;
@@ -2986,7 +3178,7 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
   }
   static SDL_FRect card_rect[HD2D_SPRITES_MAX];
   if (cards) {
-    SDL_UpdateTexture(cards, NULL, v->atlas, HD2D_ATLAS_W * 4);
+    tex_put(cards, NULL, v->atlas, HD2D_ATLAS_W * 4);
     // back to front: the enemies' line, then the party's
     int order[64], n = 0;
     for (int i = 0; i < v->sprites && n < 64; i++) order[n++] = i;
@@ -3048,7 +3240,7 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
       if (hd2d_fx_tex) SDL_SetTextureBlendMode(hd2d_fx_tex, SDL_BLENDMODE_BLEND);
     }
     if (hd2d_fx_tex) {
-      SDL_UpdateTexture(hd2d_fx_tex, NULL, v->fx_rgba, FB_W * 4);
+      tex_put(hd2d_fx_tex, NULL, v->fx_rgba, FB_W * 4);
       SDL_SetTextureScaleMode(hd2d_fx_tex, SDL_SCALEMODE_NEAREST);
       // as HD-2D: the game's picture's middle on the display's
       SDL_FRect d = {w / 2.0f - FB_W / 2.0f * bs, h / 2.0f - FB_H / 2.0f * bs, FB_W * bs, FB_H * bs};
@@ -3061,7 +3253,7 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
       if (hd2d_ui_tex) SDL_SetTextureBlendMode(hd2d_ui_tex, SDL_BLENDMODE_BLEND);
     }
     if (hd2d_ui_tex) {
-      SDL_UpdateTexture(hd2d_ui_tex, NULL, v->ui_rgba, FB_W * 4);
+      tex_put(hd2d_ui_tex, NULL, v->ui_rgba, FB_W * 4);
       SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
       SDL_SetTextureAlphaMod(hd2d_ui_tex, BATTLE_UI_ALPHA);
       battle_windows_of(ren, v, flat_project, w, h, true);
@@ -3131,7 +3323,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   }
   if (v->flat_sprites) {
     SDL_Rect rows = {0, 0, HD2D_FLAT_ATLAS_W, (v->flat_sprites + 31) / 32 * 16};
-    SDL_UpdateTexture(flat_atlas_tex, &rows, v->flat_atlas, HD2D_FLAT_ATLAS_W * 4);
+    tex_put(flat_atlas_tex, &rows, v->flat_atlas, HD2D_FLAT_ATLAS_W * 4);
   }
   // the camera, once a game frame: on the player (the middle of the player's figure), kept inside
   // the map; a map narrower than the view in its middle
@@ -3176,7 +3368,9 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     cam.cx[1] = cx, cam.cy[1] = cy, cam.px[1] = px, cam.py[1] = py;
     cam.before = cam.ok ? cam.frame : gb.frame_count, cam.frame = gb.frame_count, cam.ok = true;
   }
-  if (getenv("DWM_FLAT_TRACE")) {
+  static int flat_trace = -1;      // (asked once: this runs every picture)
+  if (flat_trace < 0) flat_trace = getenv("DWM_FLAT_TRACE") != NULL;
+  if (flat_trace) {
     static uint64_t traced = ~0ull;
     if (traced != gb.frame_count) {
       traced = gb.frame_count;
@@ -4490,6 +4684,7 @@ static void draw_game(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
     scene_drawn = hd2d_shown || present_flat(ren, w, h, &game);
     if (scene_drawn) return;
   }
+  game_picture(tex);
   SDL_Texture *border = current_border(ren);
   // with a border the picture is the SGB's 256x224 screen, the game at (48, 40) inside it
   int pw = border ? SGB_W : FB_W, ph = border ? SGB_H : FB_H;
@@ -4572,10 +4767,9 @@ static void flicker_log(SDL_Renderer *ren) {
 }
 
 static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
-  static uint8_t rgba[FB_W * FB_H * 4];
+  pictures++;
   if (start.on) start_run();
-  frame_to_rgba(gb.frame, rgba);
-  SDL_UpdateTexture(tex, NULL, rgba, FB_W * 4);
+  game_tex = tex, game_tex_stale = true;      // (made when drawn: game_picture)
   SDL_SetTextureScaleMode(tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
   int w, h;
   SDL_GetCurrentRenderOutputSize(ren, &w, &h);
@@ -4586,9 +4780,10 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
   hit_clear();
   if (start.on) start_draw(ren, tex, w, h);
   else {
-    cards_drawn = false, strip_shown = (SDL_FRect){0};
+    cards_drawn = false, strip_shown = (SDL_FRect){0}, win_seen_n = 0;
     draw_game(ren, tex, w, h);
     if (!flag.on && !menus_up()) overlays_draw(ren, w, h);
+    win_report(w, h);
     if (hd2d_shown) {
       if (flag.capture[0]) {
         flag.captured = read_to_png(ren, flag.capture);
@@ -4618,7 +4813,8 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
       static int gb_too = -1;
       if (gb_too < 0) gb_too = getenv("DWM_SHOT_GB") != NULL;
       if (gb_too) {
-        static uint8_t rgb[FB_W * FB_H * 3];
+        static uint8_t rgba[FB_W * FB_H * 4], rgb[FB_W * FB_H * 3];
+        frame_to_rgba(gb.frame, rgba);
         for (int i = 0; i < FB_W * FB_H; i++) memcpy(rgb + i * 3, rgba + i * 4, 3);
         snprintf(p, sizeof p, "%s_%05ld_gb.png", shot_every_prefix, n);
         png_write_rgb(p, rgb, FB_W, FB_H);
@@ -4727,6 +4923,10 @@ int main(int argc, char **argv) {
   bool no_resume = false, start_arg = false, asks = false;   // (asks: a test of the first run, --pick)
   const char *state_arg = NULL;
   char rom_path[1100], err[1200] = "";   // (err: the first thing wrong with the arguments, in a test run)
+#ifdef _WIN32
+  int update_code = 0;
+  if (update_first(&argc, argv, &update_code)) return update_code;
+#endif
   find_test_switches(argc, argv);
   for (int i = 1; i < argc; i++) hidden |= !strcmp(argv[i], "--hidden");
   if (hidden) test_run = test_shots = false;
@@ -4861,6 +5061,9 @@ int main(int argc, char **argv) {
   only_virtual = test_run || hidden;
 #endif
   load_settings();
+#ifdef _WIN32
+  update_open(data_dir);
+#endif
   if (hooks_arg >= 0) settings.hooks = hooks_arg;
   if (hd2d_arg >= 0) settings.hd2d = hd2d_arg;
   if (test_shots) settings.record_play = false;
@@ -4976,6 +5179,10 @@ int main(int argc, char **argv) {
   if (!replay_rec) ra_game_start(&gb, rom_md5);   // (a replay is no play)
   if (ra_user && ra_pass) ra_login(ra_user, ra_pass);
 
+  // HD-2D's shaders are set up now, before the first picture and the sound: done at HD-2D's first picture they held the
+  // game still, a quarter of a second and more the first time after an install (12-24). The driver keeps them after that
+  if (gl_context && SDL_FlushRenderer(ren) && (SDL_GL_GetCurrentContext() == gl_context || SDL_GL_MakeCurrent(SDL_GetRenderWindow(ren), gl_context))) hd2d_gl_ready();
+
   SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, AUDIO_RATE};
   SDL_AudioStream *audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
   if (audio) SDL_ResumeAudioStreamDevice(audio);
@@ -4998,6 +5205,10 @@ int main(int argc, char **argv) {
     desktop_frame();
 #endif
     while (SDL_PollEvent(&ev)) {
+      // the renderer's textures may be gone, or its place changed: every texture is sent again (tex_put)
+      if (ev.type == SDL_EVENT_RENDER_TARGETS_RESET || ev.type == SDL_EVENT_RENDER_DEVICE_RESET || ev.type == SDL_EVENT_RENDER_DEVICE_LOST ||
+          ev.type == SDL_EVENT_DID_ENTER_FOREGROUND || ev.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
+        tex_forget();
       if (menu_event(&ev)) continue;
       switch (ev.type) {
       case SDL_EVENT_QUIT: case SDL_EVENT_TERMINATING: running = false; break;
@@ -5074,8 +5285,8 @@ int main(int argc, char **argv) {
     }
     if (test_run && SDL_getenv("DWM_HELD_TRACE")) {
       static int was = -1;
-      int is = ff_halves << 2 | auto_battle | (rewind_hist != NULL) << 1;
-      if (is != was) fprintf(stderr, "switch %ld ff %d auto %d rewind %d\n", test_frames, ff_halves, auto_battle, rewind_hist != NULL);
+      int ff = ff_halves(), is = ff << 11 | ff_field << 5 | ff_battle << 4 | ff_in_battle() << 3 | auto_battle | (rewind_hist != NULL) << 1;
+      if (is != was) fprintf(stderr, "switch %ld ff %d auto %d rewind %d field %d battle %d in %d\n", test_frames, ff, auto_battle, rewind_hist != NULL, ff_field, ff_battle, ff_in_battle());
       was = is;
     }
     uint8_t joy = held.joy;
@@ -5124,7 +5335,11 @@ int main(int argc, char **argv) {
     if (watch.on) joy = watch_joy(&gb, rom);
     quick_text = quick_text || settings.instant_text;
     turbo = turbo || turbo_arg;
-    bool fast = ff_halves && !start.on;
+    static int ff_was;
+    int ff = start.on ? 0 : ff_halves();
+    bool fast = ff != 0;
+    if (ff_was && !ff) ff_off_at = now_ns();
+    ff_was = ff;
     if (rewind_mapped() != (rewind_hist != NULL)) {
       rewind_free(rewind_hist);
       rewind_hist = rewind_mapped() ? rewind_new(gb_state_size(), 48u << 20) : NULL;
@@ -5178,12 +5393,15 @@ int main(int argc, char **argv) {
     if (step < 4) avg_step += (step - avg_step) * 0.02;
     bool locked = fabs(avg_step - 1) < 0.015;
     t_prev = now;
+    // battle effects at x4 were over in a third of a second and at x8 in a sixth: they go twice as fast at most up to
+    // x4, 2.8 times at x8, 4 at x16
+    battle_fx_haste = ff > 4 ? (float)(ff / 2.0 / fmax(2, sqrt(ff / 2.0))) : 1;
     int frames;
     static double lag;        // how far the picture's own moment is behind the last game frame run, in frames
     if (fast) {
       // so many times as many, spread evenly: x1.5 at 60 Hz is two and one by turns, x2 at 120 Hz one each time. A
       // refresh counts as exactly its part of a frame where the display's rate allows (as above)
-      double times = ff_halves / 2.0, most = times > 4 ? times + 2 : fmax(3, 2 * times);
+      double times = ff / 2.0, most = times > 4 ? times + 2 : fmax(3, 2 * times);
       int n = avg_step > 0.01 ? (int)(1 / avg_step + 0.5) : 0;
       bool even = n >= 1 && fabs(avg_step * n - 1) < 0.015;
       due = fmin(due + (even ? fmax(floor(step * n + 0.5), 1) / n : step) * times, most);
@@ -5289,6 +5507,7 @@ int main(int argc, char **argv) {
       else battle_ahead_stop();
       if (whole) world_step(&gb);
       if (settings.hd2d) hd2d_scene_frame(&gb);
+      if (settings.hd2d == DISPLAY_HD2D) battle_fx_frame(&gb);
       if (hooks_mode() == HOOK_ON) keep_good_state();
       if (hooks_restart_due && !hook_c_busy()) hooks_start();
       panel_track(&gb);
@@ -5302,6 +5521,8 @@ int main(int argc, char **argv) {
       if (was_ram_enabled && !gb.ram_enabled) save_sram(false);
       was_ram_enabled = gb.ram_enabled;
       fps_frames++;
+      // a battle began or ended: this picture's other frames were counted at the other switch's speed
+      if (fast && ff_halves() != ff) frames = f + 1, due = 0;
     }
     if (frames) share_frame();
     // HD Enhanced between game frames: where this display frame falls between the last two
@@ -5350,9 +5571,12 @@ int main(int argc, char **argv) {
       fps_t = now;
     }
     if (test_frames >= replay_skip) present(ren, tex, fps);
+#ifdef _WIN32
+    update_tick();
+#endif
     // (tests: each picture, how many game frames it ran, its speed, its moment, the camera and the player as drawn)
     if (test_run && SDL_getenv("DWM_PACE_TRACE"))
-      fprintf(stderr, "pace %llu ran %d halves %d lag %.3f cam %.3f %.3f player %.3f %.3f\n", (unsigned long long)gb.frame_count, frames, ff_halves, lag, shown_x, shown_y,
+      fprintf(stderr, "pace %llu ran %d halves %d lag %.3f cam %.3f %.3f player %.3f %.3f\n", (unsigned long long)gb.frame_count, frames, ff, lag, shown_x, shown_y,
               hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_x : 0, hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_z : 0);
     if (watch.on && hd2d_scene && watch_look(&gb, rom, hd2d_scene, hd2d_shown)) running = false;
     if (shot_done) running = false;
@@ -5431,12 +5655,12 @@ JNIEXPORT jstring JNICALL Java_org_dwmthor_DwmActivity_nativeSettings(JNIEnv *en
   snprintf(t, sizeof t,
            "ff=%d\nff_speed=%d\nfilter=%d\ninteger_scale=%d\nsmooth=%d\nsgb_border=%d\nshow_fps=%d\n"
            "instant_text=%d\nrecord_play=%d\nhooks=%d\nhd2d=%d\nparty_cards=%d\nmenus=%d\nmenu_party=%d\n"
-           "item_list=%d\nrun=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\n",
-           ff_halves, settings.ff_speed, settings.filter, settings.integer_scale, settings.smooth,
+           "item_list=%d\nrun=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\nff_battle=%d\n",
+           ff_field, settings.ff_speed, settings.filter, settings.integer_scale, settings.smooth,
            settings.sgb_border, settings.show_fps, settings.instant_text, settings.record_play,
            settings.hooks == HOOKS_ALL_C ? HOOKS_ALL_C : settings.hooks == HOOK_ON, settings.hd2d, settings.party_cards,
            settings.menus, settings.menu_party, settings.item_list, settings.run, settings.seamless,
-           settings.start_screen, settings.night_menus);
+           settings.start_screen, settings.night_menus, ff_battle);
   if (share_lock) {
     SDL_LockMutex(share_lock);
     snprintf(t + strlen(t), sizeof t - strlen(t), "%s", hints_shared);
@@ -5470,6 +5694,33 @@ JNIEXPORT jintArray JNICALL Java_org_dwmthor_DwmActivity_nativeUiPalette(JNIEnv 
   jintArray out = (*env)->NewIntArray(env, 4);
   if (out) (*env)->SetIntArrayRegion(env, out, 0, 4, c);
   return out;
+}
+
+// the same into the panel's own array: it asks five times a second
+JNIEXPORT jboolean JNICALL Java_org_dwmthor_DwmActivity_nativeUiPaletteInto(JNIEnv *env, jclass cls, jintArray four) {
+  (void)cls;
+  static const uint16_t menu[4] = {0x6bff, 0x6bff, 0x021b, 0x0000};
+  if (!four || (*env)->GetArrayLength(env, four) < 4) return JNI_FALSE;
+  jint c[4];
+  for (int i = 0; i < 4; i++) {
+    uint8_t rgb[3];
+    gbc_colour(menu[i], rgb);
+    c[i] = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+  }
+  (*env)->SetIntArrayRegion(env, four, 0, 4, c);
+  return JNI_TRUE;
+}
+
+// The gate floor the game is on, for the panel's MAP tab (PanelPresentation.followFloor): gate * 256 +
+// floor, -1 off a floor, -2 while a map change runs or before the game is up.
+JNIEXPORT jint JNICALL Java_org_dwmthor_DwmActivity_nativeFloorKey(JNIEnv *env, jclass cls) {
+  (void)env, (void)cls;
+  if (!share_lock) return -2;
+  SDL_LockMutex(share_lock);
+  uint8_t change = panel_wram[0x088f], is_floor = panel_wram[0x0969], gate = panel_wram[0x0935], floor = panel_wram[0x0939];
+  SDL_UnlockMutex(share_lock);
+  if (change) return -2;
+  return is_floor ? gate << 8 | floor : -1;
 }
 
 JNIEXPORT jint JNICALL Java_org_dwmthor_DwmActivity_nativeFrame(JNIEnv *env, jclass cls) {
@@ -5517,6 +5768,7 @@ JNIEXPORT jstring JNICALL Java_org_dwmthor_DwmActivity_nativeTakeToasts(JNIEnv *
   for (int i = 0; i < panel_toast_count; i++) w += (size_t)snprintf(buf + w, sizeof buf - w, "%s\n", panel_toasts[i]);
   panel_toast_count = 0;
   SDL_UnlockMutex(share_lock);
+  if (!w) return NULL;                 // (none, as nearly every time: the panel takes null as it took "")
   return (*env)->NewStringUTF(env, buf);
 }
 

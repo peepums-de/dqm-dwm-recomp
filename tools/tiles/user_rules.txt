@@ -42,3 +42,5 @@
             6B dungeon floors 0b, 0c, 0f: steep spike mountains, as picture 6B; broad ones were turned down. A reviewer's
                wish for calmer mountains is not a defect        local/proofs/page23/Qpeaks_A_0b.png; build_heap
             7A lava and swamp go on all round the platforms (44, 4b)                    materials.txt place=round; proof
+2026-12-24  A message never stands on another window (the shop: BUY / SELL hidden)      check_windows.py
+            A shop's menus may cover the characters (the shopkeeper under the gold box): fine      not a defect

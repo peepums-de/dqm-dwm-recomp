@@ -2,6 +2,7 @@
 // The machine: start-up state, the clock, banks, the save RAM and save states.
 // Adapted from the Oracles port's engine (kirby-letsgo/oracles-decomp, GPL-3.0).
 #include "core/gb.h"
+#include "core/tick.h"
 #include "hooks/hooks.h"
 #include <stdio.h>
 #include <string.h>
@@ -139,19 +140,19 @@ void gb_reset(GB *gb) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The clock: every M-cycle steps the timer, the PPU and the APU.
-
-void gb_tick(GB *gb) {
-  timer_tick(gb);
-  int dots = gb->double_speed ? 2 : 4;
-  ppu_tick(gb, dots);
-  apu_tick(&gb->apu, dots);
-  if (link_partner.wait) link_partner_tick(gb, dots);
-  gb->cycles += (uint64_t)dots;
-  gb->mcycles++;
-}
+// The clock: every M-cycle steps the timer and the PPU and counts the APU's dots (core/tick.h).
 
 bool gb_blind;
+
+void gb_tick(GB *gb) { gb_tick_inline(gb); }
+
+void gb_apu_sync(GB *gb) {
+  int dots = gb->apu_lag;
+  if (!dots) return;
+  gb->apu_lag = 0;
+  apu_tick(&gb->apu, dots);
+}
+
 void gb_run_frame(GB *gb) {
   uint64_t limit = gb->cycles + FRAME_CYCLES * 2;
   bool lcd_on = IO(R_LCDC) & 0x80;
@@ -163,6 +164,7 @@ void gb_run_frame(GB *gb) {
     gb_step(gb);
     if (!lcd_on && (IO(R_LCDC) & 0x80)) { lcd_on = true; limit = hook_frame_end = gb->cycles + FRAME_CYCLES * 2; }
   }
+  gb_apu_sync(gb);                    // the frame's sound, for whoever plays it
 }
 
 void gb_stop(GB *gb, const char *what) {
@@ -217,6 +219,7 @@ typedef struct { char magic[4]; uint32_t version, gb_bytes, mem_bytes; } StateHe
 size_t gb_state_size(void) { return sizeof(StateHeader) + GB_STATE_BYTES + sizeof gb_mem; }
 
 void gb_state_save(GB *gb, uint8_t *out) {
+  gb_apu_sync(gb);
   gb_sync_stores(gb);
   StateHeader h = {{'D', 'W', 'M', 'S'}, STATE_VERSION, (uint32_t)GB_STATE_BYTES, (uint32_t)sizeof gb_mem};
   memcpy(out, &h, sizeof h);
@@ -239,8 +242,17 @@ bool gb_state_load(GB *gb, const uint8_t *in, size_t n) {
   memcpy(gb_mem, in + sizeof h + GB_STATE_BYTES, sizeof gb_mem);
   gb->mem = gb_mem;
   gb->hung = false;
+  gb->apu_lag = 0;                     // the state's sound unit is whole: what this one had still to run is gone with it
   gb->apu.ring_r = gb->apu.ring_w;     // no sound left over from when the state was made
   return true;
+}
+
+void gb_copy_lean(GB *to, const GB *from) {
+  size_t a = offsetof(GB, framebuffer), b = offsetof(GB, frame_ready);
+  size_t c = offsetof(GB, apu) + offsetof(Apu, ring), d = offsetof(GB, apu) + offsetof(Apu, ring_w);
+  memcpy(to, from, a);
+  memcpy((uint8_t *)to + b, (const uint8_t *)from + b, c - b);
+  memcpy((uint8_t *)to + d, (const uint8_t *)from + d, sizeof(GB) - d);
 }
 
 bool gb_call(GB *gb, uint16_t addr, uint64_t max_mcycles) {
@@ -261,5 +273,6 @@ bool gb_call(GB *gb, uint16_t addr, uint64_t max_mcycles) {
   }
   hook_c_suppress(-1);
   gb->ime = ime;
+  gb_apu_sync(gb);
   return done;
 }

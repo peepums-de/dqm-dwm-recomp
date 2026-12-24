@@ -11,8 +11,11 @@ void (*bus_write_watch)(GB *gb, uint16_t a, uint8_t v);
 
 static inline uint8_t rom_read(const GB *gb, uint16_t a) {
   if (a < 0x4000) return gb->rom[a];
+  // the bank wraps at the image's size: a mask when that is a power of two (every real cartridge),
+  // not a division on each read
   uint32_t banks = (uint32_t)(gb->rom_size / 0x4000);
-  return gb->rom[((gb->rom_bank % banks) << 14) | (a & 0x3fff)];
+  uint32_t bank = (banks & (banks - 1)) ? gb->rom_bank % banks : gb->rom_bank & (banks - 1);
+  return gb->rom[(bank << 14) | (a & 0x3fff)];
 }
 
 uint8_t bus_read(GB *gb, uint16_t a) {

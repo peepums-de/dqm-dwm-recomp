@@ -1,4 +1,5 @@
-// The sound unit. From the Oracles port's engine (kirby-letsgo/oracles-decomp, GPL-3.0), unchanged.
+// The sound unit. From the Oracles port's engine (kirby-letsgo/oracles-decomp, GPL-3.0); apu_tick takes
+// spans of dots at once here, with the same results.
 #include "core/apu.h"
 #include "core/gb.h"
 #include <string.h>
@@ -123,32 +124,59 @@ static void emit_sample(Apu *apu) {
   apu->ring_w++;
 }
 
+// A channel's timer over n dots (n >= 1): down by one each dot, and on the dot it reaches zero (or at
+// once when it is there already) it starts again from `period`. Returns how often it ran out.
+static inline int timer_run(int *timer, int n, int period) {
+  int t = *timer;
+  if (t > n) { *timer = t - n; return 0; }
+  if (t < 1) t = 1;
+  n -= t;
+  if (n < period) { *timer = period - n; return 1; }
+  if (period < 1) { *timer = period; return 1 + n; }   // (no register value gives this: every dot)
+  *timer = period - n % period;
+  return 1 + n / period;
+}
+
+// Every dot each channel's timer goes down, the frame sequencer's counter goes up and so does the
+// sample clock. Between a frame sequencer step and a sample, and the next of either, those are the
+// only things that happen, so such a span of dots is taken whole: the timers by how often they ran
+// out in it, then the frame sequencer if its step is on the span's last dot, then the sample if it is.
+// (Whether the dots count at all, gb_blind, is asked when they pass: gb_tick, core/tick.h.)
 void apu_tick(Apu *apu, int dots) {
-  if (gb_blind) return;
-  for (int d = 0; d < dots; d++) {
+  while (dots > 0) {
+    // no span is longer than the dots between two samples (88: so `acc` stays far inside 32 bits)
+    int n = dots < 4194304 / APU_SAMPLE_RATE + 1 ? dots : 4194304 / APU_SAMPLE_RATE + 1;
+    uint32_t acc = apu->sample_acc + (uint32_t)n * APU_SAMPLE_RATE;
+    if (acc >= 4194304) {             // a sample within the span: up to its dot first
+      n = (int)((4194304 - apu->sample_acc + APU_SAMPLE_RATE - 1) / APU_SAMPLE_RATE);
+      acc = apu->sample_acc + (uint32_t)n * APU_SAMPLE_RATE;
+    }
     if (apu->power) {
+      int to_step = 8192 - apu->fs_counter;
+      if (to_step >= 1 && to_step < n) { n = to_step; acc = apu->sample_acc + (uint32_t)n * APU_SAMPLE_RATE; }
       for (int i = 0; i < 2; i++) {
         Square *s = &apu->sq[i];
-        if (--s->timer <= 0) { s->timer = (2048 - s->freq) * 4; s->duty_pos = (s->duty_pos + 1) & 7; }
+        int k = timer_run(&s->timer, n, (2048 - s->freq) * 4);
+        if (k) s->duty_pos = (s->duty_pos + k) & 7;
       }
       Wave *w = &apu->wave;
-      if (--w->timer <= 0) {
-        w->timer = (2048 - w->freq) * 2;
-        w->pos = (w->pos + 1) & 31;
+      int k = timer_run(&w->timer, n, (2048 - w->freq) * 2);
+      if (k) {
+        w->pos = (w->pos + k) & 31;
         uint8_t b = apu->regs[0x20 + (w->pos >> 1)];
         w->sample = (w->pos & 1) ? (b & 0x0f) : (b >> 4);
       }
-      Noise *n = &apu->noise;
-      if (--n->timer <= 0) {
-        n->timer = noise_divisor[n->divisor_code] << n->clock_shift;
-        uint16_t x = (n->lfsr ^ (n->lfsr >> 1)) & 1;
-        n->lfsr = (n->lfsr >> 1) | (x << 14);
-        if (n->width7) n->lfsr = (n->lfsr & ~(1 << 6)) | (x << 6);
+      Noise *ns = &apu->noise;
+      for (k = timer_run(&ns->timer, n, noise_divisor[ns->divisor_code] << ns->clock_shift); k > 0; k--) {
+        uint16_t x = (ns->lfsr ^ (ns->lfsr >> 1)) & 1;
+        ns->lfsr = (ns->lfsr >> 1) | (x << 14);
+        if (ns->width7) ns->lfsr = (ns->lfsr & ~(1 << 6)) | (x << 6);
       }
-      if (++apu->fs_counter == 8192) { apu->fs_counter = 0; frame_sequencer(apu); }
+      if ((apu->fs_counter += n) == 8192) { apu->fs_counter = 0; frame_sequencer(apu); }
     }
-    apu->sample_acc += APU_SAMPLE_RATE;
-    if (apu->sample_acc >= 4194304) { apu->sample_acc -= 4194304; emit_sample(apu); }
+    apu->sample_acc = acc;
+    if (acc >= 4194304) { apu->sample_acc -= 4194304; emit_sample(apu); }
+    dots -= n;
   }
 }
 
@@ -160,6 +188,13 @@ uint8_t apu_read(Apu *apu, uint8_t r) {
            (apu->wave.enabled ? 4 : 0) | (apu->noise.enabled ? 8 : 0);
   }
   return apu->regs[i] | read_mask[i];
+}
+
+// apu_read of every register, $ff10-$ff3f
+void apu_read_all(Apu *apu, uint8_t *out) {
+  for (int i = 0; i < 0x20; i++) out[i] = apu->regs[i] | read_mask[i];
+  out[0x16] = apu_read(apu, 0x26);
+  memcpy(out + 0x20, apu->regs + 0x20, 0x10);
 }
 
 void apu_write(Apu *apu, uint8_t r, uint8_t v) {

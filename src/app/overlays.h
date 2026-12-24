@@ -105,6 +105,7 @@ static void minimap_draw(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   // the Game Boy's own picture has the party's rows at its bottom: above them where the two meet
   if (!scene_drawn && r.x < game->x + game->w) r.y = fminf(r.y, game->y + game->h * 15 / 18 - ch);
   if (scene_drawn && SDL_HasRectIntersectionFloat(&r, &strip_shown)) r.y = strip_shown.y - 3 * u - ch;
+  win_note('m', r);
   dq_window(ren, r, u * 0.9f, 7 * u);
   char t[24];
   snprintf(t, sizeof t, "Gate %d", m.gate);
@@ -177,19 +178,21 @@ static void auto_shape(SDL_Renderer *ren, float x, float y, float s, float fat, 
 }
 
 // the fast forward card: in the corner, or left of the party cards when they are there. Its speed while it runs, x1
-// for a second when it is turned off, else no card (12-23, the user)
+// for a second when the game goes back to its own speed, else no card (12-23, the user)
 static void ff_card(SDL_Renderer *ren, int w, int h) {
-  if (!ff_halves && (!ff_off_at || now_ns() - ff_off_at >= 1000000000ull)) return;
+  int now = ff_halves();
+  if (!now && (!ff_off_at || now_ns() - ff_off_at >= 1000000000ull)) return;
   if (!ensure_font(ren)) return;
   float u = overlay_unit(h), m = 8 * u, s = 9 * u;
   char t[8];
-  int v = ff_halves ? ff_halves : 2;
+  int v = now ? now : 2;
   snprintf(t, sizeof t, v & 1 ? "x%d.5" : "x%d", v / 2);
   float tw = strlen(t) * 9 * u, cw = tw + s * 1.5f + 17 * u, ch = 20 * u;
   SDL_FRect r = {w - m - cw - (cards_drawn ? 105 * u : 0), m, cw, ch};
+  win_note('F', r);
   dq_window(ren, r, u * 0.9f, 7 * u);
   SDL_FColor c = {TH.head[0] / 255.0f, TH.head[1] / 255.0f, TH.head[2] / 255.0f, 1};
-  ff_heads(ren, r.x + (ff_halves ? 7 : 10) * u, r.y + (ch - s) / 2, s, 0, c, ff_halves ? 2 : 1);
+  ff_heads(ren, r.x + (now ? 7 : 10) * u, r.y + (ch - s) / 2, s, 0, c, now ? 2 : 1);
   ink(font_tex, TH.ink);
   card_text(ren, t, r.x + cw - 7 * u, r.y + (ch - 9 * u) / 2, 9 * u, true);
   SDL_SetTextureColorMod(font_tex, 255, 255, 255);
@@ -216,9 +219,10 @@ static void battle_switches(SDL_Renderer *ren, int w, int h, const SDL_FRect *ga
   if (!scene_drawn && x < game->x + game->w) y = fminf(y, game->y + game->h * 12 / 18 - 2 * ph - 6 * u);
   for (int i = 0; i < 2; i++, y += ph + 4 * u) {
     SDL_FRect r = {x, y, pw, ph};
-    bool on = i ? auto_battle : ff_halves != 0;
+    bool on = i ? auto_battle : ff_battle;
     SDL_FColor dark = {0.05f, 0.05f, 0.08f, on ? 1 : 0.7f}, light = {1, 1, 1, on ? 1 : 0.92f}, sym = on ? dark : light;
     float t = fmaxf(1, u * 0.8f);
+    win_note('X', r);
     switch_rect[switches] = r, switch_act[switches++] = acts[i];
     if (on) round_rect(ren, r, 5 * u, (SDL_FColor){0.98f, 0.77f, 0.20f, 1}), round_ring(ren, r, 5 * u, t * 1.5f, dark);
     else round_ring(ren, grow(r, t), 5 * u + t, t * 3.4f, dark), round_ring(ren, r, 5 * u, t * 1.4f, light);

@@ -5,7 +5,10 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.graphics.RecordingCanvas;
 import android.graphics.RectF;
+import android.graphics.RenderNode;
+import android.os.Build;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -35,20 +38,23 @@ final class GameUi {
     private static Bitmap atlas;
     private static byte[] tiles;
     private static int[] palette;
+    private static final int[] asked = new int[4];     // (the panel asks five times a second: no new array each time)
+    static int epoch;                       // counts the times the tiles' colours changed (a TileView's recording)
 
     // Reads the tiles (once) and the colours (they follow the screen filter). True when the picture
     // changed and pages need drawing again.
     static boolean load() {
-        int[] pal;
         try {
             if (tiles == null) tiles = DwmActivity.nativeUiTiles();
-            pal = DwmActivity.nativeUiPalette();
+            if (!DwmActivity.nativeUiPaletteInto(asked)) return false;
         } catch (UnsatisfiedLinkError e) {
             return false;
         }
-        if (tiles == null || tiles.length < ATLAS_W * ATLAS_H || pal == null || pal.length < 4) return false;
-        if (atlas != null && Arrays.equals(pal, palette)) return false;
+        if (tiles == null || tiles.length < ATLAS_W * ATLAS_H) return false;
+        if (atlas != null && Arrays.equals(asked, palette)) return false;
+        int[] pal = asked.clone();
         palette = pal;
+        epoch++;
         cream = 0xff000000 | pal[1];
         orange = 0xff000000 | pal[2];
         black = 0xff000000 | pal[3];
@@ -135,6 +141,9 @@ final class GameUi {
     // --- a page ------------------------------------------------------------------------------------
 
     interface Op { void draw(Canvas c, Draw d); }
+
+    // an Op that draws by Draw.frame: the only kind a step of the sprites changes
+    interface Moving extends Op { }
 
     // what an Op draws with: where the page's (0,0) is on the view, and the sprites' frame
     static final class Draw {
@@ -261,9 +270,17 @@ final class GameUi {
         void sprite(int x, int y, Bitmap[] frames, boolean animate, int zoom) {
             if (frames == null || frames.length == 0) return;
             grow(y + frames[0].getHeight() * zoom);
-            if (animate && frames.length > 1) animated = true;
+            if (animate && frames.length > 1) {
+                animated = true;
+                Moving m = (c, d) -> {
+                    Bitmap b = frames[d.frame % frames.length];
+                    d.bitmap(c, b, x, y, b.getWidth() * zoom, b.getHeight() * zoom, false);
+                };
+                ops.add(m);
+                return;
+            }
             ops.add((c, d) -> {
-                Bitmap b = frames[animate ? d.frame % frames.length : 0];
+                Bitmap b = frames[0];
                 d.bitmap(c, b, x, y, b.getWidth() * zoom, b.getHeight() * zoom, false);
             });
         }
@@ -310,6 +327,7 @@ final class GameUi {
         void setPage(Page p) {
             boolean taller = page == null || p == null || p.height != page.height;
             page = p;
+            if (still != null) still.forget();
             if (taller) requestLayout();
             invalidate();
         }
@@ -338,8 +356,15 @@ final class GameUi {
             if (page == null || !ready()) return;
             draw.ox = originX();
             draw.oy = S;
+            if (Build.VERSION.SDK_INT >= 29 && page.animated && c.isHardwareAccelerated()) {
+                if (still == null) still = new Still();
+                still.draw(c, page, draw, getWidth(), getHeight());
+                return;
+            }
             for (Op op : page.ops) op.draw(c, draw);
         }
+
+        private Still still;
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
@@ -371,6 +396,86 @@ final class GameUi {
                 default:
                     return true;
             }
+        }
+    }
+
+    // A page with sprites is drawn again at each of their steps, 3.7 times a second, and all that changes
+    // is the sprites: a thousand tiles and more went through Java for it every time. From Android 10 the
+    // ops that can't change (every Op but a Moving one) are recorded once, each run of them into a render
+    // node, and a step draws those recordings and the sprites in the page's own order: the same drawing
+    // calls in the same order on the same kind of canvas. The recording is made again when the page, its
+    // size or place, or the tiles' colours change, or the system dropped it.
+    @android.annotation.TargetApi(29)
+    private static final class Still {
+        private final ArrayList<Object> parts = new ArrayList<>();      // a RenderNode (a run of still ops) or a Moving op
+        private final ArrayList<Integer> inks = new ArrayList<>();      // the paint's colour as each part starts
+        private Page page;
+        private int ops, epoch, w, h, inkAfter;
+        private float ox, oy;
+
+        void draw(Canvas c, Page p, Draw d, int w, int h) {
+            boolean kept = p == page && p.ops.size() == ops && epoch == GameUi.epoch && w == this.w && h == this.h
+                    && ox == d.ox && oy == d.oy;
+            for (int i = 0; kept && i < parts.size(); i++)
+                if (parts.get(i) instanceof RenderNode && !((RenderNode) parts.get(i)).hasDisplayList()) kept = false;
+            if (!kept) {
+                int ink = d.paint.getColor();
+                record(p, d, w, h);
+                d.paint.setColor(ink);
+            }
+            for (int i = 0; i < parts.size(); i++) {
+                Object o = parts.get(i);
+                // (the paint as the ops before left it, the first one's as the last drawing did: a bitmap
+                // is drawn with the paint's alpha)
+                if (i > 0) d.paint.setColor(inks.get(i));
+                if (o instanceof RenderNode) c.drawRenderNode((RenderNode) o);
+                else ((Op) o).draw(c, d);
+            }
+            d.paint.setColor(inkAfter);
+        }
+
+        void forget() {
+            parts.clear();
+            inks.clear();
+            page = null;
+        }
+
+        private void record(Page p, Draw d, int w, int h) {
+            forget();                                   // (kept only when all of it was recorded)
+            RenderNode node = null;
+            RecordingCanvas rc = null;
+            try {
+                for (Op op : p.ops) {
+                    if (op instanceof Moving) {
+                        if (node != null) {
+                            node.endRecording();
+                            node = null;
+                        }
+                        parts.add(op);
+                        inks.add(d.paint.getColor());
+                        continue;                       // (it leaves the paint's colour as it was)
+                    }
+                    if (node == null) {
+                        node = new RenderNode("panel");
+                        node.setPosition(0, 0, w, h);
+                        node.setClipToBounds(false);    // the view's own clip is all there was
+                        rc = node.beginRecording();
+                        parts.add(node);
+                        inks.add(d.paint.getColor());
+                    }
+                    op.draw(rc, d);
+                }
+            } finally {
+                if (node != null) node.endRecording();
+            }
+            inkAfter = d.paint.getColor();
+            page = p;
+            ops = p.ops.size();
+            epoch = GameUi.epoch;
+            this.w = w;
+            this.h = h;
+            ox = d.ox;
+            oy = d.oy;
         }
     }
 

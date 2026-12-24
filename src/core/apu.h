@@ -40,6 +40,7 @@ typedef struct Apu {
 void apu_reset(Apu *apu);
 void apu_tick(Apu *apu, int dots);
 uint8_t apu_read(Apu *apu, uint8_t r);
+void apu_read_all(Apu *apu, uint8_t *out);
 void apu_write(Apu *apu, uint8_t r, uint8_t v);
 uint32_t apu_samples_available(const Apu *apu);
 uint32_t apu_read_samples(Apu *apu, int16_t *out, uint32_t max_frames);

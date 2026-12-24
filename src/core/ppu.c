@@ -1,6 +1,7 @@
 // The PPU's timing: modes, LY, STAT interrupts, and when each line is drawn.
 // Adapted from the Oracles port's engine (kirby-letsgo/oracles-decomp, GPL-3.0).
 #include "core/gb.h"
+#include "core/tick.h"
 #include <string.h>
 
 static void set_mode(GB *gb, uint8_t mode) {
@@ -66,6 +67,11 @@ static int mode3_length(const GB *gb) {
 
 void ppu_tick(GB *gb, int dots) {
   if (!(IO(R_LCDC) & 0x80)) return;
+  if (ppu_quiet_span(gb, gb->ppu_dot + dots)) { gb->ppu_dot += dots; return; }
+  ppu_tick_dots(gb, dots);
+}
+
+void ppu_tick_dots(GB *gb, int dots) {
   for (int i = 0; i < dots; i++) {
     if (++gb->ppu_dot == (gb->first_line_after_enable ? 452 : 456)) {
       gb->ppu_dot = 0;

@@ -48,7 +48,8 @@ on any recent Android device. There is a Windows version too. macOS and Linux ar
 - **Battles in widescreen** (HD Enhanced): the monsters as standing cards with their attacks and
   hits animated, each enemy's name above it, on the game's own plain background.
 - **Battle effects** (HD-2D): spells, breaths and slashes drawn anew in the 3D scene, with light on the ground and
-  a moving camera. A monster of yours that falls is shown as a coffin until it is revived.
+  a moving camera. Beat, Defeat, Sacrifice, HighJump, K.O.Dance, LegSweep and BigTrip have effects too, where the
+  original shows none. A monster of yours that falls is shown as a coffin until it is revived.
 - **People stay where they belong**: people on the next screen keep moving before you reach them,
   and nobody is left behind in two places at once during a scene.
 - **Smooth movement** between the game's frames.
@@ -62,8 +63,8 @@ on any recent Android device. There is a Windows version too. macOS and Linux ar
 - **Whole bag at once** in the item list, sorted by number, name or most held (Select).
 - **Hold B to run.**
 - **Instant text** (hold L1, or always on) and **turbo A** (R1).
-- **Fast forward** (L2: 1.5, 2 and 4 times as fast, then off), with a card that shows the speed. In a battle L2 turns it on
-  and off, at a speed of its own (Settings: Battle fast fwd).
+- **Fast forward** (L2: 1.5, 2 and 4 times as fast, then off), with a card that shows the speed. Battles have
+  their own: there L2 turns it on and off, at the speed in Settings (Battle fast fwd), and neither changes the other.
 - **Auto battle** (R2 turns it on and off, in a battle): FIGHT is chosen for you each round. Two icons in the corner
   show whether it and fast forward are on.
 - **Minimap** of the gate floor in the lower right (Settings: Minimap). On by default on devices with one screen.
@@ -122,8 +123,11 @@ deleting or replacing the program's folder leaves them alone.
 
 ## Updates
 
-**Windows** has no update check. Download new versions from the
-[release page](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest) and replace the old folder.
+**Windows** (0.2.1 and later): the game checks this repository's releases when it starts, at most every 6 hours, and
+offers each new version with its notes on the start screen. Choose **Update**, then **Install**: it downloads the zip,
+checks it against GitHub's checksum, saves your place and opens again as the new version. If the new version doesn't
+start, the old one comes back. You can also check by hand: **Settings → Updates**. From 0.2 or earlier, download the zip
+from the [release page](https://github.com/peepums-de/dqm-dwm-recomp/releases/latest) once and replace the old folder.
 
 **Android:** the app checks this repository's releases when it starts and offers each new version with its notes.
 Tap **Update** to download and install it; your saves stay where they are. You can also check by hand:

@@ -142,6 +142,11 @@ typedef struct {
   int props;
   struct { int16_t x, z, w, h, id; } prop[256];
   uint32_t props_version;
+  // A gate floor's treasure boxes, from the game's list of them (12-24): the red chest (make_chest.py) in place of
+  // its sprite, open: its lid up. chest_rgb: the chest's colours as this display shows them.
+  int chests;
+  struct { int16_t x, z; bool open; } chest[8];
+  uint32_t chest_version, chest_rgb[16];
   bool bare;                    // the map's ground is a hollow in a prop's picture (08's roots): nothing under or round it, no sides
   // a gate floor's walls that are things standing in rows (materials.txt gate=, 12-23, round 23): a 16 x 16
   // block each (its top-left), a round column (form HD2D_HEAP_DRUM: its top's picture at tx, tz, its shaft's
@@ -343,6 +348,8 @@ enum { HD2D_PROP_FLAME = 1, HD2D_PROP_GLOW = 2, HD2D_PROP_WALL = 3, HD2D_PROP_FI
        HD2D_PROP_ROCK = 16 /* as _FIGURE, lighter on the side to the sun: Hd2dScene.heap */, HD2D_PROP_DEEP = 17 };   // as HD2D_PROP_FIGURE, casting none (4f's candelabra: dashes on its dark stone; 12-22 round 20)
 typedef struct { float x, y, z, u, v, nx, ny, nz; uint32_t rgb; } Hd2dPropVert;
 const Hd2dPropVert *hd2d_prop_mesh(int id, int *n);
+enum { HD2D_CHEST_COLOUR = 0x1000000 };   // added to a vertex's rgb: it is a number of Hd2dScene.chest_rgb
+int hd2d_chest_prop(bool open);    // the chest's mesh
 bool hd2d_prop_stood_on(int id);   // whether a figure stands on it (its json's "tops")
 // how high the ground under a picture pixel is (Hd2dScene.oblique; 0 on other maps)
 float hd2d_lift_at(const Hd2dScene *v, float x, float z);

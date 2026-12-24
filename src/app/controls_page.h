@@ -259,12 +259,17 @@ static void controls_draw(SDL_Renderer *ren, int w, int h) {
 #include "app/desktop_pages.h"
 #endif
 #include "app/states_page.h"
+#include "app/update_page.h"
 
 // --- keys, mouse and touch on the menus --------------------------------------------------------------------------------
 
 static bool login_up(void) {
 #ifdef DESKTOP
+#ifdef _WIN32
+  return lpage.on || upage.on;
+#else
   return lpage.on;
+#endif
 #else
   return false;
 #endif
@@ -273,6 +278,9 @@ static bool menus_up(void) { return cpage.on || xpage.on || spage.on || start.on
 
 // the pages over SETTINGS and the start screen take the buttons first
 static bool pages_input(uint8_t pressed) {
+#ifdef _WIN32
+  if (upage.on) { update_page_input(pressed); return true; }
+#endif
   if (cpage.on) controls_input(pressed);
   else if (xpage.on) states_input(pressed);
 #ifdef DESKTOP
@@ -287,6 +295,9 @@ static void pages_draw(SDL_Renderer *ren, int w, int h) {
 #ifdef DESKTOP
   login_draw(ren, w, h);
 #endif
+#ifdef _WIN32
+  update_page_draw(ren, w, h);
+#endif
 }
 
 static bool mouse_point(float x, float y) {
@@ -294,6 +305,9 @@ static bool mouse_point(float x, float y) {
   for (int i = hit_count - 1; i >= 0; i--) {
     if (!SDL_PointInRectFloat(&at, &hits[i].r)) continue;
     int id = hits[i].id;
+#ifdef _WIN32
+    if (upage.on) { upage.sel = id; return true; }
+#endif
     if (cpage.on) {
       if (cpage.ask) cpage.ask_sel = id;
       else if (!cpage.wait) cpage.sel = id, cpage.col = hits[i].col;
@@ -362,7 +376,7 @@ static bool menu_event(SDL_Event *ev) {
     if (ev->button.button == SDL_BUTTON_RIGHT) { menu_keys |= JOY_B; return true; }
     if (ev->button.button != SDL_BUTTON_LEFT) return true;
     SDL_ConvertEventToRenderCoordinates(app_ren, ev);
-    if (mouse_point(ev->button.x, ev->button.y) || (start.on && start.phase == START_TITLE && !spage.on && !cpage.on)) menu_keys |= JOY_A;
+    if (mouse_point(ev->button.x, ev->button.y) || (start.on && start.phase == START_TITLE && !spage.on && !cpage.on && !login_up())) menu_keys |= JOY_A;
     return true;
   case SDL_EVENT_KEY_DOWN: break;
   default: return false;
@@ -406,7 +420,7 @@ static bool menu_event(SDL_Event *ev) {
   }
   if (!up) return false;
   if (sc == SDL_SCANCODE_BACKSPACE && (!j || !key_own)) j = JOY_B;
-  if (!j && start.on && start.phase == START_TITLE && !spage.on && !cpage.on) j = JOY_A;   // "any button"
+  if (!j && start.on && start.phase == START_TITLE && !spage.on && !cpage.on && !login_up()) j = JOY_A;   // "any button"
   menu_keys |= (uint8_t)j;
   return j != 0;
 }

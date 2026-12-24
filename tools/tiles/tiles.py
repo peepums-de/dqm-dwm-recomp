@@ -66,7 +66,7 @@
 # then MATERIAL=TILES groups; a tile is BTT in hex, B the video memory bank, TT the tile number,
 # and A-B is a range. A tileset listed with nothing after it has none of them (solid tiles are
 # walls, walkable ones floor). Tilesets not listed fall back to the colour rules.
-import collections, glob, os, sys
+import collections, glob, json, os, sys
 sys.path.insert(0, os.path.dirname(__file__))
 from tiledump import Dump, rgb, TW, TH
 
@@ -458,7 +458,7 @@ def header():
     def f(x):
         s = ("%.3f" % x).rstrip("0").rstrip(".")
         return "0" if s in ("-0", "") else s + ("f" if "." in s else "")
-    first, prows, masks = 0, [], []
+    first, prows, masks, seen, ids = 0, [], [], {}, []
     for i, (name, p) in enumerate(props):
         if p.get("cut", True) and p.get("mask"):
             W, H = p["w"] * 8, p["h"] * 8
@@ -481,17 +481,22 @@ def header():
             for j in range(0, len(vals), 12): masks.append("  " + ", ".join("0x%04x" % v for v in vals[j:j + 12]) + ",")
             masks.append("};")
             p["_keys"] = "hd2d_prop_keys_%d" % i
-        out.append("  // %s" % name)
-        for v in p["verts"]:
+        if p.get("id"): ids.append("HD2D_%s = %d" % (name.upper(), i))
+        # (a mesh another prop has already: the chests, one a tileset)
+        same = json.dumps(p["verts"])
+        new = same not in seen
+        at = seen.setdefault(same, first)
+        if new: out.append("  // %s" % name)
+        for v in p["verts"] if new else []:
             out.append("  {%s, 0x%06x}," % (", ".join(f(x) for x in v[:8]), v[8]))
         bank, entry = (int(x, 16) for x in p["tileset"].split(":"))
         prows.append("  {0x%02x, 0x%02x, 0x%03x, %d, %d, %d, %d, %d, %d, %d, %d, %s, %s},   // %s" % (
             bank, entry, ANYKEY.get(p["anchor"]) or int(p["anchor"], 16), p["w"], p["h"], {"pave": 1, "plain": 2, "none": 3, "beside": 4}.get(p.get("ground", "pave"), 0), bool(p.get("cut", True)), p.get("ground") == "wall", int(p.get("tops", True)),
-            first, len(p["verts"]), p.get("_mask", "NULL"), p.get("_keys", "NULL"), name))
-        first += len(p["verts"])
+            at, len(p["verts"]), p.get("_mask", "NULL"), p.get("_keys", "NULL"), name))
+        if new: first += len(p["verts"])
     if not props: out.append("  {0, 0, 0, 0, 0, 0, 0, 0, 0},")
     out += ["};"] + masks + ["static const Hd2dProp hd2d_props[] = {"] + (prows or ["  {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL},"])
-    out += ["};", "", "#endif", ""]
+    out += ["};"] + (["enum { %s };   // props the scene places itself" % ", ".join(ids)] if ids else []) + ["", "#endif", ""]
     open(os.path.join(ROOT, "src/hd2d/materials.h"), "w").write("\n".join(out))
     print("%d tilesets, %d tiles, %d models, %d props (%d triangles)" % (len(rows), len(data), len(models), len(props), first // 3))
 

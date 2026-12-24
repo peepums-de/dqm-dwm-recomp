@@ -16,6 +16,7 @@
 #include "hd2d/battle_fx.h"
 #include "app/avatar.h"
 #include "hd2d/materials.h"
+#include "hd2d/chest_art.h"
 #include "hd2d/world.h"
 #include "hooks/hooks.h"
 #include <math.h>
@@ -24,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "hd2d/env_once.h"
 
 enum {
   W_BG_ATTRS = 0xc200, W_BG_TILES = 0xc300, W_BG_PALS = 0xc797, W_OB_PALS = 0xc7d7,
@@ -468,6 +470,7 @@ const Hd2dPropVert *hd2d_prop_mesh(int id, int *n) {
   *n = (int)hd2d_props[id].count;
   return &hd2d_prop_verts[hd2d_props[id].first];
 }
+int hd2d_chest_prop(bool open) { return open ? HD2D_CHEST_OPEN : HD2D_CHEST_SHUT; }
 bool hd2d_prop_stood_on(int id) { return id >= 0 && id < (int)(sizeof hd2d_props / sizeof hd2d_props[0]) && hd2d_props[id].tops; }
 
 // What a figure stands on where a prop is (a throne's walkable seat: the game lets you walk there,
@@ -5275,7 +5278,9 @@ static void soften_haze(Hd2dScene *v) {
   }
 }
 
+static void chest_colours(Hd2dScene *v, Hd2dColour colour);
 static void build_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) {
+  chest_colours(v, colour);
   bool light = light_on(gb);     // (then the map in the palettes the registers have)
   int W = v->w, H = v->h, TWm = W / 8, THm = H / 8;
   static uint8_t px[2][256][64];
@@ -6548,8 +6553,45 @@ static int whole_at_edge(GB *gb, RawSprite *raw, int n, int cam_x, int cam_y) {
   return n;
 }
 
+// A gate floor's treasure boxes (12-24): the game draws them as sprites, tiles $18-$1f in palette 0, whose shut
+// picture reads as half open. Both HD displays draw the red chest there from the game's own list (four bytes a
+// box: flags, contents or the frames an opened one has left, column, row): shut, open while its lid is up (the
+// message, or a full bag), then blinking out, slower than the game's every other frame.
+enum { W_TREASURES = 0xd793, TREASURE_BOX = 0x78, TREASURE_OPENED = 0x80, TREASURE_LID_UP = 0x20 };
+static bool chest_sprite(GB *gb, uint8_t tile, uint8_t attr) { return tile >= 0x18 && tile < 0x20 && !(attr & 7) && rd(gb, W_CUR_MAP_IS_FLOOR); }
+static void floor_chests(Hd2dScene *v, GB *gb) {
+  typeof(v->chest[0]) now[8];
+  memset(now, 0, sizeof now);
+  int n = 0;
+  for (int i = 0; i < 8 && rd(gb, W_CUR_MAP_IS_FLOOR); i++) {
+    uint16_t e = (uint16_t)(W_TREASURES + i * 4);
+    uint8_t f = rd(gb, e), left = rd(gb, (uint16_t)(e + 1));
+    if (f == 0xff) break;
+    if (!(f & TREASURE_BOX) || ((f & TREASURE_OPENED) && (!left || (left <= 16 && !(left & 4))))) continue;
+    int x = rd(gb, (uint16_t)(e + 2)) * 16, z = rd(gb, (uint16_t)(e + 3)) * 16;
+    if (x + 16 > v->w || z + 16 > v->h) continue;
+    now[n].x = (int16_t)x, now[n].z = (int16_t)z, now[n++].open = (f & (TREASURE_OPENED | TREASURE_LID_UP)) != 0;
+  }
+  if (n == v->chests && !memcmp(now, v->chest, sizeof now)) return;
+  memcpy(v->chest, now, sizeof now);
+  v->chests = n;
+  v->chest_version++;
+}
+static void chest_colours(Hd2dScene *v, Hd2dColour colour) {
+  uint32_t rgb[CHEST_COLOURS];
+  for (int i = 0; i < CHEST_COLOURS; i++) {
+    uint8_t c[3];
+    colour(chest_colour[i], c);
+    rgb[i] = (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
+  }
+  if (!memcmp(rgb, v->chest_rgb, sizeof rgb)) return;
+  memcpy(v->chest_rgb, rgb, sizeof rgb);
+  v->props_version++, v->chest_version++;
+}
+
 static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *lists, int nlists, Hd2dColour colour) {
   v->sprites = 0;
+  floor_chests(v, gb);
   memset(v->atlas, 0, sizeof v->atlas);
   script_hops(gb);
   // sprites are switched off mid-frame for the status bar, so LCDC after the frame says off
@@ -6560,6 +6602,7 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
     for (int i = 0; i < lists[l].count && n < HD2D_SPRITES_MAX; i++) {
       const uint8_t *e = &lists[l].oam[i * 4];
       if (e[0] == 0 || e[0] >= 160 || e[1] == 0 || e[1] >= 168) continue;
+      if (chest_sprite(gb, e[2], e[3])) continue;
       int sx = e[1] - 8, sy = e[0] - 16;
       if (lists[l].screen) {
         if (sy >= SCREEN_H) continue;                          // the status bar's
@@ -6718,8 +6761,11 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
       if (v->mound_at[b].x == bx && v->mound_at[b].z == bz) leaf[i] = HD2D_FOLIAGE_MAX + b;
   }
   // the water in front of each figure (the first row of it within REFL_REACH of its feet, under its
-  // middle or either side of it: at a bank's edge, not a tile back), where its reflection starts
-  enum { REFL_REACH = 16 };
+  // middle or either side of it: at a bank's edge, not a tile back), where its reflection starts.
+  // Whoever stands behind a pool's rim or a bank, a tile deep, is mirrored over it; its feet go up and down a pixel
+  // or two as it moves on the spot, so the reach is well clear of a whole tile either way (12-24: it was 16, and the
+  // party behind 14's pool were mirrored on one step of their animation and not on the next, one and then another)
+  enum { REFL_REACH = 20, REFL_OPEN = 12 };   // (over a rim or a bank; over open floor)
   for (int i = 0; i < n; i++) {
     water_z[i] = -1;
     if (parent[i] != i || foot[i] <= 0) continue;
@@ -6729,6 +6775,7 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
         int x = mid + dx;
         if (x >= 0 && x < v->w && v->rgba[z * v->w + x] >> 24 == HD2D_MAT_WATER) { water_z[i] = z; break; }
       }
+    if (water_z[i] >= foot[i] + REFL_OPEN && kind[((water_z[i] - 4) / 8) * (v->w / 8) + (mid < 0 ? 0 : mid >= v->w ? v->w - 1 : mid) / 8] == K_FLOOR) water_z[i] = -1;
   }
   // a figure on a prop (a throne's seat) stands on its top (prop_tops), under the middle of its feet
   static int rise[HD2D_SPRITES_MAX];
@@ -7052,12 +7099,24 @@ static uint8_t flat_built_hw[64];       // the palette registers the flat colour
 // the colours again for other palette registers without the tiles (flat_recolour)
 static uint16_t flat_index[HD2D_MAX_W * HD2D_MAX_H];
 
+// (or a colour of the chest: FLAT_CHEST | its number, for the maps' own chests; 12-24)
+enum { FLAT_CHEST = 0x8000 };
+static void flat_chest_rgb(const uint8_t *hw, const uint16_t *want, float f, Hd2dColour colour, uint32_t rgb[CHEST_COLOURS]) {
+  for (int i = 0; i < CHEST_COLOURS; i++) {
+    uint8_t c[3];
+    colour(shown_colour(chest_colour[i], 0, hw, want, f), c);
+    rgb[i] = c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16 | 0xffu << 24;
+  }
+}
+
+static uint32_t flat_chest[CHEST_COLOURS];
 // each screen's 32 colours as the screen shows them now
 static void flat_tables(GB *gb, Hd2dColour colour, uint32_t rgb[16][32]) {
   uint16_t want[32];
   for (int i = 0; i < 32; i++) want[i] = (uint16_t)rd16(gb, (uint16_t)(W_BG_PALS + i * 2));
   float f = fade_amount(gb->bg_pal, want);
   memcpy(flat_built_hw, gb->bg_pal, 64);
+  flat_chest_rgb(gb->bg_pal, want, f, colour, flat_chest);
   for (int si = 0; si < 16; si++)
     for (int i = 0; i < 32; i++) {
       uint8_t c[3];
@@ -7073,9 +7132,47 @@ static void flat_recolour(Hd2dScene *v, GB *gb, Hd2dColour colour) {
   flat_tables(gb, colour, rgb);
   for (int i = 0; i < v->w * v->h; i++) {
     uint16_t k = flat_index[i];
-    v->rgba[i] = k == 0xffff ? 0xff000000u : rgb[k >> 5][k & 31];
+    v->rgba[i] = k == 0xffff ? 0xff000000u : k & FLAT_CHEST ? flat_chest[k & 15] : rgb[k >> 5][k & 31];
   }
   v->colours_version++;
+}
+
+// The chests among a map's tiles (chest_tiles) as the red one's picture. What shows round it is the nearest
+// ground the game lets you walk on, its commonest colour: to a side, below, up to three blocks off; else the
+// game's own pixels.
+static int chest_at(int tx, int ty) {
+  for (int k = 0; k < (int)(sizeof chest_tiles / sizeof chest_tiles[0]); k++)
+    if (chest_tiles[k].bank == cache.bank && chest_tiles[k].entry == cache.entry && keys_at(tx, ty, 2, 2, chest_tiles[k].key)) return k;
+  return -1;
+}
+static void flat_map_chests(Hd2dScene *v) {
+  int W = v->w, TWm = W / 8, THm = v->h / 8;
+  for (int ty = 0; ty + 2 <= THm; ty += 2)
+    for (int tx = 0; tx + 2 <= TWm; tx += 2) {
+      int k = chest_at(tx, ty);
+      if (k < 0) continue;
+      static const int8_t side[9][2] = {{0, 2}, {2, 0}, {-2, 0}, {4, 0}, {-4, 0}, {0, 4}, {6, 0}, {-6, 0}, {0, 6}};
+      int from = 0;
+      for (int s = 0; s < 9 && !from; s++) {
+        int bx = tx + side[s][0], by = ty + side[s][1];
+        if (bx < 0 || bx + 2 > TWm || by + 2 > THm || chest_at(bx, by) >= 0) continue;
+        const Screen *f = &cache.s[(by / TH) * 4 + bx / TW];
+        if (!f->ok || f->tile[by % TH + 1][bx % TW + 1] < cache.threshold) continue;
+        from = (side[s][1] * W + side[s][0]) * 8;
+      }
+      int at = 0, most = 0;
+      for (int a = 0; a < 256 && from; a++) {
+        int i = (ty * 8 + a / 16) * W + tx * 8 + a % 16 + from, n = 0;
+        for (int b = 0; b < 256; b++) n += flat_index[(ty * 8 + b / 16) * W + tx * 8 + b % 16 + from] == flat_index[i];
+        if (n > most) most = n, at = i;
+      }
+      for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) {
+          int i = (ty * 8 + y) * W + tx * 8 + x, c = chest_art[chest_tiles[k].open][y][x];
+          if (c) v->rgba[i] = flat_chest[c - 1], flat_index[i] = (uint16_t)(FLAT_CHEST | (c - 1)), v->flat_flag[i] = (uint8_t)((v->flat_flag[i] & 2) | 1);
+          else if (from) v->rgba[i] = v->rgba[at], flat_index[i] = flat_index[at], v->flat_flag[i] = v->flat_flag[at];
+        }
+    }
 }
 
 // the map's own colours, every screen, and per pixel whether it is colour 0 and over sprites
@@ -7107,6 +7204,7 @@ static void build_flat_colours(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour co
           }
       }
   }
+  flat_map_chests(v);
   v->colours_version++;
 }
 
@@ -7147,6 +7245,20 @@ static void build_flat_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteL
   for (int i = 0; i < 32; i++) want[i] = (uint16_t)rd16(gb, (uint16_t)(W_OB_PALS + i * 2));
   float f = fade_amount(gb->ob_pal, want);
   for (int i = 0; i < 32; i++) pal[i] = (uint16_t)(gb->ob_pal[i * 2] | gb->ob_pal[i * 2 + 1] << 8);
+  // a floor's chests, under everybody (they are never walked on)
+  floor_chests(v, gb);
+  uint32_t red[CHEST_COLOURS];
+  flat_chest_rgb(gb->ob_pal, want, f, colour, red);
+  for (int k = 0; k < v->chests; k++)
+    for (int half = 0; half < 2 && v->flat_sprites < HD2D_FLAT_SPRITES_MAX; half++) {
+      int cell = v->flat_sprites, cx = (cell % 32) * 8, cy = (cell / 32) * 16;
+      for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 8; x++) {
+          int c = chest_art[v->chest[k].open][y][half * 8 + x];
+          v->flat_atlas[(cy + y) * HD2D_FLAT_ATLAS_W + cx + x] = c ? red[c - 1] : 0;
+        }
+      v->flat_sprite[v->flat_sprites++] = (Hd2dFlatSprite){(float)(v->chest[k].x + half * 8), (float)v->chest[k].z, 16, 0, -1, (uint16_t)cx, (uint16_t)cy};
+    }
   for (int k = 0; k < ng; k++) {
     uint16_t gp[32];
     for (int i = 0; i < 32; i++) gp[i] = shown_colour(g[k].ob_pal[i], i, gb->ob_pal, want, f);
@@ -7159,6 +7271,7 @@ static void build_flat_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteL
     for (int i = lists[l].count - 1; i >= 0; i--) {
       const uint8_t *e = &lists[l].oam[i * 4];
       if (e[0] == 0 || e[0] >= 160 || e[1] == 0 || e[1] >= 168) continue;
+      if (chest_sprite(gb, e[2], e[3])) continue;
       int sx = e[1] - 8, sy = e[0] - 16;
       if (lists[l].screen) {
         if (sy >= SCREEN_H) continue;                          // the status bar's
@@ -9202,6 +9315,7 @@ static bool build_battle(Hd2dScene *v, GB *gb, uint8_t lcdc, Hd2dColour colour) 
   if (!battle.coffin_ok) battle.coffin_ok = coffin_rgba(gb->rom, gb->rom_size, battle.coffin) ? 1 : -1;
   // the cards
   v->sprites = 0;
+  if (v->chests) v->chests = 0, v->chest_version++;   // (back with the field's figures)
   for (int s = 0; s < 3; s++) v->ally_on[s] = false;
   memset(v->card_sprite, -1, sizeof v->card_sprite);
   memset(v->atlas, 0, sizeof v->atlas);
@@ -9364,12 +9478,20 @@ typedef struct {
   int8_t party_member[40];                  // and which member it is (0 the player)
 } Figures;
 
-static uint8_t *snap;
-static size_t snap_n;
+// The drawing runs on a machine beside the real one (gb_copy_lean: all of it but its pictures and its
+// sound, which no game code reads), with gb_mem's 64 KB kept and put back. Until 12-24 the real machine
+// was saved as a state and loaded back after each of the two passes: 900 KB copied a frame for it.
+static GB *aside;
+static uint8_t aside_mem[0x10000];
 
-static void snap_back(GB *gb, uint32_t ring_r, uint32_t ring_w) {
-  gb_state_load(gb, snap, snap_n);
-  gb->apu.ring_r = ring_r, gb->apu.ring_w = ring_w;     // the sound already made stays to be played
+// the real machine again, as a state's load left it: its 64 KB, and the part no state holds, which
+// the drawing's machine went on with
+static void aside_back(GB *gb) {
+  memcpy(gb_mem, aside_mem, sizeof gb_mem);
+  memcpy((uint8_t *)gb + GB_STATE_BYTES, (const uint8_t *)aside + GB_STATE_BYTES, sizeof(GB) - GB_STATE_BYTES);
+  gb->mem = gb_mem;
+  gb->hung = false;
+  gb->apu_lag = 0;
 }
 
 static int draw_pass(GB *gb, int scroll_x, int scroll_y, bool party, uint8_t *oam) {
@@ -9485,21 +9607,23 @@ static void fraction_of(GB *gb, Figures *fig) {
 }
 
 static bool draw_figures(GB *gb, int cam_x, int cam_y, Figures *fig) {
-  if (!snap) {
-    snap_n = gb_state_size();
-    snap = malloc(snap_n);
-    if (!snap) return false;
+  if (!aside) {
+    aside = calloc(1, sizeof *aside);
+    if (!aside) return false;
   }
-  uint32_t ring_r = gb->apu.ring_r, ring_w = gb->apu.ring_w;
-  gb_state_save(gb, snap);
+  gb_apu_sync(gb);                    // (what saving a state did to the real machine)
+  gb_sync_stores(gb);
+  memcpy(aside_mem, gb_mem, sizeof aside_mem);
   fig->party_x = rd16(gb, H_PLAYER_X) - SCREEN_W / 2;
   fig->party_y = rd16(gb, H_PLAYER_Y) - SCREEN_H / 2;
-  fig->party_n = draw_pass(gb, fig->party_x, fig->party_y, true, fig->party);
-  snap_back(gb, ring_r, ring_w);
+  gb_copy_lean(aside, gb);
+  fig->party_n = draw_pass(aside, fig->party_x, fig->party_y, true, fig->party);
+  aside_back(gb);
   if (fig->party_n < 0) return false;
   fraction_of(gb, fig);
-  fig->rest_n = draw_pass(gb, cam_x, cam_y, false, fig->rest);
-  snap_back(gb, ring_r, ring_w);
+  gb_copy_lean(aside, gb);
+  fig->rest_n = draw_pass(aside, cam_x, cam_y, false, fig->rest);
+  aside_back(gb);
   return fig->rest_n >= 0;
 }
 

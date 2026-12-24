@@ -249,13 +249,22 @@
   `--pad-press FRAME:PAD:NAME[:HOLD]`, `--pad-off`, `DWM_HELD_TRACE=1`; keys and mouse `--key`, `--mouse`.
 - One-screen features (12-23, for v0.2): `src/app/overlays.h` (minimap of a gate floor: settings.minimap, -1 on unless there is a second
   screen, drawn from panel_data's `panel_map`; the fast forward card; a battle's two icons), `states_page.h` (Save states window, Settings or
-  a button of its own; the game stands still under it). Fast forward (`ff_halves`: the speed in halves, 0 off; `ff_press`): L2 or Tab,
-  a press a step (x1.5, x2, x4, off) outside battles, on / off in one (settings.ff_speed); the card says x1 for a second when it goes off.
+  a button of its own; the game stands still under it). Fast forward is two switches apart from each other (12-24): `ff_field`
+  (halves: x1.5, x2, x4, off, a press a step) and `ff_battle` (on / off, at settings.ff_speed); `ff_halves()` is the speed now, by wGameMode, and
+  `ff_press` (L2 or Tab) changes the one that counts where you are. The card says x1 for a second when the game goes back to its own speed.
   Its game frames are spread by the clock in the main loop (`lag`: how far a picture is behind the last one run; HD Enhanced and
   HD-2D draw the party and the camera there: `picture_lag`, `Hd2dScene.lag`), `DWM_PACE_TRACE=1` prints each picture's; auto battle (`auto_battle`, R2 / R) presses the command menu's FIGHT through `auto_battle_joy` (assist.h), before the look-ahead's
   filter, so recordings hold what the game got. Rewind has no button by default and keeps no history until it has one (`rewind_mapped`).
-  Triggers count as down over 12000 and up under 7000. **`python tools/check_single.py`** (~1 min) checks them; `DWM_HELD_TRACE=1` prints
-  "switch FRAME ff auto rewind" (ff in halves); `--pad-press FRAME:PAD:lefttrigger=12500` holds a trigger part of the way.
+  Triggers count as down over 12000 and up under 7000. **`python tools/check_single.py`** (~1 min; `--only two`: the two fast forward switches; `--out` when two runs go at once) checks them; `DWM_HELD_TRACE=1` prints
+  "switch FRAME ff auto rewind field battle in" (ff in halves, the speed now; in: a battle); `--pad-press FRAME:PAD:lefttrigger=12500` holds a trigger part of the way.
+- Windows updater (12-24; `src/app/update_win.c`, its window `update_page.h`): the program updates itself, no helper. Everything is made
+  ready in `dwm-update` beside the exe (journal `dwm-update.txt`, `new`, `old`), the new exe runs once unseen (`--update-check`),
+  then it waits for the old one to close (`--update-finish`), renames each file into place, the exe last, and starts it; the first
+  picture writes "good" (`update_works`), else `old` comes back. `update.txt` in the data folder: last look, version put off.
+  A release needs `dwm-thor-vX.Y.Z-windows.zip` with the folder `DQM-DWM Recomp/`, that exe name, README.txt (its first line starts
+  "DQM-DWM Recomp for Windows"), LICENSE.txt and `licences/NAME.txt`: any other file and older versions refuse the zip (`name_ours`).
+  After a change: builds with `-DDWM_UPDATE_TEST=ON`, one also `-DDWM_TEST_VERSION=0.2.2`, then `python tools/check_update.py
+  OLD.exe NEW.exe --release EXE` (a minute, a made-up GitHub on this machine). Test runs and `--hidden` never ask GitHub by themselves.
 - A parked C call shares its globals (gb_regs, gb_bank, the register copies) with C that `gb_call` runs meanwhile: `parked_keep` /
   `parked_back` in hooks.c put them back (12-23; HD Enhanced's figures under a menu left a floor's mounds as brown dirt).
 - C called from C never reaches the CPU's traps (hold-B run, glide): `tools/port_patches.py` writes
@@ -516,9 +525,20 @@
   `cream_floor`: bright cream with grey lines is warm too, props' ground takes the room's average. `u_void` (composite_fs):
   the dark round a room takes a third of its bright edges' bloom; 4a, 4b and 44 have 0.45 of the bloom. `mend_seams` (4e): faces go on across the screens' seam.
   `scene.py check 4a` says S1 / S2 FAIL: its levels file is drawn by hand and the check compares with scene.py's own guess.
+- Treasure chests (12-24): the red Dragon Quest chest everywhere in both HD displays, our own model (`make_chest.py`: HD-2D's solid, HD Enhanced's
+  16 x 16 picture in `src/hd2d/chest_art.h`, its colours Game Boy Color ones). Gate floors: `floor_chests` reads the game's list ($d793) and the game's
+  own sprite (tiles $18-$1f, palette 0) is left out (`chest_sprite`); drawn as near as figures (`u_near_by`). Rooms: a prop per tileset (`TILES` in
+  make_chest.py) and `flat_map_chests`. No black along the seam: it read as half open. ORIGINAL and the maps' star are the game's.
+  The look is the user's choice (their yes, 12-24): one 16 x 16 drawing (`SHUT_ART`, `OPEN_ART`, 7 colours) for both displays, raised a pixel a
+  map pixel, no outline. A finer model was turned down ("too high quality"): never raise its resolution. 2a:00's opened pair is `PAIR_ART`
+  (darker outer columns, or the two read as one). An open box needs its front wall's inner side, or the sun shines out at its foot.
 - Coverage (12-23): `python tools/tiles/coverage.py check` lists every place, battle and scripted scene nobody has looked at (read from
   the ROM's own tables; marks in `tools/tiles/reviewed.txt`). Never say everything is reviewed unless it exits 0. `watch_scenes.py run ID` plays a scene.
   The message window goes to the top only where it hides fewer people there (`message_on_top`), never over an arena's crowd or in the sky palace.
+- Windows on windows (12-24): `python tools/check_windows.py --exe EXE` (hidden; `--quick` a minute, `--only TEXT`) after any change to where a
+  window goes: `DWM_WIN_CHECK=1` prints each picture's windows by kind and every pair where one stands on another. The message box goes to the top
+  only with no other window open (`message_company`) and no service ahead in its script (`service_ahead`). In a battle the party's boxes keep clear
+  of the windows at the bottom (`battle_boxes_clear`).
 - Flashes as you walk (12-23): `python tools/check_flicker.py` (35 s, hidden; exit 1 on a flash) after any change to hd2d_gl.c's
   light, water or post passes; no still shows them. The one found: the glare (composite_fs shafts and ghosts, towards a point off the
   picture's lower right) read the bloom clamped at the edge, so one bright corner pixel stood for everything past it, and with each step of
@@ -651,3 +671,30 @@
   `GONE` in battle_fx.c times it: 20 frames after the blow's number, from the look-ahead (`ev.fell`), the game's own
   collapse (action state $1a on its target, a second before the status byte says 1) or the status byte; `battle_fx_fallen`
   is what hd2d_scene.c draws. A state loaded or a rewind shows the status byte at once, with no change played.
+- Battle effects and fast forward (12-24, a tester: the Dragon's breath drew nothing): `battle_fx_frame` (app.c, after every game
+  frame, HD-2D) copies the battle's memory and `battle_fx_update` plays the copies one by one, then draws once: with one look a
+  picture, fast forward at 30-40 pictures a second skipped the frames that end an enemy's action and its next effect never began.
+  Anything that reads what the game did goes in `fx_step`, anything drawn after it. Effects run on their own clock
+  (`battle_fx_haste`: 2x at most up to x4, 2.8 at x8, 4 at x16); `gs`, `g0` and `_g` fields are game frames. A plain blow's number is kept
+  when it strikes (`atk_said`). Breaths (`breath(s)`: $5c-$63, $6a-$6d): lean back, blow, settle; `stream` is what comes out.
+  Battlers with depth_z 150 (small rooms) and their effects share the front 2% of the depth, in their own order.
+  Test effects at x2-x16 with 60, 40, 30 and 20 pictures a second and late pictures, and with an effect just before the one looked at.
+  The seven moves the game draws nothing for (12-24, proposals): Beat, Defeat, Sacrifice, HighJump, K.O.Dance, LegSweep, BigTrip have
+  scenes of their own in battle_fx.c. Each target's result is read from the game before it shows (a fall bursts, a target that holds
+  fizzles). To test your party's death moves poke `$db73` to 0: at 1 (scripted fights) they always fail. HighJump's airborne mark is
+  `$db06+8s & 0x0c`, a trip `$db05+8t & 4`; both last past the move's own turn.
+- Heat (12-24, a tester: the device runs warmer than with the first version). Measured on the Thor, v0.2 to this: HD-2D's
+  graphics chip busy on the farm 78% to 19%, a battle 56% to 24%, a gate floor 76% to 35%; about 60% fewer instructions in all
+  three displays; the same 59.7 pictures a second. What holds it, and what breaks it:
+  - `src/core/tick.h`: one machine cycle is one inlined function; dots where nothing happens are one step (`ppu.c`), and the sound
+    unit runs late (`gb->apu_lag`): **code that touches `gb->apu` in the middle of a frame calls `gb_apu_sync(gb)` first**.
+    `dwm-headless --statelog FILE` writes a hash of the whole machine and of the sound each frame (FILE.aux: ghosts and scene):
+    compare it with the program from before after any change to the core or the hooks.
+  - `terrain_fs` is built once whole and six more times with fixed constants (`TERRAIN_KINDS` in hd2d_gl.c); `terrain_kind()` picks
+    one only when every constant holds for the map. **A new uniform or map rule in terrain_fs has to be looked at there**: a kind
+    that folds it away draws the map wrong. `DWM_TERRAIN_KINDS=0` draws all with the whole shader, `DWM_SHADER_TRACE=1` names the kind.
+  - An island's sky and clouds (02, 04) are drawn after the ground, where it is empty; the sun's glare in a pass of its own.
+  - Every HD-2D program is built at launch (`hd2d_gl_ready` before the main loop): about half a second the first time after an
+    install, 15 ms later. A program made at its first use is a hitch in play.
+  - `tex_put` (app.c) sends a texture only when its pixels changed (all again each 60 pictures and after a reset): a texture it
+    serves is never also written with SDL_UpdateTexture. `env_once.h`: getenv is asked once.
