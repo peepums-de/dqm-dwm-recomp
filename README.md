@@ -181,12 +181,7 @@ The port's code is licensed under the [GNU General Public License v3](LICENSE).
 
 ## AI disclosure
 
-This port was built with heavy use of AI. Most of its code, tools and documentation were
-written by Claude (Anthropic's AI model, through Claude Code), working under the
-maintainer's direction and review. That includes the recompiled routines, the renderers and the
-apps. AI agents also reviewed the HD-2D scenes against the original game.
-
-AI-written code isn't trusted on its own word. Each recompiled routine ships only after it matches
-the original game frame for frame in automated checks, and builds are tested on real hardware before
-release. Even so, expect mistakes, and please report them.
+I direct, review and play test this project. Much of the code was written with Claude, Anthropic's
+AI model, which also helped with error review and testing. The recompiled routines are checked
+automatically against the original game.
 
