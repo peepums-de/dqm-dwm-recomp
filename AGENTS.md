@@ -203,9 +203,15 @@
   Test runs with `--shot`/`--shot-every` make no sound (SDL's dummy audio driver).
   To run a map's script: warp, then poke d8d3 map, d8d4 script, d8d5/d8d6 position - 1 (`ff ff` for its
   start: at 0 its operands run as message numbers, and one past $9ff goes off StartTextByNumber's table).
+- Figures' cards (12-27, hd2d_gl.c `a_cell`): what a card reads from the atlas is clamped inside its own picture. Without it the Thor's GPU
+  read a clear row just past the edge and a line of the floor showed between a figure's halves ("every other step": where its middle fell on a
+  row of the screen). The PC doesn't show it; take `centroid` off `v_uv` in the sprite shaders to see it there.
 - Lower screen (PanelPresentation `followFloor`, 12-20): a gate floor switches to MAP (from
   nativeWram: $c969, gate $c935, floor $c939, not while $c88f is set); leaving the gate puts back the
   tab from before; a tab picked on a floor stays until the next floor.
+  While the start screen is up (12-27, `followIntro`) it shows the game's logo alone on cream over everything (`nativeLogo`: title_logo.rgba,
+  made from the player's cartridge; plain cream until it is made); a tap is any button on the title (CMD_TITLE_TAP, `start_tap`), nothing later.
+  `panel_intro` in app.c says which. Its tests: `intro N` and `logo` steps in tools/panel_shots.
 - Start screen (settings.start_screen, default on; `--start-screen` forces it with `--no-resume`): at
   launch CONTINUE (resume.state, else the newest slot), NEW GAME (Visual Options: Original Gameboy, HD
   Enhanced, HD-2D, each beside a live picture; then power on with the cartridge save) and SETTINGS.
@@ -266,13 +272,21 @@
   A routine missing from that file would be the game's own, on its memory: the build stops (`-Werror=undefined-internal`).
   **`python tools/check_music.py ROM STATE_OR_RECORDING... [--app dwm-thor.exe]`**: the driver against the game's byte for byte, and the
   app's sound at x1.5, x2, x4 against x1's. `DWM_SOUND_OUT=FILE` writes what a test run plays (48 kHz stereo), `DWM_MUSIC_TRACE=1` what starts.
+- Settings, one list (12-27): `page_opts[]` in app.c is the only source: groups, names, choices, a sentence a choice, ONLY_HD /
+  ONLY_ORIGINAL (greyed). `page_list()` writes it as text, the lower screen's Menu tab reads it (nativePageList, `Choice` in
+  PanelPresentation) and `DWM_PAGE_LIST=FILE` writes it on a PC (check_pc, check_touch and panel_shots walk rows by name from it).
+- The lower screen on a PC (12-27): `python tools/panel_shots.py ROM OUT STEPS` draws the real PanelPresentation.java with stubs of
+  Android (`tools/panel_shots/`, docker) at 1240x1080. Look at these after any change to the panel. In a battle (`panel_in_battle`) it
+  goes to Party with an ENEMIES window (`put_enemies`) and back afterwards. A Library card lists the pairs that make a monster
+  (`put_makers`, from the game's tables at 16:4974 / 16:4b30; `dwm-headless --breed-check` compares every pair with the game's routine).
+- Auto battle also presses A on a battle's message that has waited 0.7 s (0.35 s in fast forward), never on a question (assist.h `auto_battle_message`).
 - Windows updater (12-24; `src/app/update_win.c`, its window `update_page.h`): the program updates itself, no helper. Everything is made
   ready in `dwm-update` beside the exe (journal `dwm-update.txt`, `new`, `old`), the new exe runs once unseen (`--update-check`),
   then it waits for the old one to close (`--update-finish`), renames each file into place, the exe last, and starts it; the first
   picture writes "good" (`update_works`), else `old` comes back. `update.txt` in the data folder: last look, version put off.
   A release needs `dwm-thor-vX.Y.Z-windows.zip` with the folder `DQM-DWM Recomp/`, that exe name, README.txt (its first line starts
   "DQM-DWM Recomp for Windows"), LICENSE.txt and `licences/NAME.txt`: any other file and older versions refuse the zip (`name_ours`).
-  After a change: builds with `-DDWM_UPDATE_TEST=ON`, one also `-DDWM_TEST_VERSION=0.2.2`, then `python tools/check_update.py
+  After a change: builds with `-DDWM_UPDATE_TEST=ON`, one with `-DDWM_TEST_VERSION=0.2.2` and one with `=0.3`, then `python tools/check_update.py
   OLD.exe NEW.exe --release EXE` (a minute, a made-up GitHub on this machine). Test runs and `--hidden` never ask GitHub by themselves.
 - A parked C call shares its globals (gb_regs, gb_bank, the register copies) with C that `gb_call` runs meanwhile: `parked_keep` /
   `parked_back` in hooks.c put them back (12-23; HD Enhanced's figures under a menu left a floor's mounds as brown dirt).
@@ -707,3 +721,10 @@
     install, 15 ms later. A program made at its first use is a hitch in play.
   - `tex_put` (app.c) sends a texture only when its pixels changed (all again each 60 pictures and after a reset): a texture it
     serves is never also written with SDL_UpdateTexture. `env_once.h`: getenv is asked once.
+- Touch controls (12-27, Android; issue 1): `touch.h` (settings, the layout in millimetres, `tl`: where every button and the game's windows
+  go), `touch_input.h` (fingers, drawing), `touch_edit.h` (the layout editor: SETTINGS, Touch controls, Edit layout; saved as `touch_layout=1` and
+  a line a button: corner, mm, mm, size, shown). Auto: a touch brings them, a controller's button or a key sends them away; with them away the
+  picture is the same as without them. While `touch_ui` is set windows keep between the thumbs (`tl.l`..`tl.r`, `touch_fit`), the party's cards
+  and the minimap along the top. On the PC only for tests: `--touch PIXELS_A_MM[:L,T,R,B]` (cutouts), `--finger FRAME:FINGER:X:Y[:HOLD[:X2:Y2]]`;
+  `python tools/check_touch.py --exe FILE` (10 s) presses through it all. `SDL_RENDER_DRIVER=opengl` for hidden runs: with the monitor asleep
+  the usual renderer runs a few pictures a second and check_pc.py runs out of time.

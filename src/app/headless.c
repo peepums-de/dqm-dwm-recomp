@@ -170,6 +170,7 @@ static void brk_watch(GB *gb, uint16_t old_pc, uint16_t old_sp) {
          (unsigned)gb->rom_bank);
 }
 
+static bool breed_check;   // --breed-check: the Library's breeding tables against the game's own routine
 int main(int argc, char **argv) {
   if (argc < 2) {
     fprintf(stderr, "usage: dwm-headless ROM [--frames N] [--hooks off|on|shadow] [--sav F] [--press F:BTN[:HOLD]] [--shot F:PATH] [--report]\n");
@@ -257,6 +258,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--avatar-dump") && v) { avatar_dump = v; i++; }
     else if (!strcmp(a, "--ui-dump") && v) { ui_dump = v; i++; }
     else if (!strcmp(a, "--hd2d-dump") && v) { hd2d_frame = atol(v); hd2d_prefix = strchr(v, ':') ? strchr(v, ':') + 1 : v; i++; }
+    else if (!strcmp(a, "--breed-check")) breed_check = true;
     else if (!strcmp(a, "--panel") && v && npanels < 8) { panels[npanels++] = v; i++; }
     else if (!strcmp(a, "--panel-at") && v) { panel_at = atol(v); i++; }
     else if (!strcmp(a, "--adopt-regs") && v) {
@@ -898,6 +900,7 @@ int main(int argc, char **argv) {
   long ran = (long)(gb.frame_count - start_frame);
   printf("ran %ld frames in %.2fs (%.0f fps)%s%s\n", ran, secs, secs > 0 ? ran / secs : 0.0,
          gb.hung ? ", stopped: " : "", gb.hung ? gb.stop_reason : "");
+  if (breed_check) printf("breed check: %d wrong\n", panel_breed_check(&gb));
   for (int i = 0; i < npanels; i++) {
     static const char *const names[PANEL_PAGES] = {"party", "farm", "library", "breed", "map"};
     char page[32];

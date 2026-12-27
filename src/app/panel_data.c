@@ -93,6 +93,7 @@ enum {
   MP_COST_TABLE = 0x570c,                                                    // bank $07
   W_PLAYER_NAME = 0xca42, W_GOLD = 0xca4b, W_PLAY_MINUTES = 0xcab7, W_PLAY_HOURS = 0xcab8,
   W_PARTY_COUNT = 0xca8d, W_PARTY_ORDER = 0xca8e, W_SPECIES_FLAGS = 0xca94, W_SLEEP_VALID = 0xca41,
+  W_GAME_MODE = 0xc88a, W_ENEMY_COUNT = 0xda02, W_BATTLER_HP = 0xdba3, W_BATTLER_SPECIES = 0xdc3c,   // (HP, max HP, MP, max MP: $10 apart)
   W_RECORDS = 0xcac1, RECORD = 0x95, RECORDS = 20, S_SLEEP_RECORDS = 0xb124,
 };
 
@@ -185,7 +186,9 @@ static int personality(int bravery, int kindness, int smarts) {
 }
 
 // One monster: "M" then fields (see PanelPresentation.showMonsters for their order).
-static void put_monster(GB *gb, Out *o, const char *where, int rec, uint16_t b, ReadFn rd) {
+// `slot`: its place in the battle being fought (0-2), -1 for none. The game copies the party into the battle's own tables
+// and writes the HP and MP back only when it is over.
+static void put_monster(GB *gb, Out *o, const char *where, int rec, uint16_t b, ReadFn rd, int slot) {
 #define R8(off) rd(gb, (uint16_t)(b + (off)))
 #define R16(off) (R8(off) | R8((off) + 1) << 8)
   char name[32], dad[32], mom[32];
@@ -218,10 +221,16 @@ static void put_monster(GB *gb, Out *o, const char *where, int rec, uint16_t b, 
     snprintf(mom, sizeof mom, "%s", panel_species_name(gb, R8(M_MOM)));
     if (n[0]) snprintf(mom, sizeof mom, "%s (%s)", n, panel_species_name(gb, R8(M_MOM)));
   }
+  int life[4] = {R16(M_HP), R16(M_MAXHP), R16(M_MP), R16(M_MAXMP)}, status = R8(M_STATUS);
+  if (slot >= 0) {
+    for (int i = 0; i < 4; i++) life[i] = ram16(gb, (uint16_t)(W_BATTLER_HP + 0x10 * i + 2 * slot));
+    if (!life[0]) status = 0x80;
+    else status &= 0x7f;
+  }
   put(o, "M\t%s\t%d\t%d\t%s\t%s\t%d\t%d\t%c\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%ld\t%d\t%d\t%s\t%d\t%s\t%d\t%s\t%s\t", where,
-      rec, species, name, panel_species_name(gb, species), level, R8(M_PLUS), (gender & 1) ? 'F' : 'M', R16(M_HP),
-      R16(M_MAXHP), R16(M_MP), R16(M_MAXMP), R16(M_ATK), R16(M_DEF), R16(M_AGL), R16(M_INT), to_next, R8(M_GROWN),
-      R16(M_WILD), pers, R8(M_STATUS), family >= 0 ? FAMILY[family] : "", egg, dad, mom);
+      rec, species, name, panel_species_name(gb, species), level, R8(M_PLUS), (gender & 1) ? 'F' : 'M', life[0],
+      life[1], life[2], life[3], R16(M_ATK), R16(M_DEF), R16(M_AGL), R16(M_INT), to_next, R8(M_GROWN),
+      R16(M_WILD), pers, status, family >= 0 ? FAMILY[family] : "", egg, dad, mom);
   // known skills, "name:cost" with ';' between
   bool first = true;
   for (int i = 0; i < 8; i++) {
@@ -249,13 +258,32 @@ static void put_header(GB *gb, Out *o) {
       ram(gb, W_PLAY_MINUTES), owned);
 }
 
+static bool obtained(const GB *gb, int s) { return ram(gb, (uint16_t)(W_SPECIES_FLAGS + s / 8)) & (0x80 >> (s & 7)); }
+
+bool panel_in_battle(const GB *gb) { return gb->mem[W_GAME_MODE] == 2 && ram(gb, W_PLAYER_NAME) != 0; }
+
+// the enemies of the battle being fought: "E species name family new hp"
+static void put_enemies(GB *gb, Out *o) {
+  int count = (ram(gb, W_ENEMY_COUNT) & 3) + 1;
+  for (int k = 4; k < 4 + count && k < 7; k++) {
+    int s = ram(gb, (uint16_t)(W_BATTLER_SPECIES + k));
+    if (s >= SPECIES_COUNT || !ram16(gb, (uint16_t)(W_BATTLER_HP + 0x10 + 2 * k))) continue;
+    int fam = species_family(gb, s);
+    put(o, "E\t%d\t%s\t%s\t%d\t%d\n", s, panel_species_name(gb, s), fam >= 0 ? FAMILY[fam] : "",
+        s < LIBRARY_SPECIES && !obtained(gb, s), ram16(gb, (uint16_t)(W_BATTLER_HP + 2 * k)) != 0);
+  }
+}
+
 static void build_party(GB *gb, Out *o) {
   put_header(gb, o);
+  bool battle = panel_in_battle(gb);
+  if (battle) put_enemies(gb, o);
   int count = ram(gb, W_PARTY_COUNT);
   for (int i = 0; i < 3 && i < count; i++) {
     int r = ram(gb, (uint16_t)(W_PARTY_ORDER + i));
     if (r == 0xff || (r & 0x7f) >= RECORDS) continue;
-    put_monster(gb, o, "party", r & 0x7f, (uint16_t)(W_RECORDS + (r & 0x7f) * RECORD), rd_ram);
+    bool in = battle && ram(gb, (uint16_t)(W_BATTLER_SPECIES + i)) != 0xff && ram16(gb, (uint16_t)(W_BATTLER_HP + 0x10 + 2 * i));
+    put_monster(gb, o, "party", r & 0x7f, (uint16_t)(W_RECORDS + (r & 0x7f) * RECORD), rd_ram, in ? i : -1);
   }
 }
 
@@ -266,25 +294,95 @@ static void build_farm(GB *gb, Out *o) {
     uint16_t b = (uint16_t)(W_RECORDS + r * RECORD);
     int state = ram(gb, b + M_STATE), egg = ram(gb, b + M_EGG);
     if (state == 0) continue;
-    if (egg) put_monster(gb, o, "egg", r, b, rd_ram);
-    else if (state != 2) put_monster(gb, o, "farm", r, b, rd_ram);
+    if (egg) put_monster(gb, o, "egg", r, b, rd_ram, -1);
+    else if (state != 2) put_monster(gb, o, "farm", r, b, rd_ram, -1);
   }
   if (ram(gb, W_SLEEP_VALID) & 0x80)
     for (int r = 0; r < RECORDS; r++) {
       uint16_t b = (uint16_t)(S_SLEEP_RECORDS + r * RECORD);
       if (sram(gb, b + M_STATE) == 0) continue;
-      put_monster(gb, o, sram(gb, b + M_EGG) ? "sleepegg" : "sleep", r, b, rd_sram);
+      put_monster(gb, o, sram(gb, b + M_EGG) ? "sleepegg" : "sleep", r, b, rd_sram, -1);
     }
 }
 
-// every species: "L id name family obtained"
-static void build_library(GB *gb, Out *o) {
+// The species of the child of a pedigree and a partner, as PredictBreedResult (16:45a3) finds it, from the game's own
+// tables: 380 pairs are looked at when a Library card opens, too many to run the game's routine for between two frames
+// (panel_breed_check compares the two).
+enum { BREED_RECIPES = 0x4974, BREED_COMBOS = 0x4b30 };                      // bank $16
+static int child_plus(int plus1, int plus2, int level1, int level2) {
+  int sum = level1 + level2, p = (plus1 > plus2 ? plus1 : plus2) + 1;
+  p += sum >= 100 ? 4 : sum >= 76 ? 3 : sum >= 60 ? 2 : sum >= 40 ? 1 : 0;
+  return p > 99 ? 99 : p;
+}
+static int child_species(const GB *gb, int ped, int par, int plus) {
+  int ped_fam = 0xf0 + species_family(gb, ped), par_fam = 0xf0 + species_family(gb, par);
+  for (uint16_t a = BREED_COMBOS; a < 0x8000 - 5; a += 5) {
+    int p = rom8(gb, 0x16, a), q = rom8(gb, 0x16, (uint16_t)(a + 1));
+    if (p == 0xff) break;
+    if ((p == ped || p == ped_fam) && (q == par || q == par_fam) && rom8(gb, 0x16, (uint16_t)(a + 2)) <= plus)
+      return rom8(gb, 0x16, (uint16_t)(a + 3));
+  }
+  for (int pass = 0; pass < 2; pass++) {       // the partner's own species, then its family
+    int found = -1;
+    for (int s = 0; s < SPECIES_COUNT; s++) {
+      int p = rom8(gb, 0x16, (uint16_t)(BREED_RECIPES + 2 * s)), q = rom8(gb, 0x16, (uint16_t)(BREED_RECIPES + 2 * s + 1));
+      if (q != (pass ? par_fam : par)) continue;
+      if (p == ped) return s;
+      if (p == ped_fam) found = s;
+    }
+    if (found >= 0) return found;
+  }
+  return ped;
+}
+
+// The pairs of your own monsters whose child is `want`: "K pedigree partner ready" (ready 0: one of them has to reach
+// level 10 first). Each pair once: the way round that gives it, the first one where both do.
+static void put_makers(GB *gb, Out *o, int want) {
+  int lv[RECORDS], sp[RECORDS], plus[RECORDS], sex[RECORDS], shown = 0, more = 0;
+  bool can[RECORDS];
+  for (int r = 0; r < RECORDS; r++) {
+    uint16_t b = (uint16_t)(W_RECORDS + r * RECORD);
+    can[r] = ram(gb, b) != 0 && !ram(gb, b + M_EGG);
+    sp[r] = ram(gb, b + M_SPECIES), lv[r] = ram(gb, b + M_LEVEL), plus[r] = ram(gb, b + M_PLUS), sex[r] = ram(gb, b + M_GENDER) & 1;
+    if (sp[r] >= SPECIES_COUNT) can[r] = false;
+  }
+  for (int ready = 1; ready >= 0; ready--)
+    for (int i = 0; i < RECORDS; i++)
+      for (int j = i + 1; j < RECORDS; j++) {
+        if (!can[i] || !can[j] || sex[i] == sex[j] || (lv[i] >= 10 && lv[j] >= 10) != ready) continue;
+        int p = child_plus(plus[i], plus[j], lv[i] < 10 ? 10 : lv[i], lv[j] < 10 ? 10 : lv[j]);
+        int a = child_species(gb, sp[i], sp[j], p) == want ? i : child_species(gb, sp[j], sp[i], p) == want ? j : -1;
+        if (a < 0) continue;
+        if (shown == 8) { more++; continue; }
+        shown++;
+        put(o, "K");
+        for (int k = 0, r = a; k < 2; k++, r = i + j - a) {
+          char n[32];
+          mem_name(gb, (uint16_t)(W_RECORDS + r * RECORD + M_NAME), n, sizeof n, false);
+          put(o, "\t%s", n[0] ? n : panel_species_name(gb, sp[r]));
+        }
+        put(o, "\t%d\n", ready);
+      }
+  if (more) put(o, "N\t%d\n", more);
+}
+
+// every species: "L id name family obtained"; with `open` one you have had: "C id skills" (the three it learns by
+// itself) and the pairs that make it
+static void build_library(GB *gb, Out *o, int open) {
   put_header(gb, o);
   for (int s = 0; s < LIBRARY_SPECIES; s++) {
     int fam = species_family(gb, s);
-    bool got = ram(gb, (uint16_t)(W_SPECIES_FLAGS + s / 8)) & (0x80 >> (s & 7));
-    put(o, "L\t%d\t%s\t%s\t%d\n", s, panel_species_name(gb, s), fam >= 0 ? FAMILY[fam] : "", got);
+    put(o, "L\t%d\t%s\t%s\t%d\n", s, panel_species_name(gb, s), fam >= 0 ? FAMILY[fam] : "", obtained(gb, s));
   }
+  if (open < 0 || open >= LIBRARY_SPECIES || !obtained(gb, open)) return;
+  put(o, "C\t%d\t", open);
+  for (int i = 0; i < 3; i++) {
+    char s[32];
+    skill_name(gb, rom8(gb, 0x03, (uint16_t)(SPECIES_DATA + open * SPECIES_DATA_SIZE + 6 + i)), s, sizeof s);
+    put(o, "%s%s", i ? ", " : "", s);
+  }
+  put(o, "\n");
+  put_makers(gb, o, open);
 }
 
 // --- breeding: the game's own code, run and undone --------------------------------------------------
@@ -355,6 +453,33 @@ static BreedResult breed(GB *gb, int ped, int par) {
   return res;
 }
 
+// A test: child_species against the game's own routine for every pair of species. Returns how many differ.
+int panel_breed_check(GB *gb) {
+  size_t n = gb_state_size();
+  uint8_t *saved = malloc(n);
+  if (!saved) return -1;
+  gb_state_save(gb, saved);
+  int wrong = 0;
+  for (int a = 0; a < LIBRARY_SPECIES; a++)
+    for (int b = 0; b < LIBRARY_SPECIES; b++)
+      for (int plus = 0; plus < (a == b ? 7 : 1); plus++) {
+        int sp[2] = {a, b};
+        for (int r = 0; r < 2; r++) {
+          uint16_t at = (uint16_t)(W_RECORDS + r * RECORD);
+          wr(gb, at + M_SPECIES, (uint8_t)sp[r]), wr(gb, at + M_PLUS, (uint8_t)plus), wr(gb, at + M_LEVEL, 10);
+        }
+        wr(gb, W_LINK_ACTIVE, 0);
+        wr(gb, W_PEDIGREE_SPECIES, (uint8_t)a), wr(gb, W_PARTNER_SPECIES, (uint8_t)b);
+        wr(gb, W_PEDIGREE_REC, 0), wr(gb, W_PARTNER_REC, 1);
+        bool ran = far_call(gb, 0x16, 3);
+        int game = ram(gb, W_RESULT_SPECIES), ours = child_species(gb, a, b, child_plus(plus, plus, 10, 10));
+        if ((!ran || game != ours) && wrong++ < 10) printf("breed %d + %d plus %d: game %d%s, ours %d\n", a, b, plus, game, ran ? "" : " (didn't run)", ours);
+        gb_state_load(gb, saved, n);
+      }
+  free(saved);
+  return wrong;
+}
+
 // Which partners `ped` can have at the shrine: owned, not an egg, level 10 or more, the other gender,
 // and the party not left empty. "B" per other monster: why not (empty when it can), then the child.
 static void build_breed(GB *gb, Out *o, int ped) {
@@ -363,7 +488,7 @@ static void build_breed(GB *gb, Out *o, int ped) {
   for (int r = 0; r < RECORDS; r++) {
     uint16_t b = (uint16_t)(W_RECORDS + r * RECORD);
     if (ram(gb, b) == 0 || ram(gb, b + M_EGG)) continue;
-    put_monster(gb, o, ram(gb, b) == 2 ? "party" : "farm", r, b, rd_ram);
+    put_monster(gb, o, ram(gb, b) == 2 ? "party" : "farm", r, b, rd_ram, -1);
   }
   if (ped < 0 || ped >= RECORDS) return;
   uint16_t pb = (uint16_t)(W_RECORDS + ped * RECORD);
@@ -521,7 +646,7 @@ size_t panel_build(GB *gb, int page, int arg, char *out, size_t size) {
   switch (page) {
   case PANEL_PARTY: build_party(gb, &o); break;
   case PANEL_FARM: build_farm(gb, &o); break;
-  case PANEL_LIBRARY: build_library(gb, &o); break;
+  case PANEL_LIBRARY: build_library(gb, &o, arg); break;
   case PANEL_BREED: build_breed(gb, &o, arg); break;
   case PANEL_MAP: build_map(gb, &o); break;
   default: break;

@@ -382,8 +382,10 @@ static bool test_event_arg(const char *kind, const char *v) {
   test_evs++;
   return true;
 }
+static void test_fingers_run(void);      // (touch_input.h)
 static void test_events(void) {
   test_pads_run();
+  test_fingers_run();
   for (int i = 0; i < test_evs; i++) {
     if (!test_ev[i].kind || test_frames < test_ev[i].frame) continue;
     SDL_Event e = {0};

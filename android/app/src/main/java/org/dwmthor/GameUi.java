@@ -246,6 +246,18 @@ final class GameUi {
             });
         }
 
+        // the same, faint: a choice that does nothing in the display in use
+        void textFaint(int x, int y, String s) {
+            if (s == null || s.isEmpty()) return;
+            grow(y + TILE);
+            ops.add((c, d) -> {
+                int was = d.paint.getAlpha();
+                d.paint.setAlpha(105);
+                for (int i = 0; i < s.length(); i++) d.cell(c, cell(s.charAt(i)), x + i * TILE, y);
+                d.paint.setAlpha(was);
+            });
+        }
+
         // highlighted: cream letters on a black bar, like a chosen line in the game's menus
         void textInverse(int x, int y, String s) {
             if (s == null || s.isEmpty()) return;

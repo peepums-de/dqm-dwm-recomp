@@ -12,7 +12,8 @@
 enum { PANEL_PARTY, PANEL_FARM, PANEL_LIBRARY, PANEL_BREED, PANEL_MAP, PANEL_PAGES };
 
 // Builds a page into out (always NUL-terminated); returns its length. `arg` is the page's
-// argument: for PANEL_BREED the record number of the pedigree (the first monster chosen), or -1.
+// argument: for PANEL_BREED the record number of the pedigree (the first monster chosen), for
+// PANEL_LIBRARY the species whose card is open, or -1.
 // PANEL_BREED runs game code and puts the machine back exactly as it was.
 size_t panel_build(GB *gb, int page, int arg, char *out, size_t size);
 
@@ -30,6 +31,12 @@ typedef struct {
   struct { int16_t x, y; char kind; uint8_t way; } mark[16];
 } PanelMap;
 void panel_map(GB *gb, PanelMap *m);
+
+// a battle is on (the enemies are on the Party page then, and its HP and MP are the battle's)
+bool panel_in_battle(const GB *gb);
+
+// a test: how many pairs of species the Library's breeding tables get wrong against the game's own routine
+int panel_breed_check(GB *gb);
 
 // a species' name from the ROM ("" past the table)
 const char *panel_species_name(GB *gb, int species);

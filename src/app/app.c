@@ -66,17 +66,21 @@ typedef struct {
   bool seamless;             // HD displays: no pause between screens, every screen's people kept
   bool start_screen;         // a start screen at launch (CONTINUE, NEW GAME, SETTINGS), not straight back in
   bool night_menus;          // the port's panels dark with light letters, not the game's cream and black
+  int touch;                 // the on-screen buttons: TOUCH_* (app/touch.h), and how they are
+  int touch_size, touch_opacity, touch_buzz;   // 0-2; 0-3; 0-2
+  bool touch_left;
   int minimap;               // the gate floor's map in the lower right; -1: on where there is no second screen (overlays.h)
   // a PC's window (desktop.h) and sound
   bool full_screen;
   int volume;                // 0 off, 1 low, 2 medium, 3 full
   int win_w, win_h, win_x, win_y;   // 0 x 0: never opened yet
+  bool slow_told;            // HD-2D ran slow here and that was said, once (slow_note)
 } Settings;
 enum { WIN_NOWHERE = -100000 };
 
 enum { MENUS_GAME, MENUS_PANELS, MENUS_COMPACT };
 static Settings settings = {true, false, true, false, true, HOOK_ON, 4, FILTER_OFF, false, true, false, true,
-                            MENUS_COMPACT, false, true, true, true, true, false, -1, false, 3, 0, 0, WIN_NOWHERE, WIN_NOWHERE};
+                            MENUS_COMPACT, false, true, true, true, true, false, 0, 1, 1, 1, false, -1, false, 3, 0, 0, WIN_NOWHERE, WIN_NOWHERE};
 static SDL_GLContext gl_context;  // the renderer's context when it is SDL's OpenGL (ES) one: HD-2D draws in it
 enum { DISPLAY_ORIGINAL = 0, DISPLAY_HD2D = 1, DISPLAY_ENHANCED = 2 };   // settings.hd2d
 static float picture_lag;          // how far the picture's moment is behind the last game frame, 0..1 of a frame (HD Enhanced)
@@ -148,6 +152,9 @@ static bool write_file_safely(const char *path, const void *data, size_t n) {
 }
 
 #include "app/controls.h"
+static SDL_FRect game_rect;                   // where the Game Boy's own picture is, or would be
+static bool test_run;      // (desktop.h: a test run's command line)
+#include "app/touch.h"
 
 static void load_settings(void) {
   char path[1100];
@@ -160,7 +167,7 @@ static void load_settings(void) {
     char key[64];
     int v;
     if (sscanf(line, "%63[^=]=%d", key, &v) != 2) continue;
-    if (controls_line(key, strchr(line, '=') + 1)) continue;
+    if (controls_line(key, strchr(line, '=') + 1) || touch_line(key, strchr(line, '=') + 1)) continue;
     if (!strcmp(key, "integer_scale")) settings.integer_scale = v;
     else if (!strcmp(key, "smooth")) settings.smooth = v;
     else if (!strcmp(key, "resume")) settings.resume = v;
@@ -180,7 +187,13 @@ static void load_settings(void) {
     else if (!strcmp(key, "seamless")) settings.seamless = v;
     else if (!strcmp(key, "start_screen")) settings.start_screen = v;
     else if (!strcmp(key, "night_menus")) settings.night_menus = v;
+    else if (!strcmp(key, "slow_told")) settings.slow_told = v;
     else if (!strcmp(key, "minimap")) settings.minimap = v < 0 ? -1 : v != 0;
+    else if (!strcmp(key, "touch")) settings.touch = v < 0 || v > TOUCH_OFF ? TOUCH_AUTO : v;
+    else if (!strcmp(key, "touch_size")) settings.touch_size = v < 0 || v > 2 ? 1 : v;
+    else if (!strcmp(key, "touch_opacity")) settings.touch_opacity = v < 0 || v > 3 ? 1 : v;
+    else if (!strcmp(key, "touch_buzz")) settings.touch_buzz = v < 0 || v > 2 ? 1 : v;
+    else if (!strcmp(key, "touch_left")) settings.touch_left = v != 0;
     else if (!strcmp(key, "full_screen")) settings.full_screen = v;
     else if (!strcmp(key, "volume")) settings.volume = v < 0 || v > 3 ? 3 : v;
     else if (!strcmp(key, "win_w")) settings.win_w = v;
@@ -194,21 +207,24 @@ static void load_settings(void) {
 }
 
 static void save_settings(void) {
-  char path[1100], text[3072];
+  char path[1100], text[4096];
   path_in_data(path, sizeof path, "settings.ini");
   int n = snprintf(text, sizeof text,
                    "integer_scale=%d\nsmooth=%d\nresume=%d\nshow_fps=%d\nsgb_border=%d\nhooks=%d\nff_speed=%d\nfilter=%d\n"
                    "instant_text=%d\nrecord_play=%d\nhd2d=%d\nparty_cards=%d\nmenus=%d\nmenu_party=%d\nitem_list=%d\n"
-                   "run=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\nminimap=%d\n",
+                   "run=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\nminimap=%d\nslow_told=%d\n",
                    settings.integer_scale, settings.smooth, settings.resume, settings.show_fps, settings.sgb_border, settings.hooks,
                    settings.ff_speed, settings.filter, settings.instant_text,
                    settings.record_play, settings.hd2d, settings.party_cards, settings.menus, settings.menu_party,
                    settings.item_list, settings.run, settings.seamless, settings.start_screen,
-                   settings.night_menus, settings.minimap);
+                   settings.night_menus, settings.minimap, settings.slow_told);
 #ifndef __ANDROID__
   n += snprintf(text + n, sizeof text - (size_t)n, "full_screen=%d\nvolume=%d\nwin_w=%d\nwin_h=%d\nwin_x=%d\nwin_y=%d\n", settings.full_screen,
                 settings.volume, settings.win_w, settings.win_h, settings.win_x, settings.win_y);
 #endif
+  if (touch_there)    // (the layout: touch.h)
+    n += snprintf(text + n, sizeof text - (size_t)n, "touch=%d\ntouch_size=%d\ntouch_opacity=%d\ntouch_buzz=%d\ntouch_left=%d\n", settings.touch,
+                  settings.touch_size, settings.touch_opacity, settings.touch_buzz, settings.touch_left), n += touch_write(text + n, sizeof text - (size_t)n);
   n += controls_write(text + n, sizeof text - (size_t)n);
   write_file_safely(path, text, (size_t)n);
 }
@@ -464,7 +480,7 @@ enum {
   // The activity was paused (Home, the app switcher): save and hold the game until it resumes. With
   // the panel showing on the lower screen the activity stays visible, so SDL never sends its own
   // background event; DwmActivity sends these instead.
-  CMD_SUSPEND, CMD_RESUME, CMD_RECORD_TOGGLE, CMD_HD2D_TOGGLE, CMD_FLAG, CMD_CONTROLS,
+  CMD_SUSPEND, CMD_RESUME, CMD_RECORD_TOGGLE, CMD_HD2D_TOGGLE, CMD_FLAG, CMD_CONTROLS, CMD_TOUCH, CMD_TITLE_TAP,
 };
 static bool suspended, resync;
 static bool flag_asked;          // HD-2D's flag mode in or out (F9, R3, the panel), done by the main loop
@@ -521,7 +537,7 @@ static void set_display(int d) {
   settings.hd2d = d;
   save_settings();
   world_reset();
-  if (d == DISPLAY_ORIGINAL) note("Original Gameboy", NULL);
+  if (d == DISPLAY_ORIGINAL) note("Original Game Boy", NULL);
   else if (d == DISPLAY_ENHANCED) note("HD Enhanced", NULL);
   else if (!gl_context) note("HD-2D: restart the app", "to start it");
   else if (hd2d_failed) note("HD-2D needs OpenGL ES 3", NULL);
@@ -541,7 +557,10 @@ static bool load_place(const char *name) {
 }
 
 static void controls_open(void);
+static void touch_page_open(void);
 static void states_open(void);
+
+static void start_tap(void);
 
 static void run_command(int cmd) {
   // the start screen's machine is its pictures', never a game to keep
@@ -612,7 +631,7 @@ static void run_command(int cmd) {
   case CMD_BORDER_TOGGLE:
     settings.sgb_border = !settings.sgb_border;
     save_settings();
-    note(!settings.sgb_border ? "Border off" : borders_ok ? "Super Gameboy border on" : "No border for this ROM", NULL);
+    note(!settings.sgb_border ? "Border off" : borders_ok ? "Super Game Boy border on" : "No border for this ROM", NULL);
     break;
   case CMD_INSTANT_TEXT_TOGGLE:
     settings.instant_text = !settings.instant_text;
@@ -645,6 +664,8 @@ static void run_command(int cmd) {
     break;
   case CMD_FLAG: flag_asked = true; break;
   case CMD_CONTROLS: controls_open(); break;
+  case CMD_TOUCH: touch_page_open(); break;
+  case CMD_TITLE_TAP: start_tap(); break;
   case CMD_SUSPEND:
     if (suspended) break;
     rec_flush();
@@ -754,6 +775,10 @@ static void run_queued_commands(void) {
 
 // $c000-$dfff with $d000 as WRAM bank 1 (the game's own view outside the few moments it maps bank 2)
 static uint8_t panel_wram[0x2000];
+static volatile bool panel_battle;
+// the start screen, for the lower one: -1 not known yet, 0 the game is on, else INTRO_ON and what goes with it
+enum { INTRO_ON = 1, INTRO_TAP = 2, INTRO_LOGO = 4 };     // (TAP: the title waits for any button; LOGO: logo_rgba is made)
+static volatile int panel_intro = -1;
 static uint32_t panel_frame;
 static char *panel_ra_text;      // see build_ra_text
 static uint32_t panel_ra_stamp;
@@ -773,9 +798,11 @@ static void panel_note(const char *line1, const char *line2) {
 
 static void share_frame(void) {
   SDL_LockMutex(share_lock);
+  panel_battle = rom_is_usa && !start_active() && panel_in_battle(&gb);
   memcpy(panel_wram, gb.mem + 0xc000, 0x1000);
   memcpy(panel_wram + 0x1000, gb_wram_bank(&gb, 1), 0x1000);
   panel_frame++;
+  if (!start_active()) panel_intro = 0;
   SDL_UnlockMutex(share_lock);
 }
 
@@ -792,7 +819,7 @@ static void build_panel_page(void) {
   int page = panel_req_page, arg = panel_req_arg;
   SDL_UnlockMutex(share_lock);
   if (page < 0 || page >= PANEL_PAGES) return;
-  int every = page == PANEL_BREED ? 120 : 15;
+  int every = page == PANEL_BREED || (page == PANEL_LIBRARY && arg >= 0) ? 120 : 15;
   if (page == panel_built_page && arg == panel_built_arg && ++panel_page_age < every) return;
   panel_page_age = 0;
   static char buf[64 * 1024];
@@ -1197,12 +1224,19 @@ static void ui_piece(SDL_Renderer *ren, int tx, int ty, int cols, int rows, floa
 // the top against the top left, the rest as the game places them, around the middle.
 // (v the scene, project where a map point is on the screen, 0..1: HD-2D's camera or HD Enhanced's;
 // no_message: the whole-width message window left out, HD Enhanced draws it as the field's)
+static SDL_FRect talk_small;                  // the bag's description, with touch controls: big letters over the buttons' places (message_box_rect)
+static SDL_FRect picture_rect;                // the Original display's picture with its border (draw_game)
 static bool is_battle_message(int x0, int y0, int x1, int y1);
 static SDL_FRect battle_window_at(const Hd2dScene *v, int r, float s, float m, int w, int h) {
   int x0 = v->ui_rect[r].x0, y0 = v->ui_rect[r].y0, x1 = v->ui_rect[r].x1, y1 = v->ui_rect[r].y1;
   SDL_FRect src = {x0 * 8.0f, y0 * 8.0f, (x1 - x0 + 1) * 8.0f, (y1 - y0 + 1) * 8.0f}, dst = {0, 0, src.w * s, src.h * s};
-  if (y1 >= 12) dst.x = m + src.x * s, dst.y = h - m - (FB_H - src.y) * s;
-  else if (y0 <= 5) dst.x = m + src.x * s, dst.y = m + src.y * s;
+  if (y1 >= 12 && touch_ui) {
+    // between the thumbs, the game's whole width there: the windows beside one another stay so
+    float room = tl.r - tl.l, t = s * fminf(1, fmaxf(tl.own ? 0.5f : 0.7f, room / (FB_W * s))), foot = tl.safe.y + tl.safe.h - fmaxf(m, 2 * tl.mm);
+    dst = (SDL_FRect){tl.l + (room - FB_W * t) / 2 + src.x * t, foot - (FB_H - src.y) * t, src.w * t, src.h * t};
+  }
+  else if (y1 >= 12) dst.x = m + src.x * s, dst.y = h - m - (FB_H - src.y) * s;
+  else if (y0 <= 5) dst.x = m + (touch_ui ? tl.safe.x : 0) + src.x * s, dst.y = m + src.y * s;
   else dst.x = w / 2.0f + (src.x - FB_W / 2.0f) * s, dst.y = h / 2.0f + (src.y - FB_H / 2.0f) * s;
   return dst;
 }
@@ -1231,6 +1265,7 @@ static float battle_boxes_clear(const Hd2dScene *v, SDL_FRect box[3], const bool
   for (int k = 0; k < 3; k++) box[k].y -= up;
   return fminf(1, fmaxf(0, 1 - (up - h * 0.1f) / (h * 0.05f)));
 }
+static uint8_t ram1(uint16_t a);
 static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*project)(float, float, float, float *, float *),
                               int w, int h, bool no_message) {
   float s = battle_ui_scale_of(v, h), m = h * 0.02f;
@@ -1247,7 +1282,23 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
         on[k] = v->ally_on[k] && project(v->ally_x[k], v->battle_y + (v->flat ? 0 : hd2d_floor_at(v, v->ally_x[k], v->ally_z[k])), v->ally_z[k] + 2, &u, &vv);
         if (on[k]) box[k] = (SDL_FRect){u * w - 7 * 8 * b / 2, vv * h + 2 * b, 7 * 8 * b, 5 * 8 * b};
       }
-      show *= battle_boxes_clear(v, box, on, s, m, w, h, no_message);
+      int n = on[0] + on[1] + on[2];
+      float need = n * 56 + (n - 1) * 2;
+      bool row = false;
+      if (touch_ui && n) {                      // between the thumbs; on a small 4:3 display in a row along the top
+        float was = b, l = tl.l, end = tl.r;
+        b = fminf(b, fmaxf(b * 0.8f, (tl.r - tl.l) / need));
+        row = need * b > tl.r - tl.l + 1;
+        if (row) l = settings.touch_left ? tl.fight.x + tl.fight.w + 3 * tl.k : tl.top_l, end = l + need * b;
+        for (int k = 0; k < 3; k++) {
+          if (!on[k]) continue;
+          box[k].x += 28 * (was - b), box[k].w = 56 * b, box[k].h = 40 * b;
+          box[k].x = row ? l : fmaxf(box[k].x, l), l = box[k].x + 58 * b;
+          if (row) box[k].y = tl.row_y;
+        }
+        for (int k = 2; k >= 0; k--) if (on[k]) box[k].x = fminf(box[k].x, end - 56 * b), end = box[k].x - 2 * b;
+      }
+      if (!row) show *= battle_boxes_clear(v, box, on, s, m, w, h, no_message);
       if (show < 0.05f) continue;
       Uint8 solid;
       SDL_GetTextureAlphaMod(hd2d_ui_tex, &solid);
@@ -1277,6 +1328,13 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
     }
     if (no_message && is_battle_message(x0, y0, x1, y1)) continue;
     SDL_FRect src = {x0 * 8.0f, y0 * 8.0f, (x1 - x0 + 1) * 8.0f, (y1 - y0 + 1) * 8.0f}, dst = battle_window_at(v, r, s, m, w, h);
+    // the name of the monster an order is for (PLAN): over that monster, by the menu's own count (wMenuCursors + 3)
+    int k = gb.mem[W_MENU_CURSORS + 3] & 3;
+    float u, vv;
+    if (y0 > 5 && y1 < 12 && y1 - y0 == 2 && x1 - x0 < 8 && k < 3 && v->ally_on[k] && ram1(W_BATTLE_STATE) == 4) {
+      float up = v->battle_y + (v->flat ? 0 : hd2d_floor_at(v, v->ally_x[k], v->ally_z[k])) + v->ally_top[k] + 3;
+      if (project(v->ally_x[k], up, v->ally_z[k], &u, &vv)) dst.x = roundf(u * w - dst.w / 2), dst.y = roundf(fmaxf(m, vv * h - dst.h));
+    }
     win_note(is_battle_message(x0, y0, x1, y1) ? 'M' : 'V', dst);
     SDL_RenderTexture(ren, hd2d_ui_tex, &src, &dst);
   }
@@ -1385,6 +1443,7 @@ static SDL_Texture *font_tex;           // the game's font (avatar.h's ui_tiles)
 static SDL_Texture *card_pic[3];        // each card's monster, its six frames one under another
 static int card_species[3] = {-1, -1, -1};
 
+enum { GLYPH_PERCENT = UI_TILES_H / 8 * 16, GLYPH_SLASH };   // the port's own, in a row of its own under the game's
 // a character code of the game's font for an ASCII one (digits, letters, the marks names use), -1
 // for a space (panel_data.c's decode the other way)
 static int font_code(char ch) {
@@ -1400,6 +1459,8 @@ static int font_code(char ch) {
   case '-': return 0x9c;
   case '+': return 0xa2;
   case ':': return 0xa3;
+  case '%': return GLYPH_PERCENT;
+  case '/': return GLYPH_SLASH;
   default: return -1;
   }
 }
@@ -1409,10 +1470,12 @@ static bool ensure_font(SDL_Renderer *ren) {
   if (font_tex) return true;
   if (!rom || !rom_is_usa) return false;
   static uint8_t px[UI_TILES_W * UI_TILES_H];
-  static uint32_t rgba[UI_TILES_W * UI_TILES_H];
+  static uint32_t rgba[UI_TILES_W * (UI_TILES_H + 8)];
+  static const uint8_t own[2][8] = {{0x00, 0x62, 0x64, 0x08, 0x10, 0x26, 0x46, 0x00}, {0x02, 0x04, 0x04, 0x08, 0x10, 0x20, 0x20, 0x40}};
   if (!ui_tiles(rom, rom_size, px)) return false;
   for (int i = 0; i < UI_TILES_W * UI_TILES_H; i++) rgba[i] = px[i] == 3 ? 0xffffffffu : 0;
-  font_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, UI_TILES_W, UI_TILES_H);
+  for (int i = 0; i < 128; i++) rgba[(UI_TILES_H + i % 64 / 8) * UI_TILES_W + i / 64 * 8 + i % 8] = own[i / 64][i % 64 / 8] >> (7 - i % 8) & 1 ? 0xffffffffu : 0;
+  font_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, UI_TILES_W, UI_TILES_H + 8);
   if (!font_tex) return false;
   SDL_UpdateTexture(font_tex, NULL, rgba, UI_TILES_W * 4);
   SDL_SetTextureBlendMode(font_tex, SDL_BLENDMODE_BLEND);
@@ -1420,7 +1483,7 @@ static bool ensure_font(SDL_Renderer *ren) {
   return true;
 }
 static void glyph(SDL_Renderer *ren, int code, float x, float y, float size) {
-  if (code < 0 || code > 255) return;
+  if (code < 0 || code > GLYPH_SLASH) return;
   SDL_FRect src = {(code % 16) * 8.0f, (code / 16) * 8.0f, 8, 8}, dst = {x, y, size, size};
   SDL_RenderTexture(ren, font_tex, &src, &dst);
 }
@@ -1437,58 +1500,103 @@ static void card_text(SDL_Renderer *ren, const char *t, float x, float y, float 
 static bool menu_open_due;                                 // field_menu_open before the next frame
 static int bag_sort_due = -1, bag_sort_shown = -1, bag_sort_next;   // BAG_SORT_*: due, last done, the next Select's
 
-// a choice on the SETTINGS page: its set_setting key and values
+// a choice on the SETTINGS page: its set_setting key and values. The lower screen's list (PanelPresentation.java
+// CHOICES) has the same groups, names, order and sentences: change both.
+enum { ONLY_HD = 1, ONLY_ORIGINAL };          // does something in those displays only: said in the foot, grey in the others
 typedef struct {
   const char *label;
   int key, n;
   const char *names[4];
   int values[4];
+  const char *help[4];                        // what each choice does, in the page's foot while the row is lit (one: for them all)
+  int only;
+  const char *group;                          // the heading over it: the first row of a group
 } PageOpt;
 
-enum { PAGE_UPDATES = -100, PAGE_FLAGS = -101, PAGE_CONTROLS = -102, PAGE_ACCOUNT = -103, PAGE_STATES = -104, PAGE_QUIT = -106 };   // rows that do something instead of choosing a setting
+enum { PAGE_UPDATES = -100, PAGE_FLAGS = -101, PAGE_CONTROLS = -102, PAGE_ACCOUNT = -103, PAGE_STATES = -104, PAGE_QUIT = -106, PAGE_TOUCH = -107, PAGE_LAYOUT = -108 };   // rows that do something instead of choosing a setting
 enum { PAGE_FULL = -200, PAGE_WINDOW = -201, PAGE_SOUND = -202 };   // a PC's own choices
+enum { TOUCH_SHOW = -300, TOUCH_SIZE = -301, TOUCH_OPACITY = -302, TOUCH_BUZZ = -303, TOUCH_HAND = -304 };   // the touch controls' page
 
 static const PageOpt page_opts[] = {
-  {"Display", SET_HD2D, 3, {"Original", "HD Enhanced", "HD-2D"}, {DISPLAY_ORIGINAL, DISPLAY_ENHANCED, DISPLAY_HD2D}},
+  {"Display", SET_HD2D, 3, {"Original", "HD Enhanced", "HD-2D"}, {DISPLAY_ORIGINAL, DISPLAY_ENHANCED, DISPLAY_HD2D},
+   {"The Game Boy's own picture.", "The whole map, wide, no pause between screens.", "The field in 3D. Still in progress."}, .group = "DISPLAY"},
+  {"Size", SET_SCALE, 2, {"Fill", "Pixel-perfect"}, {0, 1}, {"The picture as big as the screen allows.", "Every Game Boy pixel the same size, so a little smaller."}},
+  {"Pixels", SET_SMOOTH, 2, {"Sharp", "Smooth"}, {0, 1}, {"Hard edges, as drawn.", "Soft edges."}},
+  {"Screen filter", SET_FILTER, 4, {"Off", "GBC", "Grid", "Screen"}, {FILTER_OFF, FILTER_COLOUR, FILTER_LCD, FILTER_GBC_SCREEN},
+   {"The colours as they are.", "The Game Boy Color's own colours.", "Its colours, and the gaps between its pixels.", "Its colours, and its pixels' stripes."}, ONLY_ORIGINAL},
+  {"SGB border", SET_BORDER, 2, {"Off", "On"}, {0, 1}, {"No border.", "The Super Game Boy's border round the picture."}, ONLY_ORIGINAL},
+
+  {"Menus", SET_MENUS, 3, {"Game", "Panels", "Compact"}, {MENUS_GAME, MENUS_PANELS, MENUS_COMPACT},
+   {"The game's own windows.", "Redrawn windows, where the game has them.", "Smaller, the field menu in the top left."}, ONLY_HD, .group = "MENUS"},
+  {"Menu colours", SET_NIGHT_MENUS, 2, {"Game", "Night"}, {0, 1}, {"The game's cream and black.", "Dark windows, light letters."}},
+  {"Menu party", SET_MENU_PARTY, 2, {"Hidden", "Shown"}, {0, 1}, {"The field menu without the party under it.", "The party under the field menu."}, ONLY_HD},
+  {"Item list", SET_ITEM_LIST, 2, {"Game", "Whole bag"}, {0, 1}, {"The game's five a page.", "The whole bag at once, with ways to sort it."}, ONLY_HD},
+  {"Status", SET_CARDS, 2, {"Classic bar", "Cards"}, {0, 1}, {"The game's bar: level, HP and MP.", "A card for each monster."}, ONLY_HD},
+  {"Minimap", SET_MINIMAP, 2, {"Off", "On"}, {0, 1}, {"No map over the game.", "A small map of the floor on gate floors."}},
+
+  {"Hold B to run", SET_RUN, 2, {"Off", "On"}, {0, 1}, {"Always walking, as in the game.", "Twice as fast while B is held."}, .group = "PLAY"},
+  {"Seamless map", SET_SEAMLESS, 2, {"Off", "On"}, {0, 1}, {"A pause at each screen's edge.", "No pause at a screen's edge, and everyone stays in place."}, ONLY_HD},
+  {"Instant text", SET_INSTANT, 2, {"Hold", "Always"}, {0, 1}, {"Letters one by one. Holding its button shows all of them.", "Every message at once."}},
+  {"Fast forward", SET_FF, 4, {"Off", "x1.5", "x2", "x4"}, {0, 3, 4, 8}, {"Outside battles, until you change it or close the game."}},
+  {"Fast forward in battles", SET_FF_BATTLE, 2, {"Off", "On"}, {0, 1}, {"Battles at the game's speed.", "Battles at the speed in the next row."}},
+  {"Battle speed", SET_FF_SPEED, 4, {"x2", "x3", "x4", "x8"}, {2, 3, 4, 8}, {"How fast battles go with fast forward on."}},
+
+  {"Controls", PAGE_CONTROLS, 1, {"Change"}, {0}, {"Which button or key does what."}, .group = "SYSTEM"},
+  {"Touch controls", PAGE_TOUCH, 1, {"Change"}, {0}, {"The buttons on the screen: size, look and layout."}},      // (left out where there is no touch screen: page_at)
 #ifdef DESKTOP
-  {"Full screen", PAGE_FULL, 2, {"Off", "On"}, {0, 1}},
-  {"Window", PAGE_WINDOW, 4, {"800x720", "1280x720", "1600x900", "1920x1080"}, {0, 1, 2, 3}},
-  {"Sound", PAGE_SOUND, 4, {"Off", "Low", "Medium", "Full"}, {0, 1, 2, 3}},
+  {"Full screen", PAGE_FULL, 2, {"Off", "On"}, {0, 1}, {"In a window.", "The whole display."}},
+  {"Window", PAGE_WINDOW, 4, {"800x720", "1280x720", "1600x900", "1920x1080"}, {0, 1, 2, 3}, {"The window's size."}},
+  {"Sound", PAGE_SOUND, 4, {"Off", "Low", "Medium", "Full"}, {0, 1, 2, 3}, {"How loud the game is."}},
 #endif
-  {"Controls", PAGE_CONTROLS, 1, {"Change"}, {0}},
-  {"Save states", PAGE_STATES, 1, {"Open"}, {0}},
-  {"Menus", SET_MENUS, 3, {"Game", "Panels", "Compact"}, {MENUS_GAME, MENUS_PANELS, MENUS_COMPACT}},
-  {"Menu party", SET_MENU_PARTY, 2, {"Hidden", "Shown"}, {0, 1}},
-  {"Item list", SET_ITEM_LIST, 2, {"Game", "Whole bag"}, {0, 1}},
-  {"Hold B to run", SET_RUN, 2, {"Off", "On"}, {0, 1}},
-  {"Seamless map", SET_SEAMLESS, 2, {"Off", "On"}, {0, 1}},
-  {"Status", SET_CARDS, 2, {"Classic bar", "Cards"}, {0, 1}},
-  {"Minimap", SET_MINIMAP, 2, {"Off", "On"}, {0, 1}},
-  {"Battle fast fwd", SET_FF_SPEED, 4, {"x2", "x3", "x4", "x8"}, {2, 3, 4, 8}},
-  {"Instant text", SET_INSTANT, 2, {"Hold", "Always"}, {0, 1}},
-  {"Screen filter", SET_FILTER, 4, {"Off", "GBC", "Grid", "Screen"}, {FILTER_OFF, FILTER_COLOUR, FILTER_LCD, FILTER_GBC_SCREEN}},
-  {"SGB border", SET_BORDER, 2, {"Off", "On"}, {0, 1}},
-  {"Frame rate", SET_FPS, 2, {"Hidden", "Shown"}, {0, 1}},
-  {"Start screen", SET_START_SCREEN, 2, {"Off", "On"}, {0, 1}},
-  {"Menu colours", SET_NIGHT_MENUS, 2, {"Game", "Night"}, {0, 1}},
+  {"Save states", PAGE_STATES, 1, {"Open"}, {0}, {"Keep the game exactly as it is now, or go back to a state."}},
+  {"Start screen", SET_START_SCREEN, 2, {"Off", "On"}, {0, 1}, {"The app opens right where you left off.", "The app opens with Continue, New game and Settings."}},
+  {"Achievements", PAGE_ACCOUNT, 1, {"Sign in"}, {0}, {"RetroAchievements, with a free account."}},
+#if !defined DESKTOP || defined _WIN32
+  {"Updates", PAGE_UPDATES, 1, {"Check now"}, {0}, {"Looks for a newer version of this port."}},
+#endif
 #ifdef DESKTOP
-#ifdef _WIN32
-  {"Updates", PAGE_UPDATES, 1, {"Check now"}, {0}},
+  {"Quit", PAGE_QUIT, 1, {""}, {0}, {"Closes the game. Your place is kept."}},
 #endif
-  {"Achievements", PAGE_ACCOUNT, 1, {"Sign in"}, {0}},
-  {"Flag reports", PAGE_FLAGS, 1, {"Open folder"}, {0}},
-  {"Quit", PAGE_QUIT, 1, {""}, {0}},
+
+  {"Frame rate", SET_FPS, 2, {"Hidden", "Shown"}, {0, 1}, {"Pictures a second, in the corner."}, .group = "FOR TESTERS"},
+  {"Test recording", SET_RECORD, 2, {"Off", "On"}, {0, 1}, {"Nothing is recorded.", "Keeps your last 40 play recordings on this device to help find bugs. Nothing is sent."}},
+#ifdef DESKTOP
+  {"Flag reports", PAGE_FLAGS, 1, {"Open folder"}, {0}, {"The HD-2D pictures you flagged."}},
 #else
-  {"Updates", PAGE_UPDATES, 1, {"Check now"}, {0}},
-  {"Flag reports", PAGE_FLAGS, 1, {"Export"}, {0}},
+  {"Flag reports", PAGE_FLAGS, 1, {"Export"}, {0}, {"Copies your HD-2D flag reports, to paste to the developer."}},
 #endif
 };
-enum { PAGE_OPTS = sizeof page_opts / sizeof page_opts[0] };
+static const PageOpt touch_opts[] = {
+  {"Touch controls", TOUCH_SHOW, 3, {"Auto", "On", "Off"}, {TOUCH_AUTO, TOUCH_ON, TOUCH_OFF},
+   {"Shown when you touch the screen, away when you use a controller.", "Always shown.", "Never shown."}},
+  {"Button size", TOUCH_SIZE, 3, {"Small", "Medium", "Large"}, {0, 1, 2}, {"How big all the buttons are."}},
+  {"Button opacity", TOUCH_OPACITY, 4, {"35%", "55%", "75%", "90%"}, {0, 1, 2, 3}, {"How strongly the buttons are drawn."}},
+  {"Vibration", TOUCH_BUZZ, 3, {"Off", "Light", "Strong"}, {0, 1, 2}, {"A short buzz with each press."}},
+  {"Buttons", TOUCH_HAND, 2, {"Right-handed", "Left-handed"}, {0, 1}, {"The cross on the left, A and B on the right.", "A and B on the left, the cross on the right."}},
+  {"Edit layout", PAGE_LAYOUT, 1, {"Open"}, {0}, {"Move, resize or hide each button."}},
+};
+enum { PAGE_OPTS = sizeof page_opts / sizeof page_opts[0], TOUCH_OPTS = sizeof touch_opts / sizeof touch_opts[0] };
 
 static struct {
   bool on;
   int sel;
+  bool touch;                // the touch controls' page over it
+  int sel_was;               // the row under that page
+  bool alone;                // there is none under it: the lower screen opened it
+  bool follow;               // the rows move so that the lit one is in sight (a button or a key chose it)
+  float scroll, scroll_max;  // how far the rows are moved up, in pixels
 } spage;
+static void touch_page_open(void) {      // (from the lower screen: left again, it goes back to the game)
+  memset(&spage, 0, sizeof spage);
+  spage.on = spage.touch = spage.follow = spage.alone = true;
+}
+static int page_rows(void) { return spage.touch ? TOUCH_OPTS : PAGE_OPTS - !touch_there; }
+static const PageOpt *page_at(int i) {
+  if (spage.touch) return &touch_opts[i];
+  for (int k = 0; k <= i && !touch_there; k++) if (page_opts[k].key == PAGE_TOUCH) i++;
+  return &page_opts[i];
+}
+static bool page_grey(const PageOpt *o) { return o->only && (o->only == ONLY_ORIGINAL) != (settings.hd2d == DISPLAY_ORIGINAL); }
 
 static int page_value(int key) {
   switch (key) {
@@ -1502,18 +1610,51 @@ static int page_value(int key) {
   case SET_CARDS: return settings.party_cards;
   case SET_MINIMAP: return minimap_on();
   case SET_FF_SPEED: return settings.ff_speed;
+  case SET_FF: return ff_field;
+  case SET_FF_BATTLE: return ff_battle;
+  case SET_SCALE: return settings.integer_scale;
+  case SET_SMOOTH: return settings.smooth;
+  case SET_RECORD: return settings.record_play;
   case SET_INSTANT: return settings.instant_text;
   case SET_FILTER: return settings.filter;
   case SET_BORDER: return settings.sgb_border;
   case SET_FPS: return settings.show_fps;
   case SET_START_SCREEN: return settings.start_screen;
   case SET_NIGHT_MENUS: return settings.night_menus;
+  case TOUCH_SHOW: return settings.touch;
+  case TOUCH_SIZE: return settings.touch_size;
+  case TOUCH_OPACITY: return settings.touch_opacity;
+  case TOUCH_BUZZ: return settings.touch_buzz;
+  case TOUCH_HAND: return settings.touch_left;
 #ifdef DESKTOP
   case PAGE_FULL: return settings.full_screen;
   case PAGE_WINDOW: return window_index();
   case PAGE_SOUND: return settings.volume;
 #endif
   default: return 0;
+  }
+}
+
+// The Settings page's rows, so that the lower screen's list is the same one: "key label group only value names values
+// sentences", the last three with '|' between (group: the heading over it, only on its first row; only: 1 the HD
+// displays, 2 the original one). DWM_PAGE_LIST=FILE writes it (tools/panel_shots.py)
+static void page_list(char *t, size_t size) {
+  size_t n = 0;
+  t[0] = 0;
+  for (int i = 0; i < PAGE_OPTS; i++) {
+    const PageOpt *o = &page_opts[i];
+    if (o->key == PAGE_TOUCH && !touch_there) continue;
+    char names[128] = "", values[64] = "", help[400] = "";
+    for (int k = 0; k < o->n; k++) {
+      size_t a = strlen(names), b = strlen(values), c = strlen(help);
+      snprintf(names + a, sizeof names - a, "%s%s", k ? "|" : "", o->names[k]);
+      snprintf(values + b, sizeof values - b, "%s%d", k ? "|" : "", o->values[k]);
+      snprintf(help + c, sizeof help - c, "%s%s", k ? "|" : "", o->help[k] ? o->help[k] : o->help[0]);
+    }
+    int w = snprintf(t + n, size - n, "%d\t%s\t%s\t%d\t%d\t%s\t%s\t%s\n", o->key, o->label, o->group ? o->group : "",
+                     o->only == ONLY_HD ? 1 : o->only == ONLY_ORIGINAL ? 2 : 0, page_value(o->key), names, values, help);
+    if (w < 0 || (size_t)w >= size - n) break;
+    n += (size_t)w;
   }
 }
 
@@ -1572,9 +1713,15 @@ static void export_flags_now(void) {
 }
 
 static bool menus_up(void);
+static bool edit_up(void);
 static bool pages_input(uint8_t pressed);
 static void pages_draw(SDL_Renderer *ren, int w, int h);
 static bool start_active(void);
+static void ra_open_login(void);
+static bool signed_in(void) {
+  char user[64], msg[128];
+  return ra_login_state(user, sizeof user, msg, sizeof msg) == RA_LOGGED_IN;
+}
 #ifdef DESKTOP
 static void login_open(void);
 
@@ -1585,13 +1732,6 @@ static bool page_desktop(const PageOpt *o, int d) {
   case PAGE_FULL: if (!full_screen()) window_keep(); full_screen_set(next != 0); break;
   case PAGE_WINDOW: window_set(next, d); break;
   case PAGE_SOUND: settings.volume = next; volume_set(); break;
-  case PAGE_ACCOUNT: {
-    char user[64], msg[128];
-    if (d < 0) return true;
-    if (ra_login_state(user, sizeof user, msg, sizeof msg) == RA_LOGGED_IN) ra_logout(), note("Signed out", NULL);
-    else login_open();
-    return true;
-  }
   case PAGE_QUIT: if (d > 0) quit_asked = true; return true;
   default: return false;
   }
@@ -1605,10 +1745,6 @@ static const char *page_text_pc(const PageOpt *o, char *buf, size_t size) {
     snprintf(buf, size, "%dx%d", w, h);
     return buf;
   }
-  if (o->key == PAGE_ACCOUNT) {
-    char user[64], msg[128];
-    return ra_login_state(user, sizeof user, msg, sizeof msg) == RA_LOGGED_IN ? "Sign out" : "Sign in";
-  }
   return o->names[page_index(o)];
 }
 #else
@@ -1617,22 +1753,50 @@ static const char *page_text_pc(const PageOpt *o, char *buf, size_t size) { (voi
 #endif
 // what a row shows, where that isn't one of its names
 static const char *page_text(const PageOpt *o, char *buf, size_t size) {
+  if (o->key == PAGE_ACCOUNT) return signed_in() ? "Sign out" : "Sign in";
   if (o->key != SET_INSTANT || settings.instant_text) return page_text_pc(o, buf, size);
   const char *b = act_button(ACT_TEXT);
-  if (!b[0]) return "Off";
+  if (!b[0] || touch_shown()) return "Off";
   snprintf(buf, size, "Hold %s", b);
   return buf;
 }
 
+static void touch_buzz(int ms);
+static void edit_open(void);                  // touch_edit.h
 static void settings_page_input(uint8_t pressed) {
-  if (pressed & (JOY_B | JOY_SELECT | JOY_START)) { spage.on = false; return; }
-  if (pressed & JOY_UP) spage.sel = (spage.sel + PAGE_OPTS - 1) % PAGE_OPTS;
-  if (pressed & JOY_DOWN) spage.sel = (spage.sel + 1) % PAGE_OPTS;
+  if (pressed & (JOY_B | JOY_SELECT | JOY_START)) {
+    if (spage.touch && !spage.alone) spage.touch = false, spage.sel = spage.sel_was, spage.follow = true;
+    else spage.on = spage.touch = spage.alone = false;
+    return;
+  }
+  int rows = page_rows();
+  if (pressed & JOY_UP) spage.sel = (spage.sel + rows - 1) % rows;
+  if (pressed & JOY_DOWN) spage.sel = (spage.sel + 1) % rows;
+  if (pressed & (JOY_UP | JOY_DOWN)) spage.follow = true;
   int d = (pressed & (JOY_RIGHT | JOY_A)) ? 1 : (pressed & JOY_LEFT) ? -1 : 0;
   if (d) {
-    const PageOpt *o = &page_opts[spage.sel];
+    const PageOpt *o = page_at(spage.sel);
+    if (o->key == PAGE_TOUCH) { if (d > 0) spage.touch = true, spage.sel_was = spage.sel, spage.sel = 0, spage.follow = true; return; }
+    if (o->key == PAGE_LAYOUT) { if (d > 0) edit_open(); return; }
+    if (spage.touch) {
+      int next = o->values[(page_index(o) + d + o->n) % o->n];
+      switch (o->key) {
+      case TOUCH_SHOW: settings.touch = next; break;
+      case TOUCH_SIZE: settings.touch_size = next; break;
+      case TOUCH_OPACITY: settings.touch_opacity = next; break;
+      case TOUCH_BUZZ: settings.touch_buzz = next, touch_buzz(12); break;
+      default: settings.touch_left = next; break;
+      }
+      save_settings();
+      return;
+    }
     if (o->key == PAGE_CONTROLS) { if (d > 0) controls_open(); return; }
     if (o->key == PAGE_STATES) { if (d > 0) states_open(); return; }
+    if (o->key == PAGE_ACCOUNT) {
+      if (d > 0 && signed_in()) ra_logout(), note("Signed out", NULL);
+      else if (d > 0) ra_open_login();
+      return;
+    }
     if (page_desktop(o, d)) return;
     if (o->key == PAGE_UPDATES || o->key == PAGE_FLAGS) {
       if (d > 0) (o->key == PAGE_UPDATES ? check_updates_now : export_flags_now)();
@@ -1692,33 +1856,89 @@ static void game_buttons(uint8_t *joy, bool menu, bool spare_b) {
 
 #define KEYS_CHANGE keys_line("+Left Right change")
 
+static int text_wrapped(SDL_Renderer *ren, const char *t, float x, float y, float g, float pitch, int cols);
+
+// Every row as big as a hand held screen needs (a finger's 7 mm, 6 where a controller is used), as many as there is
+// room for, on a device; a PC's window has them closer. The rest is reached by moving on (the lit row stays in sight)
+// or by a drag; in the foot, what the lit row's choice does.
 static void settings_page_draw(SDL_Renderer *ren, int w, int h) {
-  if (!spage.on || !ensure_font(ren)) return;
-  float g = h / 48.0f, pitch = g * 1.55f, m = h * 0.03f;
-  float pw = 30 * g, ph = (PAGE_OPTS + 3.6f) * pitch;
-  SDL_FRect r = {m, m, pw, ph};
+  static bool was_on;
+  if (!spage.on) { was_on = false; return; }
+  if (!ensure_font(ren)) return;
+  if (!was_on) was_on = spage.follow = true;
+  bool finger = touch_shown(), device = touch_there && tl.mm > 0;
+  int rows = page_rows();
+  enum { COLS = 36 };
+  float g = h / (h < 800 ? 40.0f : 48.0f), pitch = g * 1.55f, m = h * 0.03f, beside = finger ? 2 * tl.back.w + 2 * m : 0;
+  SDL_FRect safe = device ? tl.safe : (SDL_FRect){0, 0, (float)w, (float)h};
+  if (device) pitch = fmaxf(pitch, (finger ? 7 : 6) * tl.mm), g = pitch / 2.4f;
+  g = fminf(g, (safe.w - beside - 2 * m) / COLS), pitch = fminf(pitch, g * 2.6f);
+  if (device) pitch = fmaxf(pitch, (finger ? 7 : 6) * tl.mm);
+  float hp = g * 2.1f, all = 0, sel_y = 0, sel_h = pitch;             // hp: a group's heading
+  for (int i = 0; i < rows; i++) {
+    float head = page_at(i)->group && !spage.touch ? hp : 0;
+    if (i == spage.sel) sel_y = all, sel_h = head + pitch;
+    all += head + pitch;
+  }
+  float fg = g * 0.72f, fp = fg * 1.4f, top = 2.6f * g, foot = 2 * fp + 0.9f * g + (finger ? 0 : 1.7f * g);
+  float pw = COLS * g, ph = fminf(top + all + foot, safe.h - 2 * m);
+  SDL_FRect r = {roundf(device ? safe.x + (safe.w - pw) / 2 : m), roundf(device ? safe.y + (safe.h - ph) / 2 : m), pw, ph};
+  if (finger && r.x < tl.back.x + tl.back.w + m && tl.back.x < w / 2.0f) r.x = fminf(tl.back.x + tl.back.w + m, w - pw - m);
+  SDL_FRect view = {r.x, r.y + top, r.w, r.h - top - foot};
+  spage.scroll_max = fmaxf(0, all - view.h);
+  if (spage.follow) {
+    if (sel_y < spage.scroll) spage.scroll = sel_y;
+    if (sel_y + sel_h > spage.scroll + view.h) spage.scroll = sel_y + sel_h - view.h;
+  }
+  spage.scroll = fminf(fmaxf(spage.scroll, 0), spage.scroll_max);
   float u = g / 8;
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
   hit_clear();
   dq_window(ren, r, g / 8, 6 * u);
-  float x = r.x + g, y = r.y + pitch * 0.6f;
+  float x = r.x + g, y = view.y - spage.scroll;
   ink(font_tex, TH.head);
-  card_text(ren, "SETTINGS", x, y, g, false);
-  ink(font_tex, TH.ink);
-  y += pitch * 1.3f;
-  for (int i = 0; i < PAGE_OPTS; i++, y += pitch) {
-    const PageOpt *o = &page_opts[i];
-    SDL_FRect row = {r.x + g * 0.4f, y - (pitch - g) / 2, r.w - g * 0.8f, pitch};
+  card_text(ren, spage.touch ? "TOUCH CONTROLS" : "SETTINGS", x, r.y + 1.1f * g, g, false);
+  SDL_SetRenderClipRect(ren, &(SDL_Rect){(int)view.x, (int)view.y, (int)view.w, (int)view.h});
+  for (int i = 0; i < rows; i++, y += pitch) {
+    const PageOpt *o = page_at(i);
+    if (o->group && !spage.touch) {
+      ink(font_tex, TH.head);
+      card_text(ren, o->group, x, y + hp - 1.3f * g, g * 0.8f, false);
+      float lx = x + (strlen(o->group) + 1) * g * 0.8f;
+      round_rect(ren, (SDL_FRect){lx, y + hp - 0.95f * g, r.x + r.w - 1.2f * g - lx, fmaxf(1, u * 0.8f)}, 0.4f * u, TH.rule);
+      y += hp;
+    }
+    SDL_FRect row = {r.x + g * 0.6f, y, r.w - g * 1.4f, pitch}, seen;
     char buf[32];
-    hit_add(row, i, 0);
+    if (!SDL_GetRectIntersectionFloat(&row, &view, &seen)) continue;
+    hit_add(seen, i, 0);
     if (i == spage.sel) round_rect(ren, row, 3 * u, TH.lit);
-    card_text(ren, o->label, x, y, g, false);
-    const char *v = page_text(o, buf, sizeof buf);
-    card_text(ren, v, r.x + r.w - g, y, g, true);
+    ink(font_tex, TH.ink);
+    if (page_grey(o)) SDL_SetTextureAlphaMod(font_tex, 105);
+    float ty = y + (pitch - g) / 2;
+    card_text(ren, o->label, x, ty, g, false);
+    card_text(ren, page_text(o, buf, sizeof buf), r.x + r.w - 1.4f * g, ty, g, true);
+    SDL_SetTextureAlphaMod(font_tex, 255);
   }
-  y += pitch * 0.3f;
-  ink(font_tex, TH.quiet);
-  card_text(ren, KEYS_CHANGE, x, y, g * 0.75f, false);
+  SDL_SetRenderClipRect(ren, NULL);
+  if (spage.scroll_max > 0) {                 // how far down, on the right edge
+    float bh = view.h * view.h / all;
+    round_rect(ren, (SDL_FRect){r.x + r.w - 0.72f * g, view.y + (view.h - bh) * spage.scroll / spage.scroll_max, 0.3f * g, bh}, 0.15f * g, TH.rule);
+  }
+  // the foot: what this is, for the choice it has now
+  const PageOpt *o = page_at(spage.sel);
+  int at = page_index(o);
+  const char *what = o->help[at] ? o->help[at] : o->help[0];
+  char line[160];
+  snprintf(line, sizeof line, "%s%s", o->only == ONLY_HD ? "HD displays only. " : o->only == ONLY_ORIGINAL ? "Original display only. " : "", what ? what : "");
+  y = r.y + r.h - foot + 0.45f * g;
+  round_rect(ren, (SDL_FRect){r.x + g, y - 0.2f * g, r.w - 2 * g, fmaxf(1, u * 0.8f)}, 0.4f * u, TH.rule);
+  ink(font_tex, TH.ink);
+  text_wrapped(ren, line, x, y + 0.35f * g, fg, fp, (int)((r.w - 2 * g) / fg));
+  if (!finger) {
+    ink(font_tex, TH.quiet);
+    card_text(ren, KEYS_CHANGE, x, r.y + r.h - 1.7f * g, g * 0.75f, false);
+  }
   SDL_SetTextureColorMod(font_tex, 255, 255, 255);
 }
 
@@ -1738,6 +1958,31 @@ static SDL_FRect ui_place(const SDL_FRect *game, int h, bool field_menu) {
 // the whole bag instead of the game's five-name window (cells 8,2 to 19,12): a column for each of the game's
 // pages of five, so Left and Right (the game's page turns) go across and Up and Down along one; the
 // game's cursor (page * 5 + row) lit, and the order Select last sorted by
+enum { BAG_ROOM = 20 };
+static int bag_count(void) {
+  int n = 0;
+  for (int i = 0; i < BAG_ROOM; i++) n += gb.mem[W_INVENTORY + i] != 0 && gb.mem[W_INVENTORY + i] != 0xff;
+  return n;
+}
+static void bag_count_text(char *t, size_t size, const char *before) {
+  int n = bag_count();
+  snprintf(t, size, "%s%d/%d%s", before, n, BAG_ROOM, n >= BAG_ROOM ? " full" : "");
+}
+// at a shop and at the vault, beside the gold: how full the bag is. `gold` is the gold's window as drawn
+static void bag_plate(SDL_Renderer *ren, SDL_FRect gold, float us, int w) {
+  if (!ensure_font(ren)) return;
+  char t[24];
+  bag_count_text(t, sizeof t, "Bag ");
+  float g = 8 * us, pw = strlen(t) * g + 14 * us, gap = 2 * us, end = !touch_ui ? w - 2 * us : gold.y > tl.ff.y + tl.ff.h ? tl.safe.x + tl.safe.w - 2 * us : tl.talk_r;
+  SDL_FRect p = {gold.x + gold.w + gap, gold.y, pw, gold.h};
+  if (p.x + p.w > end) g = 6 * us, p.w = strlen(t) * g + 12 * us;
+  if (p.x + p.w > end) return;
+  win_note('b', p);
+  dq_window(ren, p, us, settings.night_menus ? 5 * us / 3 : 3 * us);
+  ink(font_tex, bag_count() >= BAG_ROOM ? TH.head : TH.ink);
+  card_text(ren, t, p.x + (p.w - strlen(t) * g) / 2, p.y + (p.h - g) / 2, g, false);
+  SDL_SetTextureColorMod(font_tex, 255, 255, 255);
+}
 static void bag_list_draw(SDL_Renderer *ren, const SDL_FRect *r, int w) {
   if (!ensure_font(ren)) return;
   int n = gb.mem[W_MENU_LIST_COUNT];
@@ -1747,15 +1992,31 @@ static void bag_list_draw(SDL_Renderer *ren, const SDL_FRect *r, int w) {
   // under the command window (its bottom edge is at 37), all four columns on the display: further left
   // or smaller where the menus are drawn big (Panels)
   float ls = r->w / FB_W, m = w * 0.012f, bw = 4 * COL + 10, us = fminf(ls, (w - 2 * m) / bw), u = us / 3;
+  if (touch_ui) {                             // no wider than its pages, its letters 2 mm at least: over the buttons' places if need be
+    bw = (n > 15 ? 4 : n > 10 ? 3 : 2) * COL + 10;
+    us = fminf(fmaxf(fminf(ls, (tl.fit_r - tl.fit_l) / bw), 2 * tl.mm / 6), (tl.safe.w - 2 * m) / bw), u = us / 3;
+  }
   SDL_FRect p = {roundf(fmaxf(m, fminf(r->x + 2 * ls, w - m - bw * us))), roundf(r->y + 40 * ls), bw * us, 64 * us};
+  if (touch_ui) p.x = roundf(fminf(fmaxf((tl.fit_l + tl.fit_r - p.w) / 2, tl.safe.x + m), tl.safe.x + tl.safe.w - m - p.w));
+  // (clear of the button that sorts it, where there is room beside it)
+  SDL_FRect sort = tl.extra;
+  if (touch_ui && touch_meet(p, sort, 3 * us)) {
+    float left = sort.x - 4 * us - p.w, right = sort.x + sort.w + 4 * us;
+    if (left >= tl.safe.x + 2 * us) p.x = roundf(left);
+    else if (right + p.w <= tl.safe.x + tl.safe.w - 2 * us) p.x = roundf(right);
+  }
   win_note('B', p);
   dq_window(ren, p, us, settings.night_menus ? 5 * u : 3 * us);
   static const char *const order[BAG_SORTS] = {"by number", "by name", "most held"};
   char head[48];
-  snprintf(head, sizeof head, "%s%s%s%s", act_button(ACT_SELECT), act_button(ACT_SELECT)[0] ? " sorts" : "", bag_sort_shown >= 0 && act_button(ACT_SELECT)[0] ? ": " : "", bag_sort_shown >= 0 ? order[bag_sort_shown] : "");
+  if (touch_ui) snprintf(head, sizeof head, "%s", bag_sort_shown >= 0 ? order[bag_sort_shown] : "");
+  else snprintf(head, sizeof head, "%s%s%s%s", act_button(ACT_SELECT), act_button(ACT_SELECT)[0] ? " sorts" : "", bag_sort_shown >= 0 && act_button(ACT_SELECT)[0] ? ": " : "", bag_sort_shown >= 0 ? order[bag_sort_shown] : "");
   float g = 5 * us;
   ink(font_tex, TH.quiet);
   card_text(ren, head, p.x + 7 * us, p.y + 7 * us, g, false);
+  bag_count_text(head, sizeof head, "");
+  ink(font_tex, bag_count() >= BAG_ROOM ? TH.head : TH.ink);
+  card_text(ren, head, p.x + p.w - 7 * us, p.y + 7 * us, g, true);
   ink(font_tex, TH.ink);
   float gy = 6 * us, pitch = 9 * us;
   for (int i = 0; i < n; i++) {
@@ -2173,6 +2434,7 @@ static bool service_ahead(void) {
   }
   return false;
 }
+static bool touch_high;     // touch controls: between the thumbs its letters would be too small to read (message_box_rect)
 static bool message_on_top(const UiPanel *msg, int w, int h, SDL_FRect low, float high_y) {
   float box_top = low.y;
   static bool top;
@@ -2182,7 +2444,8 @@ static bool message_on_top(const UiPanel *msg, int w, int h, SDL_FRect low, floa
     top = false, seen = gb.frame_count;
     return false;
   }
-  if (gb.frame_count - seen > 8) {
+  if (gb.frame_count - seen > 8 && touch_ui) top = touch_high;
+  else if (gb.frame_count - seen > 8) {
     float px, py;
     top = msg->y0 <= 10 && v && !v->flat && v->battle <= 0 &&
           hd2d_gl_project(v->player_x, (float)hd2d_lift_at(v, v->player_x, v->player_z), v->player_z + (float)hd2d_lift_at(v, v->player_x, v->player_z), &px, &py) &&
@@ -2195,6 +2458,8 @@ static bool message_on_top(const UiPanel *msg, int w, int h, SDL_FRect low, floa
       top = people_under(v, &low, w, h, 40, 0) >= 2 && people_under(v, &high, w, h, 112, h * 0.05f) < people_under(v, &low, w, h, 112, 0);
   }
   seen = gb.frame_count;
+  if (touch_ui && top && v)                   // (a list or the bag is up there: under it, small)
+    for (int k = 0; k < v->ui_panels; k++) if (!is_message_panel(&v->ui_panel[k]) && !is_answer_panel(&v->ui_panel[k], msg)) return false;
   return top;
 }
 
@@ -2203,11 +2468,33 @@ static SDL_FRect message_box_rect(const UiPanel *msg, int w, int h, float *us_ou
   float s = h / (float)FB_H, us = s >= 2 ? roundf(s * 0.8f) : s;
   float m = h * 0.035f;
   // room for three rewrapped lines (flow_draw), or the game's own rows
+  float us0 = us, cols = (cx1 - cx0 - 1) * 8 + 28;
+  if (touch_ui) while (us > 2 && cols * us > tl.r - tl.l) us--;
+  bool bag = touch_ui && settings.item_list && settings.menus != MENUS_GAME && rom_is_usa && item_list_up(&gb), big = bag;
+  touch_high = us < us0 && 8 * us < 2.6f * tl.mm;
+  if (touch_ui && !bag) {                      // (a shop's or the vault's list is up there: the message stays at the bottom)
+    SDL_FRect low = {tl.l, h * 0.7f, tl.r - tl.l, h * 0.25f};
+    big = 8 * us < 2 * tl.mm && !message_on_top(msg, w, h, low, m);
+  }
+  if (big) while (8 * us < 2 * tl.mm && cols * (us + 1) <= tl.safe.w - 2 * m) us++;     // (2 mm at least: over the buttons, which are faint then)
   float tw = (cx1 - cx0 - 1) * 8 * us, th = fmaxf((cy1 - cy0 - 1) * 8, 8 + (FLOW_LINES - 1) * FLOW_PITCH) * us;
   float padx = 14 * us, top = 10 * us, bottom = 8 * us;
   float bw = fminf(w - 2 * m, fmaxf(tw + 2 * padx, w * 0.72f)), bh = th + top + bottom;
   *us_out = us;
   float y = h - m - bh;
+  if (touch_ui) {
+    bw = fminf(bw, fmaxf(tl.r - tl.l, tw + 2 * padx)), y = tl.safe.y + tl.safe.h - fmaxf(m, 2 * tl.mm) - bh;
+    SDL_FRect low = {roundf((tl.l + tl.r - bw) / 2), roundf(y), roundf(bw), roundf(bh)};
+    if (big) return talk_small = low;
+    if (!message_on_top(msg, w, h, low, m)) return low;
+    // along the top, up to the fast forward button
+    for (us = us0; us > 2 && cols * us > tl.talk_r - tl.talk_l; ) us--;
+    *us_out = us;
+    bw = fminf(tl.talk_r - tl.talk_l, w * 0.72f);
+    bh = (fmaxf((cy1 - cy0 - 1) * 8, 8 + (FLOW_LINES - 1) * FLOW_PITCH) + 18) * us;
+    y = tl.safe.y + m + plate_height(us) * PLATE_OVER;
+    return (SDL_FRect){roundf(fminf(fmaxf((w - bw) / 2, tl.talk_l), tl.talk_r - bw)), roundf(y), roundf(bw), roundf(bh)};
+  }
   // (as far down as its plate stands over it)
   float high = m + plate_height(us) * PLATE_OVER;
   if (message_on_top(msg, w, h, (SDL_FRect){(w - bw) / 2, y, bw, bh}, high)) y = high;
@@ -2280,6 +2567,11 @@ static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *ms
     SDL_FRect f = window_frame(q);
     float clear = right + 2 * us - (f.x - src.x) * us, most = w - 2 * us - (f.x - src.x + f.w) * us;
     if (dst.x < clear) dst.x = roundf(fmaxf(dst.x, fminf(clear, most)));
+    if (touch_ui && box.y < h * 0.3f) {       // (clear of the thumbs' buttons)
+      float l, r;
+      touch_free(dst.y, dst.y + dst.h, tl.safe.x, tl.safe.x + tl.safe.w, 1 << T_PAD | 1 << T_A | 1 << T_B, &l, &r);
+      if (r - l >= dst.w) dst.x = roundf(fmaxf(l, fminf(dst.x, r - dst.w)));
+    }
     SDL_FRect pr = {dst.x + (f.x - src.x) * us, dst.y + (f.y - src.y) * us, f.w * us, f.h * us};
     win_note('A', pr);
     dq_window(ren, pr, us, settings.night_menus ? 5 * ux : 3 * us);
@@ -2359,6 +2651,7 @@ static bool full_strip(void) {
   return true;
 }
 
+static SDL_FRect touch_slot(int h);
 static SDL_FRect strip_shown;   // where it is in this picture (the minimap stands clear of it)
 
 // the strip's window: cols x rows tiles, padded, at the bottom middle (over `above`, the message
@@ -2367,6 +2660,12 @@ static SDL_FRect party_strip_rect(int cols, int rows, int w, int h, float *us_ou
   float s = h / (float)FB_H, us = s >= 2 ? roundf(s * 0.65f) : s, m = h * 0.035f;
   float bw = cols * 8 * us + 2 * 8 * us, bh = rows * 8 * us + 13 * us;
   float bottom = above > 0 ? above - 3 * us : h - m;
+  if (touch_ui) {                             // along the top: a thumb is over its place at the bottom
+    SDL_FRect slot = touch_slot(h);
+    while (us > 2 && (cols * 8 + 16) * us > slot.w) us--;
+    *us_out = us, bw = (cols * 8 + 16) * us;
+    return (SDL_FRect){roundf(slot.x + (slot.w - bw) / 2), roundf(slot.y), roundf(bw), roundf((rows * 8 + 13) * us)};
+  }
   *us_out = us;
   return (SDL_FRect){roundf((w - bw) / 2), roundf(bottom - bh), roundf(bw), roundf(bh)};
 }
@@ -2454,6 +2753,7 @@ static int beside(const Hd2dScene *v, const uint32_t *px, const UiPanel *pan, in
 }
 
 static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *game, int w, int h) {
+  if (edit_up()) return;                      // (the layout editor: the map alone)
   static uint32_t px[FB_W * FB_H];
   UiPanel pan[48];
   int np = 0;
@@ -2492,6 +2792,18 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   }
   if (whole_bag)
     for (int y = 16; y < 104; y++) memcpy(px + y * FB_W + 64, &v->ui_below[(y * FB_W + 64) * 4], 96 * 4);   // (OPTN's end was under it)
+  // using an item: the HP window stands on the left half of what the item does ("between / HP" was left of it): away
+  // while the monster is chosen
+  if (styled && menu && !whole_bag && gb.mem[W_FIELD_MENU_STATE] == 3 && (gb.mem[W_MENU_CURSORS] & 0x7f) == 1)
+    for (int k = 0; k < np; k++) {
+      bool cut_off = false;
+      if (pan[k].rule || pan[k].x0 != 66 || pan[k].y0 != 106 || pan[k].x1 != 157) continue;
+      for (int i = 0; i < np; i++) cut_off |= !pan[i].rule && pan[i].x0 == 2 && pan[i].y0 == 106 && pan[i].x1 == 69;
+      if (!cut_off) continue;
+      memmove(&pan[k], &pan[k + 1], (size_t)(np - k - 1) * sizeof *pan), np--;
+      for (int y = 104; y < FB_H; y++) memset(px + y * FB_W + 72, 0, (FB_W - 72) * 4);
+      break;
+    }
   // the message window and its answer window come out of the layer: message_box draws them
   UiPanel msg = {0}, ans[4];
   int nans = 0;
@@ -2540,6 +2852,8 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     }
   float strip_us = 0, msg_us = 0;
   SDL_FRect strip_box = {0};
+  // (touch controls: not while the message has the top of the display)
+  bool strip_away = has_strip && touch_ui && (has_msg || open > 0) && message_box_rect(has_msg ? &msg : &moving, w, h, &msg_us).y < h * 0.3f;
   if (has_strip) {
     // (over it from its first frame of opening to its last of closing)
     float above = has_msg || open > 0 ? message_box_rect(has_msg ? &msg : &moving, w, h, &msg_us).y : 0;
@@ -2547,7 +2861,8 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     static SDL_Texture *strip_tex, *full_tex;
     int c0 = (strip.x0 + 2) / 8, c1 = (strip.x1 - 9) / 8, r0 = (strip.y0 + 1) / 8, r1 = (strip.y1 - 8) / 8;
     float ux;
-    if (full_strip() && layer_copy(ren, &full_tex, strip_px, STRIP_W, STRIP_H)) {
+    if (strip_away) (void)0;
+    else if (full_strip() && layer_copy(ren, &full_tex, strip_px, STRIP_W, STRIP_H)) {
       strip_box = party_strip_rect(STRIP_COLS, STRIP_ROWS, w, h, &strip_us, above);
       ux = strip_us >= 2 ? roundf(strip_us / 3) : strip_us / 3;
       win_note('S', strip_box);
@@ -2566,6 +2881,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     // the layer's own drawing leaves it out
     int y0 = (strip.y0 + 1) / 8 * 8;
     for (int y = y0; y < FB_H; y++) memset(px + y * FB_W, 0, FB_W * 4);
+    if (touch_ui) has_strip = false;          // (at the top: in no window's way)
   }
   // a window that cuts a word of the one under it: out of the layer, drawn beside that one
   static uint32_t aside_px[FB_W * FB_H];
@@ -2586,6 +2902,10 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
   tex_put(hd2d_ui_tex, NULL, px, FB_W * 4);
   SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
   SDL_FRect r = ui_place(game, h, menu);
+  if (touch_ui && styled) {
+    if (menu && settings.menus == MENUS_COMPACT) r.x = tl.fit_l, r = touch_fit(r, 0.7f), r.y = tl.safe.y + h * 0.03f;
+    else r = touch_fit(r, 0.7f);
+  }
   if ((has_msg && message_box_rect(&msg, w, h, &msg_us).y >= h * 0.3f) || has_strip) {
     // the other windows (a shop's list) up out of the message window's and the strip's way
     int low = -1, high = FB_H;
@@ -2620,7 +2940,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
         aside_left = !pan[k].rule && people_under(v, &at, w, h, 40, 0) >= 2;
       }
       with_windows = gb.frame_count;
-      if (aside_left) r.x = roundf(fminf(r.x, h * 0.035f - (x0 - 3) * k2));
+      if (aside_left) r.x = roundf(fminf(r.x, (touch_ui ? tl.fit_l : h * 0.035f) - (x0 - 3) * k2));
     }
   }
   // a display about as wide as it is high has no room for an answer window beside a list (YES / NO stood on a shop's
@@ -2653,9 +2973,17 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     ui_panels(ren, &aside, 1, &at);
     SDL_RenderTexture(ren, aside_tex, NULL, &at);
   }
+  if (styled && usa && (gb.mem[W_MODE_FLAGS] & 0x10) && (gb.mem[W_SERVICE_TYPE] == 0 || gb.mem[W_SERVICE_TYPE] == 2 || gb.mem[W_SERVICE_TYPE] == 12))
+    for (int k = 0; k < np; k++) {
+      if (pan[k].rule || pan[k].y0 > 16 || pan[k].x0 < 60 || pan[k].y1 - pan[k].y0 > 24) continue;
+      SDL_FRect f = window_frame(&pan[k]);
+      float sc = r.w / FB_W;
+      bag_plate(ren, (SDL_FRect){r.x + f.x * sc, r.y + f.y * sc, f.w * sc, f.h * sc}, sc, w);
+      break;
+    }
   if (party_pic) menu_party_draw(ren, party_pic, &r, h);
   if (whole_bag) bag_list_draw(ren, &r, w);
-  if (styled && commands && ensure_font(ren) && !own_page) {      // (the player's own page has lines there)
+  if (styled && commands && ensure_font(ren) && !own_page && !touch_ui) {      // (the player's own page has lines there)
     float us = r.w / FB_W, u = us / 3;
     char hint[48];
     snprintf(hint, sizeof hint, "%s: Settings", act_button(ACT_SELECT));
@@ -2691,7 +3019,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
 // under a window (the compact field menu in the top left leaves them the room, unless it shows the
 // party itself: menu_party_view)
 static bool cards_shown(const Hd2dScene *v) {
-  if (!settings.party_cards || v->battle > 0 || v->crumble > 0) return false;
+  if (!settings.party_cards || v->battle > 0 || v->crumble > 0 || ((touch_shown() || edit_up()) && menus_up())) return false;
   // (a scene running, HD-2D: the King walked out behind them, and they came and went between its messages. A script
   // of a few frames, as on entering a map, doesn't count; 12-23, round 23)
   static uint64_t since, last;
@@ -2703,6 +3031,7 @@ static bool cards_shown(const Hd2dScene *v) {
   else if (now < last || now > last + 20) since = 0;
   if (!v->flat && since && now >= since + 8) return false;
   if (!v->ui_panels) return true;
+  if (touch_ui) return false;                 // (the menu has their place)
   return settings.menus == MENUS_COMPACT && rom && rom_is_usa && field_menu_up(&gb) && !menu_party_view() &&
          !(settings.item_list && item_list_up(&gb));     // (the whole bag reaches over to the right)
 }
@@ -2713,6 +3042,12 @@ static void party_cards(SDL_Renderer *ren, int w, int h) {
   int count = ram1(W_PARTY_COUNT);
   float u = h / 220.0f * 0.66f, cw = 100 * u, ch = 38 * u, m = 8 * u;
   int shown = 0;
+  SDL_FRect slot = {0};
+  if (touch_ui) {                             // a row along the top: A and B have the right side
+    slot = touch_slot(h);
+    float fit = fminf(1, slot.w / (310 * u));
+    u *= fit, cw *= fit, ch *= fit;
+  }
   for (int i = 0; i < 3 && i < count; i++) {
     int r = ram1((uint16_t)(W_PARTY_ORDER + i));
     if (r == 0xff || (r & 0x7f) >= 20) continue;
@@ -2735,6 +3070,7 @@ static void party_cards(SDL_Renderer *ren, int w, int h) {
       card_species[i] = species;
     }
     float x = w - m - cw, y = m + shown * (ch + 5 * u);
+    if (touch_ui) x = slot.x + shown * (cw + 5 * u), y = slot.y;
     shown++;
     bool down = hp == 0;
     win_note('C', (SDL_FRect){x, y, cw, ch});
@@ -2988,9 +3324,14 @@ static void flat_battle_message(SDL_Renderer *ren, const Hd2dScene *v, int x0, i
   float us = s >= 2 ? roundf(s * 0.8f) : s;
   float th0 = (r1 - r0 + 1) * 8, padx = 14, ptop = 6, pbot = 6;
   while (us > 2 && (th0 + ptop + pbot) * us > room) us--;
+  if (touch_ui) while (us > 2 && ((c1 - c0 + 1) * 8 + 2 * padx) * us > tl.r - tl.l) us--;
   float tw = (c1 - c0 + 1) * 8 * us, bh = (th0 + ptop + pbot) * us;
   float bw = fminf(w - 2 * m, fmaxf(tw + 2 * padx * us, w * 0.72f));
   SDL_FRect box = {roundf((w - bw) / 2), roundf(h - m - bh), roundf(bw), roundf(bh)};
+  if (touch_ui) {
+    bw = fminf(bw, fmaxf(tl.r - tl.l, tw + 2 * padx * us));
+    box.x = roundf((tl.l + tl.r - bw) / 2), box.w = roundf(bw), box.y = roundf(tl.safe.y + tl.safe.h - fmaxf(m, 2 * tl.mm) - bh);
+  }
   float ux = s >= 2 ? roundf(us / 3) : us / 3;
   dq_window(ren, box, us, settings.night_menus ? 5 * ux : 3 * us);
   win_note('M', box);
@@ -3087,6 +3428,8 @@ static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
       p.y = q->y + dir * (g + 3 * us);
       tries++, k = -1;
     }
+    // (at the enemy's feet where the touch controls' buttons are)
+    if (touch_ui && (SDL_HasRectIntersectionFloat(&p, &tl.fight) || SDL_HasRectIntersectionFloat(&p, &tl.ff)) && hd2d_gl_project(battle_fx_home[s][0], o->rise, battle_fx_home[s][1], &u, &vv)) p.y = roundf(vv * h + g / 2);
     placed[np++] = p;
     win_note('N', p);
     const uint8_t *c = colours[hp * 4 <= max ? 2 : hp * 2 <= max ? 1 : 0];
@@ -3137,6 +3480,7 @@ static void enemy_plates(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect 
       if (p.x < placed[k].x + placed[k].w + 2 * us && placed[k].x < p.x + p.w + 2 * us && p.y < placed[k].y + placed[k].h + us &&
           placed[k].y < p.y + p.h + us)
         p.y = fmaxf(m, placed[k].y - p.h - us);
+    if (touch_ui && (SDL_HasRectIntersectionFloat(&p, &tl.fight) || SDL_HasRectIntersectionFloat(&p, &tl.ff))) p.y = roundf(r.y + r.h + 2 * us);
     placed[np++] = p;
     win_note('N', p);
     // drawn into its own picture, then put on the display at the card's alpha
@@ -4029,7 +4373,9 @@ static void start_run(void) {
       gb.joy = 0;
       gb_run_frame(&gb);
       start.boot_frames++;
-      if (start.build == 0 && start.boot_frames >= start.boot_at) {
+      if (start.build == 0 && start.boot_frames >= start.boot_at && (gb.mem[0xff40] & 0x80)) {
+        // (with the LCD on: while it is off the game is unpacking its next screen, and the jump ran that on into garbage,
+        // "illegal opcode at 00:87ea" at five of the 150 boot frames)
         // straight to the field (game mode 1) at map 4, the debug test party in it
         static const uint16_t a[] = {0xc88b, 0xc88c, 0xc88d, 0xc96e, 0xc970, 0xc972};
         for (size_t k = 0; k < sizeof a / sizeof a[0]; k++) gb.mem[a[k]] = 0;
@@ -4266,7 +4612,7 @@ static void title_monsters(SDL_Renderer *ren, const Hd2dScene *v, float ox, floa
 }
 
 static const struct { const char *name, *text; int display; } start_looks[3] = {
-  {"Original Gameboy", "Play it as it was on the Gameboy and Gameboy Color, pixel-perfect, with the Super Gameboy borders if you like.",
+  {"Original Game Boy", "Play it as it was on the Game Boy and Game Boy Color, pixel-perfect, with the Super Game Boy borders if you like.",
    DISPLAY_ORIGINAL},
   {"HD Enhanced", "Widescreen HD. Continuous map, without loading.",
    DISPLAY_ENHANCED},
@@ -4286,11 +4632,10 @@ static void page_line(SDL_Renderer *ren, SDL_FRect p, float y, float g, const ch
 
 #ifdef DESKTOP
 #define SETTINGS_ABOUT "Every option. While you play, Esc opens them."
-#define RA_ABOUT "Casual mode: save states and fast forward stay on. You can sign in or out later in Settings."
 #else
 #define SETTINGS_ABOUT "Every option, also in the field menu, under OPTN."
-#define RA_ABOUT "Casual mode: save states and fast forward stay on. You can sign in or out later on the RA page of the lower screen."
 #endif
+#define RA_ABOUT "Casual mode: save states and fast forward stay on. You can sign in or out later in Settings."
 
 static void start_draw_page(SDL_Renderer *ren, int w, int h, float m) {
   if (settings.night_menus) SDL_SetRenderDrawColor(ren, 9, 11, 19, 255);
@@ -4319,7 +4664,7 @@ static void start_draw_page(SDL_Renderer *ren, int w, int h, float m) {
     dq_window(ren, p, g3 / 5, g3);
     float y = p.y + g3 * 1.6f, step = g3 * 2.2f;
     page_line(ren, p, y, g3, "Cartridge", a, rom_is_usa), y += step;
-    page_line(ren, p, y, g3, "Super Gameboy borders", b, borders_ok), y += step;
+    page_line(ren, p, y, g3, "Super Game Boy borders", b, borders_ok), y += step;
     page_line(ren, p, y, g3, "Converted code, matched to it", c, conv > 0), y += step;
     page_line(ren, p, y, g3, "The scene behind the title", scene ? "done" : "playing", scene), y += step;
     page_line(ren, p, y, g3, "The title logo, from the cartridge", d, logo), y += step;
@@ -4341,7 +4686,8 @@ static void start_draw_page(SDL_Renderer *ren, int w, int h, float m) {
   }
   // START_RA
   const char *t = "RetroAchievements";
-  p.h = g3 * 2.2f * 7;
+  float step = touch_shown() ? fmaxf(g3 * 2.4f, 7 * tl.mm) : g3 * 2.4f;
+  p.h = g3 * 2.2f * 7 + 2 * (step - g3 * 2.4f);
   p.y = fmaxf(m + g1 * 1.6f, (h - p.h) / 2);
   card_text(ren, t, w / 2.0f - strlen(t) * g2 / 2, p.y - g2 * 2.2f, g2, false);
   char user[64], msg[128], line[200];
@@ -4362,12 +4708,12 @@ static void start_draw_page(SDL_Renderer *ren, int w, int h, float m) {
                     p.x + g3 * 1.5f, y + g3 * 0.4f, g3, g3 * 1.7f, (int)cols) * g3 * 1.7f + g3 * 1.4f;
   for (int i = 0; i < 2; i++) {
     bool sel = i == start.sel, can = !(i == 0 && st == RA_LOGGING_IN);
-    SDL_FRect at = {p.x + g3, y - g3 * 0.45f, p.w - 2 * g3, g3 * 1.9f};
+    SDL_FRect at = {p.x + g3, y - g3 * 0.45f, p.w - 2 * g3, step - g3 * 0.5f};
     hit_add(at, i, 0);
     if (sel) round_rect(ren, at, g3 * 0.5f, TH.lit);
     ink(font_tex, can ? TH.ink : TH.quiet);
-    card_text(ren, rows[i], p.x + g3 * 1.8f, y, g3, false);
-    y += g3 * 2.4f;
+    card_text(ren, rows[i], p.x + g3 * 1.8f, at.y + (at.h - g3) / 2, g3, false);
+    y += step;
   }
   SDL_SetTextureColorMod(font_tex, 255, 255, 214);
   const char *keys = keys_line("choose");
@@ -4404,9 +4750,10 @@ static const char *app_version(void) {
 
 static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, int h);
 
+static bool touch_back_shown(void);
 static void start_draw(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
   start_draw_page_or_menu(ren, tex, w, h);
-  if (!ensure_font(ren)) return;
+  if (!ensure_font(ren) || touch_back_shown()) return;
   float g = h / 54.0f;
   SDL_SetTextureColorMod(font_tex, 255, 255, 214);
   SDL_SetTextureAlphaMod(font_tex, 200);
@@ -4456,7 +4803,7 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
     if (start.phase == START_TITLE) {
       // the prompt, blinking
       if ((SDL_GetTicks() / 600) % 3 != 2) {
-        const char *t = "Press any button";
+        const char *t = touch_shown() ? "Tap to start" : "Press any button";
         float g = h / 20.0f, tw = strlen(t) * g, x = roundf((w - tw) / 2), y = roundf(h * 0.89f);
         dq_window(ren, (SDL_FRect){x - g, y - g * 0.7f, tw + 2 * g, g * 2.4f}, g / 8, g / 2);
         ink(font_tex, TH.ink);
@@ -4466,11 +4813,12 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
       return;
     }
     bool warn = start.phase == START_WARN;
-    float g2 = h / 27.0f, g3 = h / 46.0f, row = g2 * 1.75f;
-    int rows = warn ? 2 : START_ITEMS, lines = warn ? 6 : 2;
+    bool finger = touch_shown();
+    float g2 = h / 27.0f, g3 = h / 46.0f, row = finger ? fminf(fmaxf(g2 * 1.75f, 7 * tl.mm), h * 0.11f) : g2 * 1.75f;
+    int rows = warn ? 2 : START_ITEMS, lines = warn ? 6 : finger ? 0 : 2;
     SDL_FRect p = {0, logo_bottom + h * 0.03f, 32 * g3 + 2 * g2, 0};
     p.x = roundf((w - p.w) / 2);
-    p.h = g2 * 1.2f + rows * row + (warn ? g2 * 2 : 0) + g3 * 1.6f * lines + g3 * 3.2f;
+    p.h = g2 * 1.2f + rows * row + (warn ? g2 * 2 : 0) + g3 * 1.6f * lines + g3 * (finger ? 0.6f : 3.2f);
     if (p.y + p.h > h - m) p.y = h - m - p.h;
     dq_window(ren, p, g3 / 6, g3);
     float x = p.x + g2, y = p.y + g2;
@@ -4496,19 +4844,20 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
       const char *t = warn ? answers[i] : items[i];
       bool soon = !warn && (i == ITEM_VS || i == ITEM_BREED);
       bool can = warn || (!soon && (i != ITEM_CONTINUE || start_can_continue()));
-      SDL_FRect line = {x - g2 * 0.5f, y - g2 * 0.35f, p.w - g2, g2 * 1.65f};
+      SDL_FRect line = {x - g2 * 0.5f, y - g2 * 0.35f, p.w - g2, finger ? row * 0.94f : g2 * 1.65f};
+      float ty = finger ? line.y + (line.h - g2) / 2 : y;
       if (can) hit_add(line, i, 0);
       if (i == start.sel) round_rect(ren, line, g3 * 0.6f, TH.lit);
       ink(font_tex, TH.ink);
       if (!can) SDL_SetTextureAlphaMod(font_tex, 95);   // greyed out
-      card_text(ren, t, x, y, g2, false);
+      card_text(ren, t, x, ty, g2, false);
       SDL_SetTextureAlphaMod(font_tex, can ? 255 : 150);
-      if (soon) card_text(ren, "coming soon", x + 9.5f * g2, y + g2 - g3, g3, false);
+      if (soon) card_text(ren, "coming soon", x + 9.5f * g2, ty + g2 - g3, g3, false);
       SDL_SetTextureAlphaMod(font_tex, 255);
       y += row;
     }
     ink(font_tex, TH.quiet);
-    if (!warn) {
+    if (!warn && !finger) {
       const char *about = start.sel == ITEM_NEW ? "From the opening. You choose how it looks first."
                           : start.sel == ITEM_SETTINGS ? SETTINGS_ABOUT
 #ifdef DESKTOP
@@ -4518,7 +4867,7 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
                           : strcmp(start.source, "resume.state") ? "From your newest saved state." : "Back where you left off.";
       text_wrapped(ren, about, x, y + g2 * 0.2f, g3, g3 * 1.6f, cols);
     }
-    card_text(ren, keys_line("choose"), x, p.y + p.h - g2 * 0.6f - g3, g3, false);
+    if (!finger) card_text(ren, keys_line("choose"), x, p.y + p.h - g2 * 0.6f - g3, g3, false);
     SDL_SetTextureColorMod(font_tex, 255, 255, 255);
     return;
   }
@@ -4585,6 +4934,11 @@ static void ra_open_login(void) {
 #else
   login_open();
 #endif
+}
+
+// a tap on the lower screen's logo: any button, where the title asks for one
+static void start_tap(void) {
+  if (start.on && start.phase == START_TITLE) start.phase = START_MAIN;
 }
 
 static void start_input(uint8_t pressed) {
@@ -4694,6 +5048,7 @@ static void draw_game(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
   float s = (float)w / pw < (float)h / ph ? (float)w / pw : (float)h / ph;
   if (settings.integer_scale && s >= 1) s = (float)(int)s;
   float ox = (w - pw * s) / 2, oy = (h - ph * s) / 2;
+  picture_rect = (SDL_FRect){ox, oy, pw * s, ph * s};
   if (border) {
     // the border's colour 0 shows the backdrop: the game's own background colour 0
     uint8_t c[3];
@@ -4769,6 +5124,18 @@ static void flicker_log(SDL_Renderer *ren) {
   SDL_DestroySurface(s);
 }
 
+// called about once a second: ten of them under 50 pictures in HD-2D, and the player is told once that there is a lighter display
+static void slow_note(double fps) {
+  static int slow;
+  if (settings.slow_told || settings.hd2d != DISPLAY_HD2D || !hd2d_shown || start.on || menus_up() || ff_halves() || (test_run && !SDL_getenv("DWM_SLOW_TEST"))) { slow = 0; return; }
+  slow = fps < 50 ? slow + 1 : 0;
+  if (slow < 10) return;
+  settings.slow_told = true;
+  save_settings();
+  note_on_screen("HD-2D is slow on this device.", "Settings, Display: HD Enhanced runs faster.");
+  note_until += 4000;
+}
+
 static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
   pictures++;
   if (start.on) start_run();
@@ -4781,9 +5148,12 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
   hd2d_ui_style = settings.menus != MENUS_GAME;
   hd2d_ui_light = settings.night_menus;
   hit_clear();
+  touch_ui = false;
+  if (touch_there) touch_layout(w, h);        // (off too: SETTINGS goes by its millimetres)
   if (start.on) start_draw(ren, tex, w, h);
   else {
-    cards_drawn = false, strip_shown = (SDL_FRect){0}, win_seen_n = 0;
+    cards_drawn = false, strip_shown = talk_small = (SDL_FRect){0}, win_seen_n = 0;
+    touch_ui = touch_shown() && !flag.on;
     draw_game(ren, tex, w, h);
     if (!flag.on && !menus_up()) overlays_draw(ren, w, h);
     win_report(w, h);
@@ -4795,8 +5165,8 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
       if (flag.on) flag_draw(ren, w, h);
     }
   }
-  settings_page_draw(ren, w, h);
-  pages_draw(ren, w, h);
+  if (!edit_up()) settings_page_draw(ren, w, h), pages_draw(ren, w, h);   // (the layout editor has the display to itself)
+  touch_draw(ren);
   if (SDL_GetTicks() < note_until) draw_text_box(ren, w, h, note_text[0], note_text[1]);
   if (settings.show_fps && !start.on) {   // (the start screen runs no game frames of its own)
     char t[32];
@@ -4883,11 +5253,11 @@ static void find_data_dir(const char *given) {
 // a test run (12-22): a command line with one of the test switches. Its errors go to stderr with exit code 1,
 // never to a box; and with --shot or --shot-every no window is ever seen. The switches are looked for
 // before anything else is read, so an error in an earlier argument is one too
-static bool test_run, test_shots;
+static bool test_shots;
 
 static void find_test_switches(int argc, char **argv) {
   static const char *const names[] = {"--shot", "--shot-every", "--replay", "--flicker", "--pace", "--press", "--command", "--poke", "--flag-test",
-                                      "--key", "--text", "--mouse", "--pick", "--pad", "--pad-press", "--pad-off", "--watch"};
+                                      "--key", "--text", "--mouse", "--touch", "--finger", "--pick", "--pad", "--pad-press", "--pad-off", "--watch"};
   for (int i = 1; i < argc; i++)
     for (int k = 0; k < (int)(sizeof names / sizeof names[0]); k++)
       if (!strcmp(argv[i], names[k])) test_run = true, test_shots |= k < 5 || !strcmp(names[k], "--pick");
@@ -4998,6 +5368,16 @@ int main(int argc, char **argv) {
       if (!test_event_arg(a, v) && !err[0]) snprintf(err, sizeof err, "%s %s: not understood", a, v);
       i++;
     }
+    else if (!strcmp(a, "--touch") && v) {
+      touch_there = true;
+      if ((sscanf(v, "%f:%d,%d,%d,%d", &touch_test_mm, &touch_test_cut[0], &touch_test_cut[1], &touch_test_cut[2], &touch_test_cut[3]) < 1 || touch_test_mm <= 0) && !err[0])
+        snprintf(err, sizeof err, "--touch %s: not PIXELS_A_MM[:L,T,R,B]", v);
+      i++;
+    }
+    else if (!strcmp(a, "--finger") && v) {
+      if (!test_finger_arg(v) && !err[0]) snprintf(err, sizeof err, "--finger %s: not FRAME:FINGER:X:Y[:HOLD[:X2:Y2]]", v);
+      i++;
+    }
     else if ((!strcmp(a, "--pad") || !strcmp(a, "--pad-press") || !strcmp(a, "--pad-off")) && v) {
       if (!test_pad_arg(a, v) && !err[0]) snprintf(err, sizeof err, "%s %s: not understood", a, v);
       i++;
@@ -5064,6 +5444,13 @@ int main(int argc, char **argv) {
   only_virtual = test_run || hidden;
 #endif
   load_settings();
+#ifndef __ANDROID__
+  if (SDL_getenv("DWM_PAGE_LIST")) {
+    static char list[8192];
+    page_list(list, sizeof list);
+    SDL_SaveFile(SDL_getenv("DWM_PAGE_LIST"), list, strlen(list));
+  }
+#endif
 #ifdef _WIN32
   update_open(data_dir);
 #endif
@@ -5198,7 +5585,7 @@ int main(int argc, char **argv) {
   Uint64 t_prev = now_ns();
   double due = 0, fps = 0;
   Uint64 fps_t = t_prev;
-  int fps_frames = 0;
+  int fps_frames = 0, pictures = 0;        // (game frames; what the display got)
   uint32_t ra_stamp_seen = 0;
   bool running = true, paused = false;
   while (running) {
@@ -5236,6 +5623,7 @@ int main(int argc, char **argv) {
       }
     }
     run_queued_commands();
+    if (start.on) panel_intro = INTRO_ON | (start.phase == START_TITLE ? INTRO_TAP : 0) | (start.logo == 2 ? INTRO_LOGO : 0);
 #ifdef __ANDROID__
     android_poll_login();
 #endif
@@ -5271,6 +5659,8 @@ int main(int argc, char **argv) {
         if (on && !acts_was[a] && !up) act_do(a);
         acts_was[a] = on;
       }
+      touch_frame(up);
+      if (!up && !flag.on) touch_held(&held);
       keys_held(up ? &kb : &held);
       menu_kb = kb.joy;
       controls_hints();
@@ -5447,7 +5837,11 @@ int main(int argc, char **argv) {
         if (gb.mem[W_FRAME_COUNTER] & 1) gb.joy |= JOY_A;
         else gb.joy &= (uint8_t)~JOY_A;
       }
-      if (auto_battle && !replay_rec && rom_is_usa) gb.joy = auto_battle_joy(&gb, gb.joy);
+      if (auto_battle && !replay_rec && rom_is_usa) {
+        // a message stands for 0.7 s, or 0.35 s in fast forward, whatever the speed
+        int ff = ff_halves();
+        gb.joy = auto_battle_joy(&gb, gb.joy, ff ? 10 * (unsigned)ff : 42);
+      }
       // an effect plays: its numbers are looked up ahead, with no button down (hd2d/battle_ahead.h)
       bool ahead = settings.hd2d == DISPLAY_HD2D && gl_context && !hd2d_failed && (!fast || battle_ahead_hold()) && !replay_rec;
       if (ahead && battle_ahead_hold()) gb.joy = 0;
@@ -5586,9 +5980,11 @@ int main(int argc, char **argv) {
     }
     if (gb.hung) { note("The game stopped:", gb.stop_reason); }
 
+    pictures++;
     if (now - fps_t > 1000000000ull) {
       fps = fps_frames * 1e9 / (double)(now - fps_t);
-      fps_frames = 0;
+      slow_note(pictures * 1e9 / (double)(now - fps_t));
+      fps_frames = pictures = 0;
       fps_t = now;
     }
     if (test_frames >= replay_skip) present(ren, tex, fps);
@@ -5671,6 +6067,13 @@ JNIEXPORT jbyteArray JNICALL Java_org_dwmthor_DwmActivity_nativeAvatar(JNIEnv *e
 }
 
 // the settings the panel's menu shows, as "key=value" lines (the values CMD_SET takes)
+JNIEXPORT jstring JNICALL Java_org_dwmthor_DwmActivity_nativePageList(JNIEnv *env, jclass cls) {
+  (void)cls;
+  char t[8192];
+  page_list(t, sizeof t);
+  return (*env)->NewStringUTF(env, t);
+}
+
 JNIEXPORT jstring JNICALL Java_org_dwmthor_DwmActivity_nativeSettings(JNIEnv *env, jclass cls) {
   (void)cls;
   char t[1024];
@@ -5743,6 +6146,30 @@ JNIEXPORT jint JNICALL Java_org_dwmthor_DwmActivity_nativeFloorKey(JNIEnv *env, 
   SDL_UnlockMutex(share_lock);
   if (change) return -2;
   return is_floor ? gate << 8 | floor : -1;
+}
+
+// a battle is on, for the lower screen's Party page (as of the last frame it was given)
+JNIEXPORT jboolean JNICALL Java_org_dwmthor_DwmActivity_nativeInBattle(JNIEnv *env, jclass cls) {
+  (void)env, (void)cls;
+  return panel_battle;
+}
+
+// the start screen is up (panel_intro)
+JNIEXPORT jint JNICALL Java_org_dwmthor_DwmActivity_nativeIntro(JNIEnv *env, jclass cls) {
+  (void)env, (void)cls;
+  return panel_intro;
+}
+
+// the title's logo as title_logo.rgba has it: width and height (two bytes each, low first), then RGBA; NULL before it is made
+JNIEXPORT jbyteArray JNICALL Java_org_dwmthor_DwmActivity_nativeLogo(JNIEnv *env, jclass cls) {
+  (void)cls;
+  if (panel_intro < 0 || !(panel_intro & INTRO_LOGO)) return NULL;
+  jbyte size[4] = {(jbyte)logo_w, (jbyte)(logo_w >> 8), (jbyte)logo_h, (jbyte)(logo_h >> 8)};
+  jbyteArray a = (*env)->NewByteArray(env, 4 + logo_w * logo_h * 4);
+  if (!a) return NULL;
+  (*env)->SetByteArrayRegion(env, a, 0, 4, size);
+  (*env)->SetByteArrayRegion(env, a, 4, logo_w * logo_h * 4, (const jbyte *)logo_rgba);
+  return a;
 }
 
 JNIEXPORT jint JNICALL Java_org_dwmthor_DwmActivity_nativeFrame(JNIEnv *env, jclass cls) {

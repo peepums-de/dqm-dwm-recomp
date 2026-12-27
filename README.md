@@ -30,7 +30,7 @@ on any recent Android device. There is a Windows version too. macOS and Linux ar
 
 ### Displays
 
-- **Original Gameboy**: the game exactly as the hardware draws it, with the Super Game Boy borders.
+- **Original Game Boy**: the game exactly as the hardware draws it, with the Super Game Boy borders.
 - **HD Enhanced**: widescreen, and the whole map loaded at once with the camera following you, so the
   screen never slides from one area to the next.
 - **HD-2D**: the world as a 3D diorama, with standing walls and cliffs, upright props, water, sky,
@@ -58,22 +58,26 @@ on any recent Android device. There is a Windows version too. macOS and Linux ar
 
 - **Start screen** with Continue, New Game (a live preview of each display) and Settings.
 - **Faster field menu**: Start or X opens it.
+- **Touch controls** on Android: a direction pad, A, B, Menu and fast forward on the screen. They come with a touch and go away when
+  you use a controller. Settings, Touch controls: size, opacity, vibration, left-handed, and an editor to move and resize each button.
 - **Your own controls** (Settings, Controls): every button and key, two for each action, a list for
   controllers and one for the keyboard.
-- **Whole bag at once** in the item list, sorted by number, name or most held (Select).
+- **Whole bag at once** in the item list, sorted by number, name or most held (Select). It shows how full the bag is (13/20),
+  and so do the shop and the vault.
 - **Hold B to run.**
 - **Instant text** (hold L1, or always on) and **turbo A** (R1).
 - **Fast forward** (L2: 1.5, 2 and 4 times as fast, then off), with a card that shows the speed. The music keeps its
   own speed. Battles have
-  their own: there L2 turns it on and off, at the speed in Settings (Battle fast fwd), and neither changes the other.
-- **Auto battle** (R2 turns it on and off, in a battle): FIGHT is chosen for you each round. Two icons in the corner
+  their own: there L2 turns it on and off, at the speed in Settings (Battle speed), and neither changes the other.
+- **Auto battle** (R2 turns it on and off, in a battle): FIGHT is chosen for you each round, and messages
+  that wait for a button go on by themselves. Two icons in the corner
   show whether it and fast forward are on.
 - **Minimap** of the gate floor in the lower right (Settings: Minimap). On by default on devices with one screen.
 - **Save states** in a window of their own (Settings: Save states): four slots, each with its picture, place, party and
   time. And resume where you left off.
 - **Rewind**, once you give it a button in Controls.
-- **Settings in the game**: OPTN has a SETTINGS row after JOURNAL, and every change the port makes
-  can be switched on or off there.
+- **Settings in the game**: OPTN has a SETTINGS row after JOURNAL. Every change the port makes can be switched on or
+  off there, in groups, with a sentence for each choice.
 - **Screen filters** (GBC colours, pixel grid, screen stripes), the SGB border, and a frame rate counter.
 - **RetroAchievements** (casual), with sign-in before you start.
 - **Updates from inside the app**, with a download bar.
@@ -84,13 +88,16 @@ on any recent Android device. There is a Windows version too. macOS and Linux ar
 
 A second screen beside the game:
 
+- The title screen shows the game's logo there. Tap it to start.
 - **Party**: each monster's stats, skills, parents and growth.
-- **Farm** and **Library**: the monsters you keep and the ones you've seen.
+- **Farm** and **Library**: the monsters you keep and the ones you've seen. Tap a monster in the Library to see what it
+  learns and which pairs of your monsters can make it.
+- In a battle, the Party tab comes up by itself with each enemy's name, family and your monsters' HP and MP.
 - **Breed**: a breeding planner.
 - **Map**: the gate floor you're on. It comes up by itself on a floor.
 - **States**: save-state slots with pictures.
 - **Awards**: your achievements.
-- **Menu**: settings, updates and flag reports.
+- **Menu**: the same Settings list as in the game, updates and flag reports.
 
 ## Install
 

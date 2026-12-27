@@ -119,6 +119,9 @@ static SDL_Gamepad *shown_pad(void) {
 
 // --- what is held now ----------------------------------------------------------------------------------------
 
+static void used_pad(void);                   // (touch.h: the on-screen buttons go away)
+static bool touch_shown(void);
+
 static uint8_t menu_keys;     // pressed since the last look, as the menus know them (menu_event): arrows, Enter A, Esc B, a click A
 static uint8_t menu_kb;       // the game's keys held while a menu is up: they don't reach the game when it closes
 static bool pads_rest;        // no controller counts until all of its buttons are up (one was just chosen on the Controls page)
@@ -163,7 +166,7 @@ static void pads_held(Held *h, bool menus) {
           if (!taken && pad_held(pads[i], usual[a][s])) h->joy |= (uint8_t)(1 << a), any = true;
         }
     }
-    if (any) last_pad = SDL_GetGamepadID(pads[i]), pad_last = true;
+    if (any) last_pad = SDL_GetGamepadID(pads[i]), pad_last = true, used_pad();
   }
   // a stick held diagonally must not press opposite directions on the pad
   if ((h->joy & JOY_LEFT) && (h->joy & JOY_RIGHT)) h->joy &= (uint8_t)~(JOY_LEFT | JOY_RIGHT);
@@ -227,6 +230,10 @@ static const char *keys_line(const char *does) {
   static char t[2][96];                       // (two of them may be drawn in one picture)
   static int n;
   char *s = t[n ^= 1], b[32];
+  if (touch_shown()) {
+    snprintf(s, sizeof t[0], "Tap to %s", does[0] == '+' ? "change" : does);
+    return s;
+  }
   snprintf(b, sizeof b, "%s", pad_last ? act_button(ACT_B) : "Esc");
   if (does[0] == '+') snprintf(s, sizeof t[0], "%s  %s back", does + 1, b);
   else snprintf(s, sizeof t[0], "%s %s  %s back", pad_last ? act_button(ACT_A) : "Enter", does, b);

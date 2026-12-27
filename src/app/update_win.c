@@ -480,8 +480,8 @@ static bool run_program(const wchar_t *ours) {
 static int check_run(const char *version) {
   if (strcmp(version, DWM_VERSION)) return 3;
 #ifdef DWM_UPDATE_TEST
-  if (fault("check-fails") && !strcmp(DWM_VERSION, "0.2.2")) return 4;
-  if (fault("check-hangs") && !strcmp(DWM_VERSION, "0.2.2")) Sleep(INFINITE);
+  if (fault("check-fails")) return 4;
+  if (fault("check-hangs")) Sleep(INFINITE);
 #endif
   SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) return 5;

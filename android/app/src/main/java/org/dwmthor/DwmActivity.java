@@ -31,6 +31,10 @@ public class DwmActivity extends SDLActivity {
     static native int[] nativeUiPalette();      // the menus' colours, through the screen filter
     static native boolean nativeUiPaletteInto(int[] four);   // the same into the caller's array
     static native int nativeFloorKey();         // gate * 256 + floor, -1 off a floor, -2 while a map changes (or not up yet)
+    static native boolean nativeInBattle();     // a battle is on
+    static native int nativeIntro();            // the start screen: -1 not known yet, 0 the game is on, else INTRO_*
+    static native byte[] nativeLogo();          // the title's logo: width, height (2 bytes each), RGBA; null before it is made
+    static final int INTRO_ON = 1, INTRO_TAP = 2, INTRO_LOGO = 4;
     static native int nativeFrame();            // counts frames, so the panel can tell when to redraw
     static native void nativeCommand(int cmd);  // a CMD_* from app.c, run on the game's thread
     static native boolean nativeSuspended();    // CMD_SUSPEND has run (onPause)
@@ -50,13 +54,15 @@ public class DwmActivity extends SDLActivity {
             CMD_RA_LOGOUT = 9, CMD_SAVE_NOW = 10, CMD_FPS_TOGGLE = 11, CMD_BORDER_TOGGLE = 12, CMD_FILTER_NEXT = 13,
             CMD_INSTANT_TEXT_TOGGLE = 14, CMD_SUSPEND = 15, CMD_RESUME = 16, CMD_RECORD_TOGGLE = 17,
             CMD_HD2D_TOGGLE = 18, CMD_FLAG = 19,
-            CMD_CONTROLS = 20;     // the Controls page on the top screen
+            CMD_CONTROLS = 20, CMD_TOUCH = 21,     // the Controls page and the Touch controls page on the top screen
+            CMD_TITLE_TAP = 22;                    // any button, where the title asks for one
     // state slots: CMD_SLOT_SAVE + n (1-4); CMD_SLOT_LOAD + n, and + 0 for where you last left off
     static final int CMD_SLOT_SAVE = 100, CMD_SLOT_LOAD = 200, STATE_SLOTS = 4;
     // a setting to one value: CMD_SET + key * 100 + value; nativeSettings gives the current ones
     static final int CMD_SET = 1000, SET_FF = 0, SET_FF_SPEED = 1, SET_FILTER = 2, SET_SCALE = 3, SET_SMOOTH = 4,
             SET_BORDER = 5, SET_FPS = 6, SET_INSTANT = 7, SET_RECORD = 8, SET_HOOKS = 9, SET_HD2D = 10, SET_CARDS = 11,
             SET_MENUS = 12, SET_MENU_PARTY = 13, SET_ITEM_LIST = 14, /* 15 was the menu button, now on the Controls page */ SET_RUN = 16, SET_SEAMLESS = 17, SET_START_SCREEN = 18, SET_NIGHT_MENUS = 19, SET_MINIMAP = 20, SET_FF_BATTLE = 21;
+    static native String nativePageList();      // the Settings page's rows (page_opts in app.c), for the lower screen's own
     static native String nativeSettings();      // "key=value" lines: ff, ff_speed, filter, integer_scale, ...
 
     @Override
@@ -94,6 +100,7 @@ public class DwmActivity extends SDLActivity {
         dm.registerDisplayListener(displayListener, null);
         showPanel();
         fastestRefresh();
+        keepEdges();
         instance = this;
         Updater.checkOnLaunch(this);
     }
@@ -115,6 +122,40 @@ public class DwmActivity extends SDLActivity {
         if (a == null) return false;
         DisplayManager dm = (DisplayManager) a.getSystemService(Context.DISPLAY_SERVICE);
         return dm != null && dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).length > 0;
+    }
+
+    // For the touch controls (src/app/touch.h, over JNI). How far the camera's hole or a rounded display's cut reaches in
+    // from the left (0), top (1), right (2) or bottom (3), in pixels
+    public static int cutout(int side) {
+        final DwmActivity a = instance;
+        if (a == null || Build.VERSION.SDK_INT < 28) return 0;
+        android.view.WindowInsets in = a.getWindow().getDecorView().getRootWindowInsets();
+        android.view.DisplayCutout c = in == null ? null : in.getDisplayCutout();
+        if (c == null) return 0;
+        return side == 0 ? c.getSafeInsetLeft() : side == 1 ? c.getSafeInsetTop() : side == 2 ? c.getSafeInsetRight() : c.getSafeInsetBottom();
+    }
+
+    // A short tick under the finger: milliseconds * 256 + strength (1-255). Returns 0
+    public static int buzz(int what) {
+        final DwmActivity a = instance;
+        android.os.Vibrator v = a == null ? null : (android.os.Vibrator) a.getSystemService(Context.VIBRATOR_SERVICE);
+        if (v == null || !v.hasVibrator()) return 0;
+        int strength = v.hasAmplitudeControl() ? Math.max(1, what & 255) : android.os.VibrationEffect.DEFAULT_AMPLITUDE;
+        v.vibrate(android.os.VibrationEffect.createOneShot(Math.max(1, what >> 8), strength),
+                new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_GAME).build());
+        return 0;
+    }
+
+    // The lower left and right edges belong to the touch controls' thumbs, not to the system's Back swipe
+    // (Android allows 200 dp of each edge)
+    private void keepEdges() {
+        if (Build.VERSION.SDK_INT < 29) return;
+        final View decor = getWindow().getDecorView();
+        decor.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int w = r - l, h = b - t, dp = (int) getResources().getDisplayMetrics().density, tall = Math.min(h, 200 * dp), wide = 40 * dp;
+            v.setSystemGestureExclusionRects(java.util.Arrays.asList(
+                    new android.graphics.Rect(0, h - tall, wide, h), new android.graphics.Rect(w - wide, h - tall, w, h)));
+        });
     }
 
     public static void checkForUpdatesNow() {

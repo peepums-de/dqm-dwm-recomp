@@ -53,6 +53,7 @@ final class PanelPresentation extends Presentation {
     private int contentH;                           // the height under the tabs, in Game Boy pixels
     private int cols;                               // characters across a full-width window's inside
     private TileView tabsView, toastView;
+    private FrameLayout root;
     private final TileView[] views = new TileView[TAB_NAMES.length];
     private final View[] pages = new View[TAB_NAMES.length];
     private int tab = 0;
@@ -83,7 +84,7 @@ final class PanelPresentation extends Presentation {
         cols = W / TILE - 2;
         contentH = py / S - TABS_H - 2;
 
-        FrameLayout root = new FrameLayout(getContext());
+        root = new FrameLayout(getContext());
         root.setBackgroundColor(GameUi.cream);
         LinearLayout column = new LinearLayout(getContext());
         column.setOrientation(LinearLayout.VERTICAL);
@@ -125,6 +126,12 @@ final class PanelPresentation extends Presentation {
         Page wait = new Page(W);
         message(wait, 0, "Waiting for the game…");
         for (int i = 0; i < TAB_STATES; i++) views[i].setPage(wait);
+
+        // over the tabs and the pages until the game is on (followIntro)
+        introView = new TileView(getContext(), -1);
+        introH = py / S - 2;
+        introView.setPage(introPage(null));
+        root.addView(introView);
 
         toastView = new TileView(getContext(), 0);
         toastView.setVisibility(View.GONE);
@@ -218,22 +225,89 @@ final class PanelPresentation extends Presentation {
         tabsView.setPage(p);
     }
 
-    private int pageArg(int page) { return page == DwmActivity.PAGE_BREED ? breedPedigree : -1; }
+    // A battle brings up the PARTY tab, with the enemies over the party; after it the tab you had before is back, unless
+    // you picked another one meanwhile.
+    private boolean wasBattle;
+    private int tabBeforeBattle = -1;
+
+    private void followBattle() {
+        boolean battle = DwmActivity.nativeInBattle();
+        if (battle == wasBattle) return;
+        wasBattle = battle;
+        if (battle) {
+            tabBeforeBattle = tab;
+            if (tab != TAB_PARTY) select(TAB_PARTY);
+            pages[TAB_PARTY].scrollTo(0, 0);
+        } else {
+            if (tab == TAB_PARTY && tabBeforeBattle > TAB_PARTY) select(tabBeforeBattle);
+            tabBeforeBattle = -1;
+        }
+    }
+
+    private int pageArg(int page) {
+        return page == DwmActivity.PAGE_BREED ? breedPedigree : page == DwmActivity.PAGE_LIBRARY ? libraryOpen : -1;
+    }
 
     private void requestPage() {
         int page = TAB_PAGE[tab];
         if (page >= 0) DwmActivity.nativePanelRequest(page, pageArg(page));
     }
 
+    // The start screen: the game's logo alone, from the player's own cartridge, on the menus' cream. A tap is any button
+    // where the title asks for one. What is under it would be the start screen's own scene, not the player's game.
+    private TileView introView;
+    private int introH;
+    private boolean introLogo;
+
+    private Page introPage(byte[] logo) {
+        Page p = new Page(W);
+        p.height = introH;
+        if (logo != null && logo.length > 4) {
+            int w = (logo[0] & 0xff) | (logo[1] & 0xff) << 8, h = (logo[2] & 0xff) | (logo[3] & 0xff) << 8;
+            int[] px = new int[w * h];
+            for (int i = 0, o = 4; i < px.length; i++, o += 4)
+                px[i] = (logo[o + 3] & 0xff) << 24 | (logo[o] & 0xff) << 16 | (logo[o + 1] & 0xff) << 8 | (logo[o + 2] & 0xff);
+            int zoom = Math.max(1, Math.min(W / w, introH / h));
+            p.sprite((W - w * zoom) / 2, (introH - h * zoom) / 2,
+                    new Bitmap[] {Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)}, false, zoom);
+        }
+        p.tap(0, 0, W, introH, () -> {
+            try { DwmActivity.nativeCommand(DwmActivity.CMD_TITLE_TAP); } catch (UnsatisfiedLinkError ignored) { }   // (not up yet)
+        });
+        return p;
+    }
+
+    // true while the start screen is up
+    private boolean followIntro() {
+        int now = DwmActivity.nativeIntro();
+        if (now == 0) {
+            if (introView.getVisibility() == View.VISIBLE) {
+                introView.setVisibility(View.GONE);
+                select(tab);                    // (its page asked for again: the player's own game now)
+            }
+            return false;
+        }
+        introView.setVisibility(View.VISIBLE);
+        if (now > 0 && !introLogo && (now & DwmActivity.INTRO_LOGO) != 0) {
+            byte[] logo = DwmActivity.nativeLogo();
+            introLogo = logo != null;
+            introView.setPage(introPage(logo));
+        }
+        return true;
+    }
+
     private void refresh() {
         if (GameUi.load()) {
             silhouettes.clear();
-            getWindow().getDecorView().setBackgroundColor(GameUi.cream);
+            root.setBackgroundColor(GameUi.cream);     // (what shows under a page shorter than the screen)
             tabsView.invalidate();
             toastView.invalidate();
+            introView.invalidate();
             for (TileView v : views) v.invalidate();
         }
-        String toasts = DwmActivity.nativeTakeToasts();
+        boolean intro = followIntro();
+        // (nothing over the logo while the title waits; what is said meanwhile comes after it)
+        String toasts = intro && (DwmActivity.nativeIntro() & DwmActivity.INTRO_TAP) != 0 ? null : DwmActivity.nativeTakeToasts();
         if (toasts != null && !toasts.isEmpty()) {
             String[] lines = toasts.split("\n");
             String[] f = lines[lines.length - 1].split("\t", -1);
@@ -245,7 +319,9 @@ final class PanelPresentation extends Presentation {
         }
         long now = System.currentTimeMillis();
         if (toastView.getVisibility() == View.VISIBLE && now > toastUntil) toastView.setVisibility(View.GONE);
+        if (intro) return;
         followFloor();
+        followBattle();
         // the menu follows settings changed elsewhere too (a key on Windows, R2's fast forward)
         if (tab == TAB_MENU && readSettings()) showMenu();
 
@@ -416,8 +492,9 @@ final class PanelPresentation extends Presentation {
         p.textRight(W - TILE, r, m.level >= m.grown ? "FULLY GROWN" : "GROWS TO " + LV + ":" + m.grown);
         r += 12;
         if (!m.dad.isEmpty()) {
-            p.text(TILE, r, "PARENTS: " + m.dad + " & " + m.mom);
-            r += 12;
+            p.text(TILE, r, "DAD: " + m.dad);
+            p.text(TILE, r + 12, "MOM: " + m.mom);
+            r += 24;
         }
         p.divider(0, r, W);
         r += TILE + 4;
@@ -453,6 +530,7 @@ final class PanelPresentation extends Presentation {
     private void showParty(List<String[]> lines) {
         Page p = new Page(W);
         int y = header(p, lines);
+        y = enemies(p, y, lines);
         int n = 0;
         for (String[] f : lines) {
             Mon m = Mon.of(f);
@@ -462,6 +540,28 @@ final class PanelPresentation extends Presentation {
         }
         if (n == 0) message(p, y, "No monsters in the party yet.");
         views[TAB_PARTY].setPage(p);
+    }
+
+    // the battle's enemies side by side, "E species name family new standing": NEW is one the Library doesn't have yet
+    private int enemies(Page p, int y, List<String[]> lines) {
+        List<String[]> list = new ArrayList<>();
+        for (String[] f : lines) if (f[0].equals("E") && f.length >= 6) list.add(f);
+        if (list.isEmpty()) return y;
+        p.window(0, y, W, 8 * TILE + 4);
+        p.text(TILE, y + TILE, "ENEMIES");
+        p.divider(0, y + 2 * TILE, W);
+        int cell = (W - 2 * TILE) / 3, r = y + 3 * TILE + 2;
+        for (int i = 0; i < list.size() && i < 3; i++) {
+            String[] f = list.get(i);
+            int x = TILE + i * cell, fam = familyIndex(f[3]);
+            boolean up = f[5].equals("1");
+            p.sprite(x - 3, r + 2, avatar(parse(f[1])), up);    // (a name of nine letters ends where the next picture starts)
+            p.text(x + 3 * TILE, r, f[2]);
+            p.text(x + 3 * TILE, r + 11, (fam >= 0 ? GameUi.emblem(fam) : "") + f[3]);
+            if (!up) p.text(x + 3 * TILE, r + 22, "FAINTED");
+            else if (f[4].equals("1")) p.textInverse(x + 3 * TILE + 2, r + 22, "NEW");
+        }
+        return y + 8 * TILE + 8;
     }
 
     // --- Farm: the farm, the eggs, and the monsters asleep in the save -----------------------------
@@ -492,6 +592,59 @@ final class PanelPresentation extends Presentation {
 
     // --- Library: every species by family, the ones you've obtained in colour -----------------------
 
+    private int libraryOpen = -1;                   // the species whose card is open, -1 for none
+    private static final int LIB_ROW = 40;
+
+    // An open card, under its row: the picture, the skills it learns by itself, and which of your monsters make it.
+    // "C id skills", then "K pedigree partner ready" for each pair, "N more" for those left out
+    private int libraryCard(Page p, int y, String[] mon, List<String[]> lines) {
+        p.divider(0, y, W);
+        int r = y + TILE + 4, x = 7 * TILE;
+        p.sprite(6, r - 4, avatar(parse(mon[1])), true, 2);
+        String skills = null;
+        for (String[] f : lines) if (f[0].equals("C") && f.length >= 3 && f[1].equals(mon[1])) skills = f[2];
+        p.text(x, r, mon[2]);
+        p.textRight(W - TILE, r, "CLOSE");
+        r += 14;
+        if (skills == null) {
+            p.text(x, r, "…");
+            return y + 7 * TILE;
+        }
+        for (String l : wrap("LEARNS: " + skills, cols - 6)) {
+            p.text(x, r, l);
+            r += 12;
+        }
+        r = Math.max(r + 2, y + 7 * TILE);
+        boolean any = false;
+        for (String[] f : lines) {
+            if (f[0].equals("K") && f.length >= 4) {
+                if (!any) {
+                    p.text(TILE, r, "YOU CAN MAKE IT, PEDIGREE FIRST:");
+                    r += 12;
+                }
+                any = true;
+                p.text(2 * TILE, r, f[1] + " + " + f[2] + (f[3].equals("1") ? "" : " (both need " + LV + ":10)"));
+                r += 12;
+            } else if (f[0].equals("N") && f.length >= 2) {
+                p.text(2 * TILE, r, "and " + f[1] + " more");
+                r += 12;
+            }
+        }
+        if (!any) {
+            p.text(TILE, r, "Not from your monsters yet.");
+            r += 12;
+        }
+        p.divider(0, r, W);
+        return r + TILE + 4;
+    }
+
+    private void openLibrary(int species) {
+        libraryOpen = libraryOpen == species ? -1 : species;
+        lastPanelStamp = -1;
+        requestPage();
+        if (lastLines[DwmActivity.PAGE_LIBRARY] != null) showLibrary(lastLines[DwmActivity.PAGE_LIBRARY]);
+    }
+
     // "L id name family obtained"
     private void showLibrary(List<String[]> lines) {
         List<String> groupNames = new ArrayList<>();
@@ -511,7 +664,7 @@ final class PanelPresentation extends Presentation {
         }
         Page p = new Page(W);
         int y = titleBar(p, 0, "LIBRARY", got + "/" + total) + 4;
-        int cell = (W - 2 * TILE) / 4;
+        int cell = (W - 2 * TILE) / 3;
         for (int g = 0; g < groups.size(); g++) {
             List<String[]> list = groups.get(g);
             int have = 0;
@@ -522,17 +675,31 @@ final class PanelPresentation extends Presentation {
             p.textRight(W - TILE, y + TILE, have + "/" + list.size());
             p.divider(0, y + 2 * TILE, W);
             int r = y + 3 * TILE + 4;
-            for (int i = 0; i < list.size(); i++) {
-                String[] f = list.get(i);
-                boolean own = f[4].equals("1");
-                int cx = TILE + (i % 4) * cell, cy = r + (i / 4) * 40;
-                int sp = parse(f[1]);
-                p.sprite(cx + (cell - 24) / 2, cy, own ? avatar(sp) : silhouette(sp), false);
-                String name = own ? f[2] : "?????";
-                if (name.length() > cell / TILE) name = name.substring(0, cell / TILE);
-                p.textCentre(cx, cell, cy + 26, name);
+            for (int i = 0; i < list.size(); i += 3) {
+                String[] open = null;
+                for (int k = i; k < i + 3 && k < list.size(); k++) {
+                    String[] f = list.get(k);
+                    boolean own = f[4].equals("1");
+                    int cx = TILE + (k - i) * cell;
+                    final int sp = parse(f[1]);
+                    p.sprite(cx + (cell - 24) / 2, r, own ? avatar(sp) : silhouette(sp), false);
+                    String name = own ? f[2] : "?????";
+                    if (own && sp == libraryOpen) {
+                        open = f;
+                        p.textInverse(cx + (cell - name.length() * TILE) / 2, r + 26, name);
+                    } else {
+                        p.textCentre(cx, cell, r + 26, name);
+                    }
+                    if (own) p.tap(cx, r - 2, cell, LIB_ROW, () -> openLibrary(sp));
+                }
+                r += LIB_ROW;
+                if (open != null) {
+                    int top = r;
+                    r = libraryCard(p, r, open, lines);
+                    p.tap(0, top, W, r - top, () -> openLibrary(libraryOpen));
+                }
             }
-            int bottom = r + ((list.size() + 3) / 4) * 40 + 4;
+            int bottom = r + 4;
             p.windowAt(mark, 0, y, W, bottom - y);
             y = bottom + 4;
         }
@@ -592,8 +759,10 @@ final class PanelPresentation extends Presentation {
             mark = p.mark();
             r = y + TILE;
             p.sprite(6, r - 4, avatar(speciesOf(lines, parse(f[1]))), false, 2);
-            p.text(7 * TILE, r + 6, f[2] + (f[5].equals("F") ? GameUi.FEMALE : GameUi.MALE));
-            p.text(7 * TILE, r + 18, f[3] + " " + LV + ":" + f[4]);
+            // (the arrow starts at column 19)
+            String level = (f[5].equals("F") ? GameUi.FEMALE : GameUi.MALE) + " " + LV + ":" + f[4], who = f[2].isEmpty() ? f[3] : f[2];
+            p.text(7 * TILE, r + 6, who.substring(0, Math.min(who.length(), 11 - level.length())) + level);
+            p.text(7 * TILE, r + 18, f[3]);
             p.text(19 * TILE, r + 12, "→");
             if (ok) {
                 p.sprite(20 * TILE + 2, r - 4, avatar(parse(f[8])), false, 2);
@@ -777,7 +946,7 @@ final class PanelPresentation extends Presentation {
     // --- States: where you left off, and four slots, each with the picture it was saved at --------
 
     private static final int THUMB_W = 160, THUMB_H = 144;
-    private final long[] slotArmedUntil = new long[DwmActivity.STATE_SLOTS + 1];
+    private final long[] slotArmedUntil = new long[DwmActivity.STATE_SLOTS + 1], loadArmedUntil = new long[DwmActivity.STATE_SLOTS + 1];
     private final Bitmap[] slotThumb = new Bitmap[DwmActivity.STATE_SLOTS + 1];
     private final String[] slotWhen = new String[DwmActivity.STATE_SLOTS + 1];
     private String slotStamp = "";
@@ -796,16 +965,31 @@ final class PanelPresentation extends Presentation {
         DwmActivity.nativeCommand(DwmActivity.CMD_SLOT_SAVE + n);
     }
 
+    // a load throws away what was played since the last save: it asks for a second tap too
+    private void loadSlot(int n) {
+        long now = System.currentTimeMillis();
+        boolean there = new java.io.File(activity.getFilesDir(), (n == 0 ? "resume" : "state" + n) + ".state").exists();
+        if (there && now > loadArmedUntil[n]) {
+            loadArmedUntil[n] = now + 3000;
+            slotStamp = "";
+            showStates();
+            return;
+        }
+        loadArmedUntil[n] = 0;
+        DwmActivity.nativeCommand(DwmActivity.CMD_SLOT_LOAD + n);
+    }
+
     private void showStates() {
         long now = System.currentTimeMillis();
         StringBuilder stamp = new StringBuilder();
         java.io.File dir = activity.getFilesDir();
         for (int n = 0; n <= DwmActivity.STATE_SLOTS; n++) {
             if (slotArmedUntil[n] != 0 && now > slotArmedUntil[n]) slotArmedUntil[n] = 0;
+            if (loadArmedUntil[n] != 0 && now > loadArmedUntil[n]) loadArmedUntil[n] = 0;
             String base = n == 0 ? "resume" : "state" + n;
             stamp.append(new java.io.File(dir, base + ".state").lastModified()).append(',')
                  .append(new java.io.File(dir, base + ".thumb").lastModified()).append(',')
-                 .append(slotArmedUntil[n] != 0).append(';');
+                 .append(slotArmedUntil[n] != 0).append(loadArmedUntil[n] != 0).append(';');
         }
         // the files change only when a slot is saved: read them again only then
         if (stamp.toString().equals(slotStamp)) return;
@@ -817,9 +1001,8 @@ final class PanelPresentation extends Presentation {
             slotWhen[n] = state.exists() ? fmt.format(new java.util.Date(state.lastModified())) : "Empty";
             slotThumb[n] = thumb(new java.io.File(dir, base + ".thumb"));
         }
-        try { readSettings(); } catch (UnsatisfiedLinkError ignored) { }   // (the buttons' names)
         Page p = new Page(W);
-        int y = message(p, 0, holdHint() + " A slot keeps the game exactly as it is now, apart from your in-game save.") + 4;
+        int y = 0;
         int tw = THUMB_W / 2, th = THUMB_H / 2;
         for (int n = 0; n <= DwmActivity.STATE_SLOTS; n++) {
             final int slot = n;
@@ -829,11 +1012,12 @@ final class PanelPresentation extends Presentation {
             int x = TILE + tw + TILE;
             p.text(x, y + TILE, n == 0 ? "WHERE YOU LEFT OFF" : "SLOT " + n);
             p.text(x, y + TILE + 14, slotWhen[n]);
-            p.button(x, y + h - 4 * TILE, 9 * TILE, "LOAD", () -> DwmActivity.nativeCommand(DwmActivity.CMD_SLOT_LOAD + slot));
+            p.button(x, y + h - 4 * TILE, 9 * TILE, loadArmedUntil[n] != 0 ? "AGAIN?" : "LOAD", () -> loadSlot(slot));
             if (n > 0)
                 p.button(x + 10 * TILE, y + h - 4 * TILE, 12 * TILE, slotArmedUntil[n] != 0 ? "AGAIN?" : "SAVE", () -> saveSlot(slot));
             y += h + 4;
         }
+        message(p, y, "A slot keeps the game exactly as it is now, apart from your in-game save.");
         views[TAB_STATES].setPage(p);
     }
 
@@ -883,7 +1067,7 @@ final class PanelPresentation extends Presentation {
             case 1: state = "Signing in…"; break;
             case 2: state = "Signed in as " + user + (msg.isEmpty() ? "" : ". " + msg); break;
             case 3: state = "Sign-in failed: " + msg; break;
-            default: state = "Not signed in. Achievements are casual (softcore) only.";
+            default: state = "Not signed in. Sign in with a free RetroAchievements account to earn achievements. They are casual (softcore) only.";
         }
         if (!line.isEmpty()) state += "\n" + line;
         Page p = new Page(W);
@@ -937,15 +1121,15 @@ final class PanelPresentation extends Presentation {
     // Display's own page (the start screen's Visual Options, here on the lower screen): open while true
     private boolean looksOpen;
     private static final String[][] LOOKS = {
-        {"ORIGINAL GAMEBOY", "Play it as it was on the Gameboy and Gameboy Color, pixel-perfect, with the Super Gameboy borders if you like."},
-        {"HD ENHANCED", "Widescreen HD. Continuous map, without loading."},
-        {"HD-2D (EXPERIMENTAL)", "A tilted 3D view, the world built from the original sprites. Still in progress: textures and shapes are not finished."},
+        {"Original Game Boy", "Play it as it was on the Game Boy and Game Boy Color, pixel-perfect, with the Super Game Boy borders if you like."},
+        {"HD Enhanced", "Widescreen HD. Continuous map, without loading."},
+        {"HD-2D (experimental)", "A tilted 3D view, the world built from the original sprites. Still in progress: textures and shapes are not finished."},
     };
 
     private void showLooks() {
         Page p = new Page(W);
-        Choice ch = CHOICES[0];
-        Integer cur = settingValues.get(ch.key);
+        Choice ch = display();
+        if (ch == null) return;
         int cols = W / TILE - 4;
         int mark = p.mark();
         p.text(TILE, TILE, "VISUAL OPTIONS");
@@ -961,10 +1145,10 @@ final class PanelPresentation extends Presentation {
         long now = System.currentTimeMillis();
         for (int i = 0; i < LOOKS.length; i++) {
             final int opt = i;
-            boolean on = cur != null && cur == ch.values[i];
+            boolean on = ch.value == ch.values[i];
             mark = p.mark();
             r = y + TILE;
-            if (opt == flashOpt && flashRow == 0 && now < flashUntil) p.textInverse(2 * TILE, r, LOOKS[i][0]);
+            if (opt == flashOpt && flashKey == ch.key && now < flashUntil) p.textInverse(2 * TILE, r, LOOKS[i][0]);
             else p.text(2 * TILE, r, LOOKS[i][0]);
             if (on) p.text(TILE, r, "▶");
             r += 14;
@@ -974,7 +1158,7 @@ final class PanelPresentation extends Presentation {
             }
             r += 4;
             p.windowAt(mark, 0, y, W, r - y);
-            p.tap(0, y, W, r - y, () -> choose(0, opt));
+            p.tap(0, y, W, r - y, () -> choose(ch, opt));
             y = r + 4;
         }
         p.button(TILE, y + 2, W - 2 * TILE, "BACK TO SETTINGS", () -> { looksOpen = false; showMenu(); });
@@ -986,52 +1170,129 @@ final class PanelPresentation extends Presentation {
     private void showMenu() {
         if (looksOpen) { showLooks(); return; }
         Page p = new Page(W);
-        // SETTINGS: every choice on show, the cursor on the one in use; a tap picks that one
-        int mark = p.mark();
-        p.text(TILE, TILE, "SETTINGS");
-        p.divider(0, 2 * TILE, W);
-        int y = 3 * TILE + 6;
+        // The top screen's Settings list (page_opts in app.c gives both), a window for each group: every choice on show,
+        // the cursor on the one in use; a tap picks that one
+        int y = 0, mark = p.mark();
+        String group = "";
         long now = System.currentTimeMillis();
-        // each row: its label in the left column (wrapped at its spaces to stay in it), its choices
-        // after (going on to another line where they would run past the window's edge)
-        int labelCols = CHOICE_X / TILE - 3;
-        for (int r = 0; r < CHOICES.length; r++) {
-            Choice ch = CHOICES[r];
-            Integer cur = settingValues.get(ch.key);
-            List<String> label = wrap(ch.label, labelCols);
-            for (int k = 0; k < label.size(); k++) p.text(TILE, y + k * LINE_H, label.get(k));
-            if (r == 0) {
-                // Display: what's in use, and a tap opens its own page (the Visual Options)
+        for (Choice ch : choices) {
+            if (!ch.group.isEmpty()) {
+                if (!group.isEmpty()) y = closeGroup(p, mark, y);
+                if (ch.group.equals("FOR TESTERS")) y = actions(p, y, now);
+                group = ch.group;
+                mark = p.mark();
+                groupTop = y;
+                p.text(TILE, y + TILE, group);
+                p.divider(0, y + 2 * TILE, W);
+                y += 3 * TILE + 6;
+            }
+            y = settingRow(p, y, ch, now);
+        }
+        if (!group.isEmpty()) y = closeGroup(p, mark, y);
+        message(p, y, holdHint() + (button("flag").isEmpty() ? "" : " In HD-2D, " + button("flag") + " flags a tile that looks wrong."));
+        views[TAB_MENU].setPage(p);
+    }
+
+    private int groupTop;
+    private int closeGroup(Page p, int mark, int y) {
+        int bottom = y - ROW_GAP + TILE;
+        p.windowAt(mark, 0, groupTop, W, bottom - groupTop);
+        return bottom + 4;
+    }
+
+    // One row: its label in the left column (wrapped at its spaces to stay in it), its choices after (going on to another
+    // line where they would run past the window's edge). A choice takes taps from halfway to the rows beside it.
+    private int settingRow(Page p, int y, Choice ch, long now) {
+        List<String> label = wrap(ch.label, CHOICE_X / TILE - 3);
+        boolean faint = ch.only != 0 && (ch.only == 2) != isOriginal();
+        for (int k = 0; k < label.size(); k++)
+            if (faint) p.textFaint(TILE, y + k * LINE_H, label.get(k));
+            else p.text(TILE, y + k * LINE_H, label.get(k));
+        // what each choice says, which one is in use, and what a tap does
+        String[] names = ch.names;
+        Runnable[] act = new Runnable[Math.max(3, names.length)];
+        int on = -1;
+        switch (ch.key) {
+            case DwmActivity.SET_HD2D:                  // (its own page, the Visual Options)
                 String name = "?";
-                for (int i = 0; i < ch.names.length; i++) if (cur != null && cur == ch.values[i]) name = ch.names[i];
+                for (int i = 0; i < names.length; i++) if (ch.value == ch.values[i]) name = names[i];
                 p.text(CHOICE_X, y, "▶");
                 p.text(CHOICE_X + TILE, y, name);
-                p.textRight(W - TILE, y, "CHANGE");
-                p.tap(0, y - (LINE_H - TILE) / 2, W, LINE_H, () -> { looksOpen = true; showMenu(); });
-                y += Math.max(label.size(), 1) * LINE_H + ROW_GAP;
-                continue;
-            }
-            int x = CHOICE_X, line = 0;
-            for (int i = 0; i < ch.names.length; i++) {
-                final int row = r, opt = i;
-                boolean on = cur != null && cur == ch.values[i];
-                int w = (ch.names[i].length() + 2) * TILE;
-                if (x > CHOICE_X && x + w > W - TILE) { x = CHOICE_X; line++; }
-                int ly = y + line * LINE_H;
-                if (row == flashRow && opt == flashOpt && now < flashUntil) p.textInverse(x + TILE, ly, ch.names[i]);
-                else p.text(x + TILE, ly, ch.names[i]);
-                if (on) p.text(x, ly, "▶");
-                boolean last = i == ch.names.length - 1 || x + w + (ch.names[i + 1].length() + 2) * TILE > W - TILE;
-                p.tap(x, ly - (LINE_H - TILE) / 2, last ? W - x : w, LINE_H, () -> choose(row, opt));
-                x += w;
-            }
-            y += Math.max(label.size(), line + 1) * LINE_H + ROW_GAP;
+                p.textRight(W - TILE, y, "Change");
+                p.tap(0, y - 6, W, LINE_H + ROW_GAP, () -> { looksOpen = true; showMenu(); });
+                return y + label.size() * LINE_H + ROW_GAP;
+            case PAGE_CONTROLS:
+                act[0] = () -> {
+                    DwmActivity.nativeCommand(DwmActivity.CMD_CONTROLS);
+                    feedback("The controls are on the top screen: choose one, then press the button you want for it.");
+                };
+                break;
+            case PAGE_TOUCH:
+                act[0] = () -> {
+                    DwmActivity.nativeCommand(DwmActivity.CMD_TOUCH);
+                    feedback("The touch controls' page is on the top screen.");
+                };
+                break;
+            case PAGE_STATES: act[0] = () -> select(TAB_STATES); break;
+            case PAGE_ACCOUNT:
+                names = new String[] {"Open"};
+                act[0] = () -> select(TAB_RA);
+                break;
+            case PAGE_UPDATES: act[0] = () -> Updater.checkNow(activity, this::feedback); break;
+            case PAGE_FLAGS:
+                names = new String[] {"Flag a tile", "Export", armedUntil[ARM_CLEAR] > now ? "Tap again" : "Clear"};
+                act[0] = () -> {
+                    DwmActivity.nativeCommand(DwmActivity.CMD_FLAG);
+                    feedback("Flag mode: the d-pad moves the lit block, " + button("a") + " says what's wrong with it, " + button("b") + " leaves."
+                            + (button("flag").isEmpty() ? "" : " " + button("flag") + " does the same.") + " Export copies your reports to send.");
+                };
+                act[1] = () -> feedback(FlagExport.export(activity));     // (as text on the clipboard)
+                act[2] = () -> armed(ARM_CLEAR, "Tap Clear again to delete your flag reports. Export them first if you haven't sent them.",
+                        () -> feedback(FlagExport.clear(activity)));
+                break;
+            default:
+                for (int i = 0; i < names.length; i++) {
+                    final int opt = i;
+                    act[i] = () -> choose(ch, opt);
+                    if (ch.value == ch.values[i]) on = i;
+                }
         }
-        p.windowAt(mark, 0, 0, W, y - 6 + TILE);
-        y += TILE + 4 - 6;
+        // where each one goes, then its tap: the outer lines reach halfway to the rows beside them
+        int[] xs = new int[names.length], line = new int[names.length];
+        int x = CHOICE_X, lines = 0;
+        for (int i = 0; i < names.length; i++) {
+            int w = (names[i].length() + 2) * TILE;
+            if (x > CHOICE_X && x + w - TILE > W - TILE) { x = CHOICE_X; lines++; }
+            xs[i] = x;
+            line[i] = lines;
+            x += w;
+        }
+        int height = Math.max(label.size(), lines + 1) * LINE_H + ROW_GAP;
+        for (int i = 0; i < names.length; i++) {
+            int ly = y + line[i] * LINE_H;
+            if (ch.key == flashKey && i == flashOpt && now < flashUntil) p.textInverse(xs[i] + TILE, ly, names[i]);
+            else if (faint) p.textFaint(xs[i] + TILE, ly, names[i]);
+            else p.text(xs[i] + TILE, ly, names[i]);
+            if (i == on) {
+                if (faint) p.textFaint(xs[i], ly, "▶");
+                else p.text(xs[i], ly, "▶");
+            }
+            boolean last = i == names.length - 1 || line[i + 1] != line[i], first = i == 0 || line[i - 1] != line[i];
+            int top = line[i] == 0 ? y - 6 : ly - 3, bottom = line[i] == lines ? y - 6 + height : ly + LINE_H - 3;
+            int left = first ? xs[i] - TILE : xs[i];
+            p.tap(left, top, (last ? W : xs[i + 1]) - left, bottom - top, act[i]);
+        }
+        y += height;
+        if (ch.key == PAGE_UPDATES) {
+            p.text(CHOICE_X + TILE, y - ROW_GAP, "This is " + Updater.currentVersion(activity));
+            y += LINE_H;
+        }
+        return y;
+    }
 
-        // ACTIONS: things that happen once, as buttons; the two that leave the game ask for a second tap
-        mark = p.mark();
+    // ACTIONS: things that happen once, as buttons; the two that leave the game ask for a second tap
+    private int actions(Page p, int y, long now) {
+        int mark = p.mark();
         p.text(TILE, y + TILE, "ACTIONS");
         p.divider(0, y + 2 * TILE, W);
         int by = y + 3 * TILE + 4, bw = (W - 2 * TILE - 2 * 4) / 3;
@@ -1045,117 +1306,56 @@ final class PanelPresentation extends Presentation {
         p.button(TILE + 2 * (bw + 4), by, bw, armedUntil[ARM_RESET] > now ? "TAP AGAIN" : "RESET", () -> armed(ARM_RESET,
                 "Tap RESET again to restart the game. Anything you haven't saved in the game is lost.",
                 () -> DwmActivity.nativeCommand(DwmActivity.CMD_RESET)));
-        by += 3 * TILE + 4;
-        p.button(TILE, by, W - 2 * TILE, "FLAG A TILE (HD-2D)", () -> {
-            DwmActivity.nativeCommand(DwmActivity.CMD_FLAG);
-            feedback("Flag mode: the d-pad moves the lit block, " + button("a") + " says what's wrong with it, " + button("b") + " leaves."
-                    + (button("flag").isEmpty() ? "" : " " + button("flag") + " does the same.") + " EXPORT FLAGS copies your reports to send.");
-        });
-        by += 3 * TILE + 4;
-        p.button(TILE, by, W - 2 * TILE, "CONTROLS", () -> {
-            DwmActivity.nativeCommand(DwmActivity.CMD_CONTROLS);
-            feedback("The controls are on the top screen: choose one, then press the button you want for it.");
-        });
-        // the flag reports as text on the clipboard, for a tester to paste to the developer (FlagExport)
-        by += 3 * TILE + 4;
-        int hw = (W - 2 * TILE - 4) / 2;
-        p.button(TILE, by, hw, "EXPORT FLAGS", () -> feedback(FlagExport.export(activity)));
-        p.button(TILE + hw + 4, by, hw, armedUntil[ARM_CLEAR] > now ? "TAP AGAIN" : "CLEAR FLAGS", () -> armed(ARM_CLEAR,
-                "Tap CLEAR FLAGS again to delete your flag reports. Export them first if you haven't sent them.",
-                () -> feedback(FlagExport.clear(activity))));
         int bottom = by + 3 * TILE + 6;
         p.windowAt(mark, 0, y, W, bottom - y);
-        y = bottom + 4;
-
-        // UPDATES: the version installed, and a check of the port's releases now (Updater)
-        mark = p.mark();
-        p.text(TILE, y + TILE, "UPDATES");
-        p.divider(0, y + 2 * TILE, W);
-        p.text(TILE, y + 3 * TILE + 6, "VERSION " + Updater.currentVersion(activity));
-        by = y + 5 * TILE;
-        p.button(TILE, by, W - 2 * TILE, "CHECK FOR UPDATES", () -> Updater.checkNow(activity, this::feedback));
-        bottom = by + 3 * TILE + 6;
-        p.windowAt(mark, 0, y, W, bottom - y);
-        y = bottom + 4;
-        y = message(p, y, "FILTER: GBC is the GBC's colours, GRID adds the gaps between its pixels, SCREEN draws its pixels' stripes.") + 4;
-        message(p, y, holdHint() + (button("flag").isEmpty() ? "" : " In HD-2D, " + button("flag") + " flags a tile that looks wrong."));
-        views[TAB_MENU].setPage(p);
+        return bottom + 4;
     }
 
-    // a setting with its choices: the label, the nativeSettings key, its CMD_SET key, and the values
+    // a row of the Settings list (nativePageList): its key (CMD_SET's, or a PAGE_* below for one that opens or does
+    // something), its choices with their values, and a sentence on each
     private static final class Choice {
-        final String label, key, title;
-        final int setKey;
-        final String[] names, spoken;
+        final String label, group;
+        final int key, only, value;
+        final String[] names, help;
         final int[] values;
 
-        Choice(String label, String key, int setKey, String title, String[] names, String[] spoken, int[] values) {
-            this.label = label; this.key = key; this.setKey = setKey; this.title = title;
-            this.names = names; this.spoken = spoken; this.values = values;
+        Choice(String[] f) {
+            key = parse(f[0]); label = f[1]; group = f[2]; only = parse(f[3]); value = parse(f[4]);
+            names = f[5].split("\\|", -1);
+            String[] v = f[6].split("\\|", -1);
+            help = f[7].split("\\|", -1);
+            values = new int[v.length];
+            for (int i = 0; i < v.length; i++) values[i] = parse(v[i]);
         }
+
+        private Choice(Choice c, int value) {
+            key = c.key; label = c.label; group = c.group; only = c.only; names = c.names; help = c.help; values = c.values;
+            this.value = value;
+        }
+
+        Choice at(int now) { return new Choice(this, now); }
     }
 
-    private static final Choice[] CHOICES = {
-        new Choice("DISPLAY", "hd2d", DwmActivity.SET_HD2D, "Display",
-                new String[] {"ORIGINAL", "HD ENHANCED", "HD-2D"},
-                new String[] {"original Gameboy: its own picture", "the whole map, wide, no pause between screens",
-                        "the field in 3D (work in progress)"}, new int[] {0, 2, 1}),
-        new Choice("STATUS", "party_cards", DwmActivity.SET_CARDS, "Status (HD displays)",
-                new String[] {"CLASSIC BAR", "CARDS"},
-                new String[] {"the game's bar: level, HP and MP", "a card for each monster on the right"},
-                new int[] {0, 1}),
-        new Choice("MINIMAP", "minimap", DwmActivity.SET_MINIMAP, "Minimap (gate floors)",
-                new String[] {"OFF", "ON"}, new String[] {"off", "a small map in the lower right"}, new int[] {0, 1}),
-        new Choice("MENUS", "menus", DwmActivity.SET_MENUS, "Menus (HD displays)",
-                new String[] {"GAME", "PANELS", "COMPACT"},
-                new String[] {"the game's own windows", "dark panels where the game has them",
-                        "smaller, the field menu in the top left"}, new int[] {0, 1, 2}),
-        new Choice("MENU PARTY", "menu_party", DwmActivity.SET_MENU_PARTY, "Field menu's party panel (HD displays)",
-                new String[] {"HIDDEN", "SHOWN"}, new String[] {"hidden", "shown"}, new int[] {0, 1}),
-        new Choice("ITEM LIST", "item_list", DwmActivity.SET_ITEM_LIST, "Item list",
-                new String[] {"GAME", "WHOLE BAG"},
-                new String[] {"the game's five a page", "the whole bag at once, with ways to sort it"}, new int[] {0, 1}),
-        new Choice("RUN", "run", DwmActivity.SET_RUN, "Hold B to run",
-                new String[] {"OFF", "ON"}, new String[] {"off", "on"}, new int[] {0, 1}),
-        new Choice("SEAMLESS", "seamless", DwmActivity.SET_SEAMLESS, "Seamless map (HD displays)",
-                new String[] {"OFF", "ON"}, new String[] {"off: a pause at each screen's edge", "on: no pause, people kept"},
-                new int[] {0, 1}),
-        new Choice("START SCREEN", "start_screen", DwmActivity.SET_START_SCREEN, "Start screen at launch",
-                new String[] {"OFF", "ON"}, new String[] {"off: straight back where you left off", "on: Continue, New game, Settings"},
-                new int[] {0, 1}),
-        new Choice("MENU COLOURS", "night_menus", DwmActivity.SET_NIGHT_MENUS, "Menu colours (HD displays)",
-                new String[] {"GAME", "NIGHT"}, new String[] {"the game's cream and black", "dark panels, light letters"},
-                new int[] {0, 1}),
-        new Choice("FAST FWD", "ff", DwmActivity.SET_FF, "Fast forward outside battles",
-                new String[] {"OFF", "x1.5", "x2", "x4"}, new String[] {"off", "1.5 times", "2 times", "4 times"}, new int[] {0, 3, 4, 8}),   // (in halves)
-        new Choice("IN BATTLES", "ff_battle", DwmActivity.SET_FF_BATTLE, "Fast forward in battles",
-                new String[] {"OFF", "ON"}, new String[] {"off", "on"}, new int[] {0, 1}),
-        new Choice("BATTLE FAST FWD", "ff_speed", DwmActivity.SET_FF_SPEED, "Fast forward's speed in battles",
-                new String[] {"x2", "x3", "x4", "x8"}, new String[] {"2 times", "3 times", "4 times", "8 times"},
-                new int[] {2, 3, 4, 8}),
-        new Choice("FILTER", "filter", DwmActivity.SET_FILTER, "Screen filter",
-                new String[] {"OFF", "GBC", "GRID", "SCREEN"},
-                new String[] {"off", "GBC colours", "GBC colours and LCD grid", "GBC screen"}, new int[] {0, 1, 2, 3}),
-        new Choice("SIZE", "integer_scale", DwmActivity.SET_SCALE, "Size",
-                new String[] {"FILL", "PIXEL"}, new String[] {"fill the screen", "pixel-perfect"}, new int[] {0, 1}),
-        new Choice("PIXELS", "smooth", DwmActivity.SET_SMOOTH, "Pixels",
-                new String[] {"SHARP", "SMOOTH"}, new String[] {"sharp", "smooth"}, new int[] {0, 1}),
-        new Choice("SGB BORDER", "sgb_border", DwmActivity.SET_BORDER, "Super Game Boy border",
-                new String[] {"OFF", "ON"}, new String[] {"off", "on"}, new int[] {0, 1}),
-        new Choice("SHOW FPS", "show_fps", DwmActivity.SET_FPS, "Frame rate",
-                new String[] {"OFF", "ON"}, new String[] {"hidden", "shown"}, new int[] {0, 1}),
-        new Choice("FAST TEXT", "instant_text", DwmActivity.SET_INSTANT, "Instant text",
-                new String[] {"HOLD", "ALWAYS"}, new String[] {"while its button is held", "always"}, new int[] {0, 1}),
-        new Choice("RECORD", "record_play", DwmActivity.SET_RECORD, "Recording play for tests",
-                new String[] {"OFF", "ON"}, new String[] {"off", "on"}, new int[] {0, 1}),
-    };
+    // app.c's rows that open or do something
+    private static final int PAGE_UPDATES = -100, PAGE_FLAGS = -101, PAGE_CONTROLS = -102, PAGE_ACCOUNT = -103,
+            PAGE_STATES = -104, PAGE_TOUCH = -107;
+    private final List<Choice> choices = new ArrayList<>();
+
+    private Choice display() {
+        for (Choice c : choices) if (c.key == DwmActivity.SET_HD2D) return c;
+        return null;
+    }
+    private boolean isOriginal() {
+        Choice c = display();
+        return c != null && c.value == 0;
+    }
+
     private static final int LINE_H = 14, ROW_GAP = 6;     // a line of a setting's row, and the gap after a row (Game Boy pixels)
     private static final int CHOICE_X = 13 * TILE;         // where the choices start (a label of 10 letters, a gap of 2)
     private static final int ARM_FILES = 0, ARM_RESET = 1, ARM_CLEAR = 2;
 
-    private final HashMap<String, Integer> settingValues = new HashMap<>();
     private String lastSettings = "";
-    private int flashRow = -1, flashOpt = -1;
+    private int flashKey = -1, flashOpt = -1;
     private long flashUntil;
     private final long[] armedUntil = new long[3];
 
@@ -1178,26 +1378,31 @@ final class PanelPresentation extends Presentation {
 
     // the current settings from the native side; true when they changed
     private boolean readSettings() {
-        String s = DwmActivity.nativeSettings();
-        if (s == null || s.equals(lastSettings)) return false;
-        lastSettings = s;
+        String s = DwmActivity.nativeSettings(), list = DwmActivity.nativePageList();
+        if (s == null || list == null || (s + list).equals(lastSettings)) return false;
+        lastSettings = s + list;
+        choices.clear();
+        for (String l : list.split("\n")) {
+            String[] f = l.split("\t", -1);
+            if (f.length >= 8) choices.add(new Choice(f));
+        }
         for (String l : s.split("\n")) {
             int eq = l.indexOf('=');
             if (l.startsWith("b_") && eq > 0) buttonNames.put(l.substring(2, eq), l.substring(eq + 1));
-            else if (eq > 0) settingValues.put(l.substring(0, eq), parse(l.substring(eq + 1)));
         }
         return true;
     }
 
     // a choice tapped: the cursor moves at once, the option flashes, and a message says what it is now
-    private void choose(int row, int opt) {
-        Choice ch = CHOICES[row];
-        settingValues.put(ch.key, ch.values[opt]);
-        DwmActivity.nativeCommand(DwmActivity.CMD_SET + ch.setKey * 100 + ch.values[opt]);
-        flashRow = row;
+    private void choose(Choice ch, int opt) {
+        DwmActivity.nativeCommand(DwmActivity.CMD_SET + ch.key * 100 + ch.values[opt]);
+        flashKey = ch.key;
         flashOpt = opt;
         flashUntil = System.currentTimeMillis() + 300;
-        feedback(ch.title + ": " + ch.spoken[opt] + ".");
+        String only = ch.only == 1 && isOriginal() ? " HD displays only." : ch.only == 2 && !isOriginal() ? " Original display only." : "";
+        feedback(ch.label + ": " + ch.names[opt] + ". " + ch.help[opt] + only);
+        // (the value moves here at once; the game's thread takes the command at its next frame)
+        choices.replaceAll(c -> c.key == ch.key ? c.at(ch.values[opt]) : c);
         showMenu();
         handler.postDelayed(this::refreshMenu, 320);
     }

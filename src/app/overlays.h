@@ -3,7 +3,6 @@
 // lower right, auto battle and fast forward. After party_cards in app.c.
 
 static bool scene_drawn, cards_drawn;      // this picture: an HD display drew it; with the party cards
-static SDL_FRect game_rect;                // where the Game Boy's own picture is, or would be
 static bool auto_battle;                   // FIGHT is chosen each round (assist.h auto_battle_joy); off at launch
 
 static bool second_screen(void) {
@@ -47,6 +46,28 @@ static bool minimap_shown(void) {
 
 static float overlay_unit(int h) { return h / 220.0f * 0.66f; }        // the party cards' measure
 
+// Touch controls: the top row beside the gear, the minimap first when it is up, is the party's (party_cards, the
+// classic bar). With the map there, or where a small display has too little of it left, the party's is under the row of buttons
+static bool minimap_place(int h, SDL_FRect *r) {
+  if (!minimap_shown()) return false;
+  float u = overlay_unit(h), cw = 100 * u, ch = 91 * u, foot = tl.own ? tl.safe.y + tl.safe.h * 0.5f : tl.pad.y - tl.arm - 1.5f * tl.k, y = tl.row_y;
+  float s = fminf(1, (foot - y) / ch), e = 11 * tl.k;
+  if (tl.own) *r = (SDL_FRect){settings.touch_left ? tl.top_r - cw * s : tl.top_l, y, cw * s, ch * s};
+  else *r = (SDL_FRect){settings.touch_left ? tl.gear.x - 3 * tl.k - cw * s : tl.gear.x + e, y, cw * s, ch * s};
+  return true;
+}
+static SDL_FRect touch_slot(int h) {
+  float l = tl.top_l, r = tl.top_r, e = tl.own ? 0 : 11 * tl.k;
+  SDL_FRect map;
+  bool left = settings.touch_left, there = minimap_place(h, &map);
+  if (left) r = there ? map.x - 2 * tl.k : r - e;
+  else l = there ? map.x + map.w + 2 * tl.k : l + e;
+  if (!there && r - l >= 310 * overlay_unit(h) * 0.6f) return (SDL_FRect){l, tl.row_y, r - l, tl.row_h};
+  float x0 = tl.safe.x + 2 * tl.k, x1 = tl.safe.x + tl.safe.w - 2 * tl.k;
+  if (left) x1 = r; else x0 = l;
+  return (SDL_FRect){x0, tl.row_y + tl.row_h + 2 * tl.k, x1 - x0, tl.row_h};
+}
+
 // --- shapes of our own ---
 
 static void shape(SDL_Renderer *ren, const SDL_FPoint *p, int n, SDL_FColor c) {      // a convex shape
@@ -78,7 +99,7 @@ static void round_ring(SDL_Renderer *ren, SDL_FRect r, float rad, float t, SDL_F
   SDL_RenderGeometry(ren, NULL, v, 2 * N, idx, k);
 }
 static void minimap_draw(SDL_Renderer *ren, int w, int h, const SDL_FRect *game) {
-  if (!minimap_shown() || !ensure_font(ren)) return;
+  if (!minimap_shown() || (touch_shown() && menus_up()) || !ensure_font(ren)) return;
   static PanelMap m;
   panel_map(&gb, &m);
   if (!m.on) return;
@@ -105,6 +126,13 @@ static void minimap_draw(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   // the Game Boy's own picture has the party's rows at its bottom: above them where the two meet
   if (!scene_drawn && r.x < game->x + game->w) r.y = fminf(r.y, game->y + game->h * 15 / 18 - ch);
   if (scene_drawn && SDL_HasRectIntersectionFloat(&r, &strip_shown)) r.y = strip_shown.y - 3 * u - ch;
+  SDL_FRect at_touch;
+  if (touch_ui && minimap_place(h, &at_touch)) {
+    if (!scene_drawn && SDL_HasRectIntersectionFloat(&at_touch, &picture_rect)) return;   // (never over the Game Boy's own picture)
+    float to = at_touch.w / r.w;
+    u *= to, c *= to, mw *= to, mh *= to, head *= to, cw *= to, ch *= to;
+    r = (SDL_FRect){at_touch.x, at_touch.y, cw, ch};
+  }
   win_note('m', r);
   dq_window(ren, r, u * 0.9f, 7 * u);
   char t[24];
@@ -189,6 +217,7 @@ static void ff_card(SDL_Renderer *ren, int w, int h) {
   snprintf(t, sizeof t, v & 1 ? "x%d.5" : "x%d", v / 2);
   float tw = strlen(t) * 9 * u, cw = tw + s * 1.5f + 17 * u, ch = 20 * u;
   SDL_FRect r = {w - m - cw - (cards_drawn ? 105 * u : 0), m, cw, ch};
+  if (touch_ui && touch_has(T_FF)) r.x = fminf(fmaxf(tl.ff.x + tl.ff.w / 2 - cw / 2, tl.safe.x + m), tl.safe.x + tl.safe.w - m - cw), r.y = tl.ff.y + tl.ff.h + 1.5f * tl.k;
   win_note('F', r);
   dq_window(ren, r, u * 0.9f, 7 * u);
   SDL_FColor c = {TH.head[0] / 255.0f, TH.head[1] / 255.0f, TH.head[2] / 255.0f, 1};
@@ -206,7 +235,7 @@ static int switches;
 static bool in_battle_now(void) { return rom && rom_is_usa && gb.mem[0xc88a] == 2 && !gb.mem[W_LINK_ACTIVE]; }
 static void battle_switches(SDL_Renderer *ren, int w, int h, const SDL_FRect *game) {
   switches = 0;
-  if (!in_battle_now()) return;
+  if (!in_battle_now() || touch_ui) return;   // (touch controls have their own: touch_input.h)
   static const int acts[2] = {ACT_FF, ACT_AUTO};
   float u = overlay_unit(h), m = 8 * u, ph = 17 * u, s = 8 * u, g = 6 * u, wide = 0;
   char name[2][12];

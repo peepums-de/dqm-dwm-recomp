@@ -740,7 +740,7 @@ static const char *const terrain_fs =
   "  if (IS_SKY && u_sky_h > 0.0) o.rgb = c;\n"   // (no haze on it: it is the air itself)
   "}\n";
 
-enum { SPRITE_FLOATS = 17 };   // a sprite card's vertex: a_foot, a_uv, a_fx, a_leaf, a_refl, a_flat, a_rise, a_behind
+enum { SPRITE_FLOATS = 21 };   // a sprite card's vertex: a_foot, a_uv, a_fx, a_leaf, a_refl, a_flat, a_rise, a_behind, a_cell
 
 static const char *const sprite_vs =
   "layout(location = 0) in vec4 a_foot;\n"   // foot x, foot z, dx, dy (dy up the card from the ground)
@@ -752,6 +752,11 @@ static const char *const sprite_vs =
   "layout(location = 5) in float a_flat;\n"  // Hd2dSprite.flat: 0 standing, else 1 + the ground it lies on  // Hd2dSprite.refl_dz   // Hd2dSprite.leaf_x/z + 1 (0 none: a bush card leaves it unset), leaf_h, leaf_row
   "layout(location = 7) in float a_deep;\n"  // a room's card: how far behind its foot its shadow is cast from (unset on figures)
   "layout(location = 8) in float a_behind;\n"   // Hd2dSprite.behind: how much less near its depth is (unset on cards)
+  // its picture's first and last pixel in the atlas (unset, 0 0 0 1, on the other cards): what the fragment shaders read
+  // is kept inside them. centroid (below) alone left a line of the floor between the halves of a figure on the Thor's
+  // GPU, on the steps that put its middle on a row of the screen: the read fell just past the edge, on a clear row (12-27)
+  "layout(location = 9) in vec4 a_cell;\n"
+  "flat out vec4 v_cell;\n"
   "uniform mat4 u_vp, u_light, u_view;\n"
   "uniform vec3 u_up;\n"                     // the camera's up: the card faces the camera
   "uniform int u_upright;\n"                 // the shadow pass: cards stand straight up
@@ -766,6 +771,7 @@ static const char *const sprite_vs =
   "out vec2 v_card; flat out vec4 v_leaf;\n"
   "void main() {\n"
   "  v_fx = a_fx.xy;\n"
+  "  v_cell = a_cell;\n"
   "  v_leaf = a_leaf;\n"
   "  v_card = vec2(a_foot.x + a_foot.z, a_foot.w);\n"
   "  vec3 upright = vec3(a_foot.x + a_foot.z, a_rise + a_foot.w, a_foot.y);\n"
@@ -811,7 +817,7 @@ static const char *const sprite_fs =
   "uniform float u_least;\n"   // the least of the sun a figure gets (a card 0)
   "uniform int u_ghost;\n"     // the second pass: what scenery hides, as a see-through silhouette
   "centroid in vec2 v_uv; in vec4 v_light; in float v_viewz; in float v_depth; in vec2 v_fx;\n"
-  "in vec2 v_card; flat in vec4 v_leaf;\n"
+  "in vec2 v_card; flat in vec4 v_leaf, v_cell;\n"
   // the bushes (u_facade: their pictures, alpha 1 on a leaf), as the foliage cards draw them
   "uniform sampler2D u_facade;\n"
   "uniform vec2 u_inv_size;\n"
@@ -837,7 +843,7 @@ static const char *const sprite_fs =
   "  return l.a > 254.5 / 255.0 ? l : vec4(0.0);\n"
   "}\n"
   "void main() {\n"
-  "  vec4 t = texture(u_atlas, v_uv);\n"
+  "  vec4 t = texture(u_atlas, v_cell.z > 0.0 ? clamp(v_uv, v_cell.xy, v_cell.zw) : v_uv);\n"
   "  if (t.a < 0.5) discard;\n"
   "  vec4 leaf = leaf_at();\n"
   "  if (leaf.a > 0.5) t.rgb = leaf.rgb;\n"
@@ -1125,8 +1131,9 @@ static const char *const depth_fs = "out vec4 o;\nvoid main() { o = vec4(1.0); }
 static const char *const depth_sprite_fs =
   "uniform sampler2D u_atlas;\n"
   "centroid in vec2 v_uv; in vec4 v_light; in float v_viewz; in float v_depth; in vec2 v_fx;\n"
+  "flat in vec4 v_cell;\n"
   "out vec4 o;\n"
-  "void main() { if (texture(u_atlas, v_uv).a < 0.5 || v_fx.y < 0.5) discard; o = vec4(1.0); }\n";
+  "void main() { if (texture(u_atlas, v_cell.z > 0.0 ? clamp(v_uv, v_cell.xy, v_cell.zw) : v_uv).a < 0.5 || v_fx.y < 0.5) discard; o = vec4(1.0); }\n";
 
 static const char *const post_vs =
   "out vec2 v_uv;\n"
@@ -1614,6 +1621,8 @@ static bool init_objects(void) {
   glVertexAttribPointer(6, 1, GL_FLOAT_, 0, STRIDE, (const void *)60);
   glEnableVertexAttribArray(8);
   glVertexAttribPointer(8, 1, GL_FLOAT_, 0, STRIDE, (const void *)64);
+  glEnableVertexAttribArray(9);
+  glVertexAttribPointer(9, 4, GL_FLOAT_, 0, STRIDE, (const void *)68);
   glGenVertexArrays(1, &g.vao_mound);
   glGenBuffers(1, &g.vbo_mound);
   glGenBuffers(1, &g.ibo_mound);
@@ -3000,9 +3009,12 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       float rz = s->refl_dz > 0 ? s->refl_dz - 0.5f : -1;   // the card's z is half a pixel into its row; -1 none
       if (s->refl_dz > 0 && rz <= 0) rz = 0.01f;
       float fz = s->flat, ry = s->rise, bh = s->behind ? 8 : 0;
+      const float pu = 0.5f / HD2D_ATLAS_W, pv = 0.5f / HD2D_ATLAS_H;
+      const float cell[4] = {fminf(s->u0, s->u1) + pu, fminf(s->v0, s->v1) + pv, fmaxf(s->u0, s->u1) - pu, fmaxf(s->v0, s->v1) - pv};
       float c[4][SPRITE_FLOATS] = {{x0, z, 0, b, s->u0, s->v1, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh}, {x0, z, s->w, b, s->u1, s->v1, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh},
                                    {x0, z, s->w, t, s->u1, s->v0, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh}, {x0, z, 0, t, s->u0, s->v0, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh}};
       const int order[6] = {0, 1, 2, 0, 2, 3};
+      for (int k = 0; k < 4; k++) memcpy(&c[k][SPRITE_FLOATS - 4], cell, sizeof cell);
       for (int k = 0; k < 6; k++) memcpy(&sv[(ns * 6 + k) * SPRITE_FLOATS], c[order[k]], sizeof c[0]);
       ns++;
     }

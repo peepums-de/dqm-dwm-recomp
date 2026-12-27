@@ -123,13 +123,28 @@ static inline void bag_sort(GB *gb, int order, const uint8_t rank[256]) {
 
 // Auto battle: at the battle's own command menu (battle state 4, menu state 2: bank $50's BattleMainMenuInput) the
 // buttons are FIGHT's: the cursor brought to it (0 FIGHT, 1 PLAN, 2 ITEM, 3 RUN: up flips bit 0, left bit 1), then A.
-// The monsters then act by their tactics. A press only counts new, so one is followed by a frame without. No other
-// menu, no message and no question is ever answered. The recording has the buttons as they reached the game.
+// The monsters then act by their tactics. A press only counts new, so one is followed by a frame without. A battle's
+// message that waits for a button (the win's too) is moved on once it has stood for `wait` frames. No other menu and no
+// question is ever answered. The recording has the buttons as they reached the game.
 enum { W_BATTLE_STATE = 0xd9ec, W_BATTLE_MENU = 0xd9f4 };
 static inline bool auto_battle_menu(GB *gb) {
   return gb->mem[W_GAME_MODE_RUN] == 2 && !gb->mem[W_LINK_ACTIVE] && wram1_byte(gb, W_BATTLE_STATE) == 4 && wram1_byte(gb, W_BATTLE_MENU) == 2;
 }
-static inline uint8_t auto_battle_joy(GB *gb, uint8_t joy) {
+// (bit 2 of the printer's flags: it waits at a prompt; its last code $e6 or $ff: at a yes / no question)
+static inline bool auto_battle_message(GB *gb) {
+  return gb->mem[W_GAME_MODE_RUN] == 2 && !gb->mem[W_LINK_ACTIVE] && (gb->mem[W_TEXT_FLAGS] & 4) && gb->mem[W_TEXT_LAST_CODE] != 0xe6 &&
+         gb->mem[W_TEXT_LAST_CODE] != 0xff;
+}
+static inline uint8_t auto_battle_joy(GB *gb, uint8_t joy, unsigned wait) {
+  static uint64_t since, last;                // how long it has waited: from the first frame, or the press before
+  uint64_t now = gb->frame_count;
+  if (auto_battle_message(gb)) {
+    if (now < last || now > last + 1) since = now;
+    last = now;
+    if (now - since < wait || joy) return joy;
+    since = now;
+    return JOY_A;
+  }
   if (!auto_battle_menu(gb)) return joy;
   if (gb->mem[W_JOY_HELD]) return 0;
   int cur = gb->mem[W_MENU_CURSORS] & 0x7f;

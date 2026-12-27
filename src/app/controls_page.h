@@ -186,10 +186,11 @@ static void ask_draw(SDL_Renderer *ren, int w, int h, float k, const char *q, co
   ink(font_tex, TH.ink);
   text_wrapped(ren, q, b.x + 2 * k, b.y + 2 * k, k, k * 1.7f, 34);
   for (int i = 0; i < 2; i++) {
-    SDL_FRect a = {b.x + (i ? 20 : 2) * k, b.y + 7.6f * k, 16 * k, 2.6f * k};
+    float tall = touch_shown() ? 4 : 2.6f;      // (a finger's)
+    SDL_FRect a = {b.x + (i ? 20 : 2) * k, b.y + (7.6f - (tall - 2.6f) / 2) * k, 16 * k, tall * k};
     hit_add(a, i, 0);
     if (i == sel) round_rect(ren, a, k * 0.4f, TH.lit);
-    card_text(ren, i ? no : yes, a.x + k, a.y + 0.8f * k, k, false);
+    card_text(ren, i ? no : yes, a.x + k, a.y + (tall - 1) / 2 * k, k, false);
   }
 }
 
@@ -274,10 +275,13 @@ static bool login_up(void) {
   return false;
 #endif
 }
+static bool edit_up(void);
+static bool edit_input(uint8_t pressed);      // touch_edit.h
 static bool menus_up(void) { return cpage.on || xpage.on || spage.on || start.on || login_up(); }
 
 // the pages over SETTINGS and the start screen take the buttons first
 static bool pages_input(uint8_t pressed) {
+  if (edit_up()) return edit_input(pressed);
 #ifdef _WIN32
   if (upage.on) { update_page_input(pressed); return true; }
 #endif
@@ -299,6 +303,8 @@ static void pages_draw(SDL_Renderer *ren, int w, int h) {
   update_page_draw(ren, w, h);
 #endif
 }
+
+#include "app/touch_input.h"
 
 static bool mouse_point(float x, float y) {
   SDL_FPoint at = {x, y};
@@ -350,6 +356,7 @@ static Uint64 mouse_moved;
 #endif
 // An event the menus and the controls take themselves (true); the main loop has the rest.
 static bool menu_event(SDL_Event *ev) {
+  if (touch_event(ev)) return true;
   bool touch = (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev->button.which == SDL_TOUCH_MOUSEID) || (ev->type == SDL_EVENT_MOUSE_MOTION && ev->motion.which == SDL_TOUCH_MOUSEID);
   switch (ev->type) {
 #ifdef DESKTOP
@@ -385,6 +392,7 @@ static bool menu_event(SDL_Event *ev) {
   if (ev->key.key == SDLK_AC_BACK) return false;           // the Thor's Back is the Game Boy's Select (read as a button)
   bool enter = sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER;
   pad_last = false;
+  if (sc != SDL_SCANCODE_VOLUMEUP && sc != SDL_SCANCODE_VOLUMEDOWN && sc != SDL_SCANCODE_MUTE && sc != SDL_SCANCODE_UNKNOWN) used_last = USED_KEY;
   if (cpage.on && cpage.wait) {
     if (ev->key.repeat) return true;
     if (sc == SDL_SCANCODE_ESCAPE) cpage.wait = false, pads_rest = true;

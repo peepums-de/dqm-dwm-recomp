@@ -1,0 +1,153 @@
+# The parts of Android the lower screen's two classes use, just enough of them to draw a page on a PC (panel_shots.py).
+# "= package.Class" starts a file.
+= android.annotation.TargetApi
+public @interface TargetApi { int value(); }
+= android.app.Activity
+public class Activity extends android.content.Context { public java.io.File getFilesDir() { return new java.io.File(System.getProperty("files")); } }
+= android.app.Presentation
+public class Presentation {
+  private final android.content.Context c; private final android.view.Window w = new android.view.Window();
+  public Presentation(android.content.Context c, android.view.Display d) { this.c = c; }
+  public android.content.Context getContext() { return c; }
+  public android.view.Window getWindow() { return w; }
+  public void setContentView(android.view.View v) { }
+  protected void onCreate(android.os.Bundle b) { }
+  public void onStart() { } public void onStop() { }
+}
+= android.content.Context
+public class Context {
+  public static class Metrics { public int widthPixels = 1240, heightPixels = 1080; }
+  public static class Resources { public Metrics getDisplayMetrics() { return new Metrics(); } }
+  public Resources getResources() { return new Resources(); }
+}
+= android.os.Bundle
+public class Bundle { }
+= android.os.Build
+public class Build { public static class VERSION { public static final int SDK_INT = Integer.getInteger("sdk", 28); } }
+= android.os.Looper
+public class Looper { public static Looper getMainLooper() { return null; } }
+= android.os.Handler
+public class Handler { public Handler(Looper l) { } public void post(Runnable r) { } public void postDelayed(Runnable r, long ms) { } public void removeCallbacks(Runnable r) { } }
+= android.view.Display
+public class Display { }
+= android.view.Gravity
+public class Gravity { public static final int BOTTOM = 80; }
+= android.view.Window
+public class Window {
+  public void addFlags(int f) { } public android.view.View getDecorView() { return new android.view.View(null); }
+  public WindowInsetsController getInsetsController() { return null; }
+}
+= android.view.WindowInsets
+public class WindowInsets { public static class Type { public static int statusBars() { return 1; } public static int navigationBars() { return 2; } } }
+= android.view.WindowInsetsController
+public class WindowInsetsController { public static final int BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE = 2; public void hide(int t) { } public void setSystemBarsBehavior(int b) { } }
+= android.view.WindowManager
+public class WindowManager { public static class LayoutParams { public static final int FLAG_NOT_FOCUSABLE = 8, FLAG_KEEP_SCREEN_ON = 128; } }
+= android.view.MotionEvent
+public class MotionEvent {
+  public static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3;
+  public int getActionMasked() { return 0; } public float getX() { return 0; } public float getY() { return 0; }
+}
+= android.view.ViewConfiguration
+public class ViewConfiguration { public static ViewConfiguration get(android.content.Context c) { return new ViewConfiguration(); } public int getScaledTouchSlop() { return 8; } }
+= android.view.View
+public class View {
+  public static final int VISIBLE = 0, GONE = 8, SCROLLBARS_INSIDE_OVERLAY = 0, OVER_SCROLL_NEVER = 2,
+      SYSTEM_UI_FLAG_FULLSCREEN = 4, SYSTEM_UI_FLAG_HIDE_NAVIGATION = 2, SYSTEM_UI_FLAG_IMMERSIVE_STICKY = 4096;
+  public static class MeasureSpec { public static int getSize(int s) { return s; } }
+  public int width, height, visibility, background; protected int scrollY;
+  public View(android.content.Context c) { }
+  public int getWidth() { return width; } public int getHeight() { return height; }
+  public void setVisibility(int v) { visibility = v; } public int getVisibility() { return visibility; }
+  public void setBackgroundColor(int c) { background = c; } public void setSystemUiVisibility(int v) { }
+  public void scrollTo(int x, int y) { scrollY = y; }
+  public int getScrollY() { return scrollY; }
+  public void invalidate() { } public void requestLayout() { }
+  public void setMeasuredDimension(int w, int h) { width = w; height = h; }
+  protected void onMeasure(int w, int h) { } protected void onDraw(android.graphics.Canvas c) { }
+  public boolean onTouchEvent(MotionEvent e) { return false; }
+}
+= android.view.ViewGroup
+public class ViewGroup extends View {
+  public static class LayoutParams { public static final int MATCH_PARENT = -1, WRAP_CONTENT = -2; }
+  public ViewGroup(android.content.Context c) { super(c); }
+  public void addView(View v) { } public void addView(View v, Object p) { }
+}
+= android.widget.FrameLayout
+public class FrameLayout extends android.view.ViewGroup {
+  public static class LayoutParams extends android.view.ViewGroup.LayoutParams { public LayoutParams(int w, int h, int g) { } }
+  public FrameLayout(android.content.Context c) { super(c); }
+}
+= android.widget.LinearLayout
+public class LinearLayout extends android.view.ViewGroup {
+  public static final int VERTICAL = 1;
+  public static class LayoutParams extends android.view.ViewGroup.LayoutParams { public LayoutParams(int w, int h) { } public LayoutParams(int w, int h, float g) { } }
+  public LinearLayout(android.content.Context c) { super(c); } public void setOrientation(int o) { }
+}
+= android.widget.ScrollView
+public class ScrollView extends FrameLayout {
+  public ScrollView(android.content.Context c) { super(c); }
+  public void setVerticalScrollBarEnabled(boolean b) { } public void setScrollbarFadingEnabled(boolean b) { } public void setScrollBarStyle(int s) { }
+  public void setScrollBarSize(int s) { } public void setOverScrollMode(int m) { }
+  public void setVerticalScrollbarThumbDrawable(Object d) { } public void setVerticalScrollbarTrackDrawable(Object d) { }
+}
+= android.graphics.drawable.GradientDrawable
+public class GradientDrawable { public void setColor(int c) { } public void setCornerRadius(float r) { } }
+= android.graphics.PorterDuff
+public class PorterDuff { public enum Mode { SRC_IN } }
+= android.graphics.PorterDuffColorFilter
+public class PorterDuffColorFilter { public final int colour; public PorterDuffColorFilter(int c, PorterDuff.Mode m) { colour = c; } }
+= android.graphics.Rect
+public class Rect { public int l, t, r, b; public void set(int l, int t, int r, int b) { this.l = l; this.t = t; this.r = r; this.b = b; } }
+= android.graphics.RectF
+public class RectF { public float l, t, r, b; public void set(float l, float t, float r, float b) { this.l = l; this.t = t; this.r = r; this.b = b; } }
+= android.graphics.Paint
+public class Paint {
+  public int colour = 0xff000000; public boolean filter; public PorterDuffColorFilter cf;
+  public void setColor(int c) { colour = c; } public int getColor() { return colour; }
+  public void setAlpha(int a) { colour = colour & 0xffffff | a << 24; } public int getAlpha() { return colour >>> 24; }
+  public void setFilterBitmap(boolean b) { filter = b; } public void setColorFilter(PorterDuffColorFilter f) { cf = f; }
+}
+= android.graphics.Bitmap
+public class Bitmap {
+  public enum Config { ARGB_8888 }
+  public final java.awt.image.BufferedImage im;
+  Bitmap(int w, int h) { im = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_ARGB); }
+  public static Bitmap createBitmap(int w, int h, Config c) { return new Bitmap(w, h); }
+  public static Bitmap createBitmap(int[] px, int w, int h, Config c) { Bitmap b = new Bitmap(w, h); b.im.setRGB(0, 0, w, h, px, 0, w); return b; }
+  public int getWidth() { return im.getWidth(); } public int getHeight() { return im.getHeight(); }
+}
+= android.graphics.Canvas
+public class Canvas {
+  public java.awt.Graphics2D g;
+  public Canvas(java.awt.Graphics2D g) { this.g = g; }
+  public Canvas(Bitmap b) { g = b.im.createGraphics(); }
+  public boolean isHardwareAccelerated() { return false; }
+  public void drawColor(int c) { g.setColor(new java.awt.Color(c)); g.fillRect(0, 0, 9999, 99999); }
+  public void drawRect(float l, float t, float r, float b, Paint p) { g.setColor(new java.awt.Color(p.colour, true)); g.fill(new java.awt.geom.Rectangle2D.Float(l, t, r - l, b - t)); }
+  private void put(java.awt.Image im, int sl, int st, int sr, int sb, float l, float t, float r, float b, Paint p) {
+    java.awt.Composite was = g.getComposite();
+    g.setComposite(java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, (p.colour >>> 24) / 255f));
+    g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, p.filter ? java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR : java.awt.RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+    g.drawImage(im, Math.round(l), Math.round(t), Math.round(r), Math.round(b), sl, st, sr, sb, null);
+    g.setComposite(was);
+  }
+  public void drawBitmap(Bitmap b, Rect s, RectF d, Paint p) { put(b.im, s == null ? 0 : s.l, s == null ? 0 : s.t, s == null ? b.getWidth() : s.r, s == null ? b.getHeight() : s.b, d.l, d.t, d.r, d.b, p); }
+  public void drawBitmap(Bitmap b, float x, float y, Paint p) {
+    if (p.cf == null) { g.drawImage(b.im, (int) x, (int) y, null); return; }
+    for (int j = 0; j < b.getHeight(); j++) for (int i = 0; i < b.getWidth(); i++)
+      if (b.im.getRGB(i, j) >>> 24 != 0) { g.setColor(new java.awt.Color(p.cf.colour)); g.fillRect((int) x + i, (int) y + j, 1, 1); }
+  }
+  public void drawRenderNode(RenderNode n) { }
+}
+= android.graphics.RecordingCanvas
+public class RecordingCanvas extends Canvas { public RecordingCanvas() { super((java.awt.Graphics2D) null); } }
+= android.graphics.RenderNode
+public class RenderNode {
+  public RenderNode(String s) { } public boolean hasDisplayList() { return false; } public RecordingCanvas beginRecording() { return null; }
+  public void endRecording() { } public void setPosition(int a, int b, int c, int d) { } public void setClipToBounds(boolean b) { }
+}
+= org.dwmthor.Updater
+class Updater { static String currentVersion(android.content.Context c) { return System.getProperty("version", "0.3"); } interface Say { void say(String s); } static void checkNow(DwmActivity a, Say s) { s.say("You have the newest version."); } }
+= org.dwmthor.FlagExport
+class FlagExport { static String export(DwmActivity a) { return "No flag reports yet."; } static String clear(DwmActivity a) { return "Your flag reports are gone."; } }

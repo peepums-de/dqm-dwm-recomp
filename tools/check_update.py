@@ -1,7 +1,7 @@
 """The Windows version's updater, tried in throwaway folders against a made-up GitHub on this machine: hidden, silent, about a
 minute. Two builds made for it (never a release):
   cmake ... -DDWM_UPDATE_TEST=ON                              the version that runs
-  cmake ... -DDWM_UPDATE_TEST=ON -DDWM_TEST_VERSION=0.2.2     the one it updates to
+  cmake ... -DDWM_UPDATE_TEST=ON -DDWM_TEST_VERSION=0.3     the one it updates to
 python tools/check_update.py OLD.exe NEW.exe [--release EXE] [--only PART] [--keep]
 --release also looks that the release build has none of the test switches. Exit 1 when anything is wrong."""
 import argparse, hashlib, http.server, io, itertools, json, os, re, shutil, ssl, struct, subprocess, sys, threading, time, traceback, zipfile
@@ -18,7 +18,7 @@ if os.path.exists(B):
 os.makedirs(B); open(MARK, 'w').write('tests; deleted at each run')
 EXE = 'DQM-DWM Recomp.exe'
 def texts(v, more=()): return {'README.txt': f'DQM-DWM Recomp for Windows\r\nversion {v}\r\n'.encode(), 'LICENSE.txt': b'GPL ' + v.encode(), 'licences/SDL.txt': b'SDL ' + v.encode(), **{m: b'new ' + v.encode() for m in more}}
-T_OLD, T_NEW = texts('0.2.1'), texts('0.2.2', ['licences/more-1.txt'])
+T_OLD, T_NEW = texts('0.2.2'), texts('0.3', ['licences/more-1.txt'])
 FOREIGN = {'my notes.txt': b'mine', 'mods/a.bin': b'\1\2', 'licences/my own.txt': b'also mine', 'Dragon.gbc.txt': b'x'}
 SAVE = {'dwm.sav': bytes(range(256)) * 32, 'settings.ini': b'hd2d=2\nvolume=0\n'}
 def make_zip(files, top='DQM-DWM Recomp/', method=zipfile.ZIP_DEFLATED, extra=()):
@@ -33,7 +33,7 @@ URL = 'https://github.com/peepums-de/dqm-dwm-recomp/releases/download/'
 def asset(tag, z=GOOD, name=None, **k):
     name = name or f'dwm-thor-{tag}-windows.zip'
     return dict({'name': name, 'state': 'uploaded', 'size': len(z), 'digest': 'sha256:' + hashlib.sha256(z).hexdigest(), 'browser_download_url': URL + tag + '/' + name, 'uploader': {'login': 'x', 'name': 'dwm "q" \\ é'}}, **k)
-def release(tag='v0.2.2', z=GOOD, assets=None, **k):
+def release(tag='v0.3', z=GOOD, assets=None, **k):
     apk = asset(tag, b'apk', f'dwm-thor-{tag}.apk')
     return dict({'tag_name': tag, 'name': 'x', 'draft': False, 'prerelease': False, 'body': '## What is new\r\n\r\n- **Red** treasure chests – “as in” the other games\r\n* An `updater`\r\n' + '- and more\r\n' * 9, 'assets': [apk, asset(tag, z)] if assets is None else assets}, **k)
 
@@ -131,32 +131,32 @@ def stays(name, api, z=GOOD, say='error', auto='yes', what=None, zips=None, faul
     if zips is not None: c.ok('downloads', sv.zips() == zips)
     sv.close(); return c.end()
 def t_update(name='good update', **k):
-    c = Case(name, **k); sv = Server(release()); c.go(sv, 'yes'); c.ok('the new version runs', c.said('0.2.2 start') and c.said('Updated to version 0.2.2')); c.ok('its files, whole', c.is_new())
+    c = Case(name, **k); sv = Server(release()); c.go(sv, 'yes'); c.ok('the new version runs', c.said('0.3 start') and c.said('Updated to version 0.3')); c.ok('its files, whole', c.is_new())
     h = sv.hits[0][1]; c.ok('says nothing about the PC', set(h) <= {'Connection', 'Accept', 'User-Agent', 'Host'} and h['User-Agent'] == 'dwm-thor-updater')
     z = c.dir + '/' + c.exe + ':Zone.Identifier'; c.ok('marked as from the internet', b'ZoneId=3' in rd(z) if os.path.exists(z) else False)
     n = len(sv.hits); c.go(sv); c.ok('looks again after 6 hours only', len(sv.hits) == n); sv.close(); return c.end()
 def t_quiet(k):
-    r = []; L = (('no update', release('v0.2.1')), ('rate limited', 403), ('status 500', 500), ('not JSON', b'<html>'), ('half an answer', json.dumps(release()).encode()[:900]), ('no zip', release(assets=[asset('v0.2.2', b'a', 'dwm-thor-v0.2.2.apk')])),
-                      ('no files', release(assets=[])), ('another zip', release(assets=[asset('v0.2.2', name='dwm-thor-v0.2.1-windows.zip'), asset('v0.2.2', name='source.zip')])), ('zip from elsewhere', release(assets=[asset('v0.2.2', browser_download_url='https://example.com/dwm-thor-v0.2.2-windows.zip')])),
-                      ('a draft', release(draft=True)), ('bad tag', release('v0.2.2/../x')))
+    r = []; L = (('no update', release('v0.2.2')), ('rate limited', 403), ('status 500', 500), ('not JSON', b'<html>'), ('half an answer', json.dumps(release()).encode()[:900]), ('no zip', release(assets=[asset('v0.3', b'a', 'dwm-thor-v0.3.apk')])),
+                      ('no files', release(assets=[])), ('another zip', release(assets=[asset('v0.3', name='dwm-thor-v0.2.2-windows.zip'), asset('v0.3', name='source.zip')])), ('zip from elsewhere', release(assets=[asset('v0.3', browser_download_url='https://example.com/dwm-thor-v0.3-windows.zip')])),
+                      ('a draft', release(draft=True)), ('bad tag', release('v0.3/../x')))
     for name, api in L[k::4]:
         c = Case('quiet: ' + name); sv = Server(api); c.go(sv, 'yes'); c.ok('nothing shown, nothing loaded', len(sv.hits) == 1 and not c.said('found') and not c.said('error') and not c.said('no-answer') and c.is_old()); sv.close(); r += c.end()
     if k: return r
     c = Case('quiet: offline'); c.go(None, 'yes'); c.ok('nothing shown', c.said('checking') and not c.said('no-answer') and not c.said('error') and c.is_old()); return r + c.end()
 def t_versions(k):
     r = []
-    for tag, want in (('v0.2', 0), ('v0.2.1', 0), ('v0.2.2', 1), ('v0.2.10', 1), ('v0.3', 1), ('v0.1.9', 0), ('v1.0', 1), ('v0.1.10', 0))[k::2]:
-        c = Case('version ' + tag); sv = Server(release(tag)); c.go(sv); c.ok('offered' if want else 'not offered', c.said('0.2.1 found ' + tag[1:]) == bool(want)); sv.close(); r += c.end()
+    for tag, want in (('v0.2', 0), ('v0.2.2', 0), ('v0.3', 1), ('v0.2.20', 1), ('v0.3', 1), ('v0.1.9', 0), ('v1.0', 1), ('v0.1.10', 0))[k::2]:
+        c = Case('version ' + tag); sv = Server(release(tag)); c.go(sv); c.ok('offered' if want else 'not offered', c.said('0.2.2 found ' + tag[1:]) == bool(want)); sv.close(); r += c.end()
     return r
 def t_order():
-    a, z = asset('v0.2.2', b'a', 'dwm-thor-v0.2.2.apk'), asset('v0.2.2'); r = []
-    for n, l in (('apk first', [a, z]), ('zip first', [z, a]), ('among others', [asset('v0.2.2', b'q', 'dwm-thor-v0.2.2-windows.zip.txt'), a, asset('v0.2.2', b'q', 'a.zip'), z])):
-        c = Case('order: ' + n); sv = Server(release(assets=l)); c.go(sv, 'yes'); c.ok('the zip is taken', c.is_new() and sv.hits[1][0].endswith('/v0.2.2/dwm-thor-v0.2.2-windows.zip')); sv.close(); r += c.end()
+    a, z = asset('v0.3', b'a', 'dwm-thor-v0.3.apk'), asset('v0.3'); r = []
+    for n, l in (('apk first', [a, z]), ('zip first', [z, a]), ('among others', [asset('v0.3', b'q', 'dwm-thor-v0.3-windows.zip.txt'), a, asset('v0.3', b'q', 'a.zip'), z])):
+        c = Case('order: ' + n); sv = Server(release(assets=l)); c.go(sv, 'yes'); c.ok('the zip is taken', c.is_new() and sv.hits[1][0].endswith('/v0.3/dwm-thor-v0.3-windows.zip')); sv.close(); r += c.end()
     return r
 def t_later():
-    c = Case('later'); sv = Server(release()); c.go(sv, 'no'); c.ok('nothing loaded', sv.zips() == 0 and c.is_old()); p = c.data + '/update.txt'; t = open(p).read(); c.ok('the version is kept as put off', 'skipped=v0.2.2' in t)
-    open(p, 'w').write('last_check=0\nskipped=v0.2.2\n'); n = len(c.lines()); c.go(sv, 'no'); c.ok('not offered again', len(sv.hits) == 2 and not any('found' in l for l in c.lines()[n:]))
-    sv.api = release('v0.2.3'); open(p, 'w').write('last_check=0\nskipped=v0.2.2\n'); c.go(sv); c.ok('the next one is', c.said('found 0.2.3'))
+    c = Case('later'); sv = Server(release()); c.go(sv, 'no'); c.ok('nothing loaded', sv.zips() == 0 and c.is_old()); p = c.data + '/update.txt'; t = open(p).read(); c.ok('the version is kept as put off', 'skipped=v0.3' in t)
+    open(p, 'w').write('last_check=0\nskipped=v0.3\n'); n = len(c.lines()); c.go(sv, 'no'); c.ok('not offered again', len(sv.hits) == 2 and not any('found' in l for l in c.lines()[n:]))
+    sv.api = release('v0.2.3'); open(p, 'w').write('last_check=0\nskipped=v0.3\n'); c.go(sv); c.ok('the next one is', c.said('found 0.2.3'))
     open(p, 'w').write(f'last_check={int(time.time()) + 10 ** 6}\nskipped=\n'); n = len(sv.hits); c.go(sv); c.ok('a last look in the future counts for nothing', len(sv.hits) == n + 1); sv.close(); return c.end()
 def t_download(k):
     r = []; me = part(k, 3)
@@ -164,7 +164,7 @@ def t_download(k):
     r += me(stays, 'zip gone', release(), code=404, say='the server said 404'); r += me(stays, 'longer than said', release(), z=GOOD + b'x' * 70000, say='file GitHub describes')
     bad = bytearray(GOOD); bad[len(bad) // 2] ^= 1
     r += me(stays, 'wrong digest', release(), z=bytes(bad), say='file GitHub describes')
-    for n, d in (('no digest', None), ('another kind of digest', 'sha512:' + 'a' * 128), ('half a digest', 'sha256:abc')): r += me(stays, n, release(assets=[asset('v0.2.2', digest=d)]), say='no checksum', zips=0)
+    for n, d in (('no digest', None), ('another kind of digest', 'sha512:' + 'a' * 128), ('half a digest', 'sha256:abc')): r += me(stays, n, release(assets=[asset('v0.3', digest=d)]), say='no checksum', zips=0)
     return r
 def link():
     i = zipfile.ZipInfo('DQM-DWM Recomp/licences/link.txt'); i.create_system = 3; i.external_attr = 0o120777 << 16; return i
@@ -183,7 +183,7 @@ def t_starts(k):
     r = []; me = part(k, 3); broken = NEW[:0x600] + bytes(len(NEW) - 0x600); z = make_zip({EXE: broken, **T_NEW}); r += me(stays, 'new version: broken program', release(z=z), z=z, say="doesn't start on this PC")
     z = make_zip({EXE: OLD, **T_NEW}); r += me(stays, 'new version: says it is another', release(z=z), z=z, say="doesn't start on this PC")
     r += me(stays, 'new version: check fails', release(), fault='check-fails', say="doesn't start on this PC"); r += me(stays, 'new version: hangs', release(), fault='check-hangs', say="doesn't start on this PC"); r += me(stays, 'Windows blocks it', release(), fault='blocked', say='Windows blocked the new version')
-    for n, f, say in (('new version: dies at its start', 'start-dies', "didn't start on this PC, so version 0.2.1 is back"), ('Windows blocks it later', 'blocked-late', "didn't start on this PC"), ('a file cannot be put in place', 'swap-fails', "couldn't be put in place")): r += me(stays, n, release(), fault=f, say=say)
+    for n, f, say in (('new version: dies at its start', 'start-dies', "didn't start on this PC, so version 0.2.2 is back"), ('Windows blocks it later', 'blocked-late', "didn't start on this PC"), ('a file cannot be put in place', 'swap-fails', "couldn't be put in place")): r += me(stays, n, release(), fault=f, say=say)
     return r
 def t_disk(k):
     r = []; me = part(k, 2)
@@ -208,7 +208,7 @@ def t_review(k):
         c.ok('the old program, the old texts kept', n[EXE] == OLD and n['README.txt'] == T_NEW['README.txt'] and n['dwm-update/old/README.txt'] == T_OLD['README.txt'])
         c.go(None, end=1500); c.ok('put back at the next start', c.is_old()); return c.end()
     if k == 1:
-        c = Case('the note that it works comes late'); sv = Server(release()); c.go(sv, 'yes', 'works-late', end=4000); sv.close(); c.ok('the new version stays', c.is_new() and c.said('Updated to version 0.2.2')); return c.end()
+        c = Case('the note that it works comes late'); sv = Server(release()); c.go(sv, 'yes', 'works-late', end=4000); sv.close(); c.ok('the new version stays', c.is_new() and c.said('Updated to version 0.3')); return c.end()
     if k == 2:
         r = []
         for more, good in ((150, True), (185, False)):
@@ -218,7 +218,7 @@ def t_review(k):
     if k == 3:
         c = Case('options for one start'); other = bytes(reversed(range(256))) * 32; open(c.top + '/old save.sav', 'wb').write(other); sv = Server(release())
         c.go(sv, 'yes', args=['--import-sav', c.top + '/old save.sav']); c.ok('updated, the save taken over', c.is_new() and rd(c.data + '/dwm.sav') == other)
-        c.ok('and not again', c.said('0.2.2 with') and not any('0.2.2 with' in l and 'import' in l for l in c.lines()) and any('0.2.2 with' in l and '--data' in l for l in c.lines())); open(c.data + '/dwm.sav', 'wb').write(SAVE['dwm.sav']); sv.close(); return c.end()
+        c.ok('and not again', c.said('0.3 with') and not any('0.3 with' in l and 'import' in l for l in c.lines()) and any('0.3 with' in l and '--data' in l for l in c.lines())); open(c.data + '/dwm.sav', 'wb').write(SAVE['dwm.sav']); sv.close(); return c.end()
     if k == 4:
         c = Case('another program of ours in the folder'); shutil.copy(c.dir + '/' + EXE, c.dir + '/copy.exe'); c.files['copy.exe'] = OLD; sv = Server(release()); p = c.start(sv, 'yes', 'pause-ready')
         t = time.time()
@@ -250,7 +250,7 @@ def t_window(k):
                         ('Esc', key(240, 'Escape'), 'later'), ('Later at the end', key(240, 'Return') + key(700, 'Right') + key(730, 'Return'), 'old'), ('cancel', key(240, 'Return') + key(300, 'Return'), 'stopped')][k]
     c = Case('window: ' + name); sv = Server(release(), slow=0.05 if want == 'stopped' else 0); c.go(sv, end=9000 if want == 'new' else 6000, args=['--pace', '60:real', *args]); sv.close()
     if want == 'new': c.ok('Update, then Install', c.is_new())
-    elif want == 'later': c.ok('is Later', c.is_old() and 'skipped=v0.2.2' in open(c.data + '/update.txt').read())
+    elif want == 'later': c.ok('is Later', c.is_old() and 'skipped=v0.3' in open(c.data + '/update.txt').read())
     elif want == 'nothing': c.ok('a click or a key beside the buttons does nothing', c.is_old() and not sv.zips() and c.said('found') and 'skipped=v' not in open(c.data + '/update.txt').read())
     elif want == 'stopped': c.ok('stops the download', sv.zips() == 1 and c.is_old() and not c.said('error'))
     else: c.ok('put off: the old one stays', c.said('ready') and c.whole()); c.go(None, end=1500); c.ok('nothing left behind', c.is_old())

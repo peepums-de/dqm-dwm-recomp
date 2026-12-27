@@ -183,6 +183,7 @@ static void states_draw(SDL_Renderer *ren, int w, int h) {
     }
     for (int c = 0; c < 3; c++) {
       SDL_FRect b = {x + (47.6f + c * 7.2f) * g, y + 2.7f * g, 6.8f * g, 3 * g};
+      if (touch_shown()) b.y = y + 0.9f * g, b.h = 6.6f * g;
       bool can = c == STATE_SAVE ? !start.on : i->there && !(c == STATE_LOAD && i->bad);
       hit_add(b, k, c);
       if (k == xpage.sel && c == xpage.col) round_rect(ren, b, g * 0.5f, (SDL_FColor){0.95f, 0.72f, 0.16f, settings.night_menus ? 0.5f : 0.9f});
@@ -191,7 +192,7 @@ static void states_draw(SDL_Renderer *ren, int w, int h) {
       round_ring(ren, b, g * 0.5f, fmaxf(1, g / 10), line);
       SDL_SetTextureAlphaMod(font_tex, can ? 255 : 90);
       ink(font_tex, TH.ink);
-      card_text(ren, does[c], b.x + (b.w - strlen(does[c]) * g) / 2, b.y + g, g, false);
+      card_text(ren, does[c], b.x + (b.w - strlen(does[c]) * g) / 2, b.y + (b.h - g) / 2, g, false);
       SDL_SetTextureAlphaMod(font_tex, 255);
     }
   }

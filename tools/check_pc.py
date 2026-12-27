@@ -29,6 +29,13 @@ def go(d, args, end=0, rom=True, size='1280x720'):
     if r.returncode not in (0, 3): print(d, 'exit', r.returncode, r.stderr[-300:])
     return r.returncode
 def keys(*names, at=130, step=12): return [y for i, n in enumerate(names) if n for y in ('--key', f'{at + step * i}:{n}')]
+def page_rows():        # the Settings page's rows in their order, asked of the program
+    d = data('rows'); subprocess.run([EXE, 'local/dwm.gbc', '--data', d, '--shot', f'2:{d}/end.png'], env=dict(os.environ, SDL_AUDIO_DRIVER='dummy', DWM_PAGE_LIST=d + '/list.txt'),
+                                     capture_output=True, timeout=60)
+    return [l.split('\t')[1] for l in open(d + '/list.txt', encoding='utf8').read().splitlines()]
+ROWS = page_rows()
+def to(row, was='Display'):     # the keys from one row to another, the shorter way round
+    n = (ROWS.index(row) - ROWS.index(was)) % len(ROWS); return ['Down'] * n if n * 2 <= len(ROWS) else ['Up'] * (len(ROWS) - n)
 FLAGS = 0xc8eb          # wFieldModeFlags: bit 1 the field menu
 mem = lambda s, q: s[len(s) - 65536 + q]
 ini = lambda d, f='settings.ini': dict(l.split('=') for l in open(f'{d}/{f}').read().split())
@@ -55,16 +62,16 @@ def t_quit():
     d = data('quit', OLD); r = go(d, keys('Return', 'Up', 'Return'), 600); ok('keyboard', 'Quit closes it, the place kept', r == 0 and not os.path.exists(d + '/end.png') and rd(d + '/resume.state') == ST)
 def t_ingame():
     d = data('ingame', OLD); go(d, keys('Return', 'Return', '', '', '', '', '', '', '', 'Escape'), 330); ok('in the game', 'Esc opens Settings', os.path.exists(d + '/end.png'))
-    d = data('ingame2', OLD); r = go(d, keys('Return', 'Return', '', '', '', '', '', '', '', 'Escape', 'Up', 'Return'), 600)
+    d = data('ingame2', OLD); r = go(d, keys('Return', 'Return', '', '', '', '', '', '', '', 'Escape', *to('Quit'), 'Return'), 800)
     s = rd(d + '/resume.state'); ok('in the game', 'Quit from Settings keeps the place', r == 0 and not os.path.exists(d + '/end.png') and mem(s, 0xca8d) == mem(ST, 0xca8d) and s != ST)
 def t_settings():
-    # Settings: Display, then Full screen, Window, Sound, Buttons
-    d = data('settings', OLD, 'hd2d=2\n'); go(d, keys('Return', 'Up', 'Up', 'Return', 'Down', 'Right', 'Down', 'Right', 'Down', 'Left'), 420); s = ini(d)
+    # Settings: Full screen, Window, Sound, one after the other
+    d = data('settings', OLD, 'hd2d=2\n'); k = keys('Return', 'Up', 'Up', 'Return', *to('Full screen'), 'Right', 'Down', 'Right', 'Down', 'Left'); go(d, k, 180 + 6 * len(k)); s = ini(d)
     ok('settings', 'full screen, window and sound kept', s.get('full_screen') == '1' and s.get('volume') == '2' and s.get('win_w') in ('800', '1600', '1920') and s.get('hd2d') == '2')
 # --- the Controls page. Names as settings.ini has them; a virtual controller presses by SDL's names (Xbox places)
 BACK, START, L1, R1, L3, R3, L2, R2 = 4, 6, 9, 10, 7, 8, 100, 101
 ORDER = ['a', 'b', 'start', 'select', 'up', 'down', 'left', 'right', 'menu', 'ff', 'auto', 'text', 'turbo', 'rewind', 'states', 'flag', 'save', 'load', 'full', 'display', 'border', 'filter']
-TO_PAGE = ['Return', 'Up', 'Up', 'Return', 'Down', 'Down', 'Down', 'Down', 'Return']     # start screen, Settings, Controls: on A's first cell
+TO_PAGE = ['Return', 'Up', 'Up', 'Return', *to('Controls'), 'Return']     # start screen, Settings, Controls: on A's first cell
 AT = 130 + 12 * len(TO_PAGE)
 def page(d, *names, pads=('xbox',), more=(), end=0, before=TO_PAGE):
     n = AT + 12 * len(names) + 40
