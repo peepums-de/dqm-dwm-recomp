@@ -1339,7 +1339,58 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
     SDL_RenderTexture(ren, hd2d_ui_tex, &src, &dst);
   }
 }
-static float battle_ui_scale(int h) { return battle_ui_scale_of(hd2d_scene, h); }
+
+// The game's own effect sprites (fx_rgba: a spell's flames), over the enemies. The Game Boy's battle shows the
+// enemies alone, their feet on row 96, and never draws an effect on the party's side, whoever acts
+// (PickBattleEffectForAction): so that row goes to their feet here, and the place the effect is for to its monster.
+// (12-27: the picture's middle was on the display's, and an effect on the enemies burnt on the party's row)
+static void battle_effect(SDL_Renderer *ren, const Hd2dScene *v, bool (*project)(float, float, float, float *, float *), int w, int h, bool smooth) {
+  enum { FEET = 96, W_EFFECT = 0xda81, W_POSITION = 0xdb54, W_ENEMIES = 0xdb75, W_SKILL = 0xdb8a, W_SPRITE_ON = 0xdd60, W_MODE = 0xdd68 };
+  if (!hd2d_fx_tex) {
+    hd2d_fx_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
+    if (hd2d_fx_tex) SDL_SetTextureBlendMode(hd2d_fx_tex, SDL_BLENDMODE_BLEND);
+  }
+  if (!hd2d_fx_tex) return;
+  tex_put(hd2d_fx_tex, NULL, v->fx_rgba, FB_W * 4);
+  SDL_SetTextureScaleMode(hd2d_fx_tex, smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+  // each enemy's feet on the display, and the middle of their row
+  float s = battle_ui_scale_of(v, h), at[3][2], mx = 0, my = 0;
+  bool on[3];
+  int n = 0;
+  for (int k = 0; k < 3; k++) {
+    int c = v->card_sprite[4 + k];
+    float u, vv;
+    on[k] = c >= 0 && project(battle_fx_home[4 + k][0], v->flat ? 0 : v->sprite[c].rise, battle_fx_home[4 + k][1] + 0.5f, &u, &vv);
+    if (on[k]) at[k][0] = u * w, at[k][1] = vv * h, mx += at[k][0], my += at[k][1], n++;
+  }
+  if (n) mx /= n, my /= n;
+  else mx = w / 2.0f, my = h / 2.0f + (FEET - FB_H / 2.0f) * s;
+  // where the game draws each enemy, by how many there are; and an effect's place (its position code) as one of them
+  static const uint8_t middle[3][3] = {{80}, {56, 104}, {32, 80, 128}};
+  int all = ram1(W_ENEMIES), code = ram1(W_POSITION), k = -1;
+  if (all < 1 || all > 3) all = n ? n : 1;
+  bool each = ram1(W_EFFECT) == 0x2c || (ram1(W_EFFECT) == 0x15 && ram1(W_SKILL) == 0xc5);   // (one on every enemy)
+  static int trace = -1;   // (DWM_FX_TRACE=1: each picture that shows one)
+  if (trace < 0) trace = getenv("DWM_FX_TRACE") != NULL;
+  if (trace) fprintf(stderr, "fx %lu skill %02x effect %02x on %d mode %d code %02x enemies %d target %d by %d\n", (unsigned long)gb.frame_count, ram1(W_SKILL), ram1(W_EFFECT), ram1(W_SPRITE_ON), ram1(W_MODE), code, all, ram1(0xdb89), ram1(0xdb88));
+  if (ram1(W_SPRITE_ON) && !each) {
+    if (ram1(W_MODE)) k = code == 1 ? (all == 1 ? 0 : all == 3 ? 1 : -1) : code == 2 || code == 3 ? code - 2 : code == 4 ? 0 : code == 6 ? 2 : -1;
+    bool one = k >= 0 && k < all && on[k];
+    // (on the one acting itself, MP drained to it: it has stepped forward)
+    const Hd2dSprite *o = one && ram1(0xdb88) == 4 + k ? &v->sprite[v->card_sprite[4 + k]] : NULL;
+    float u, vv;
+    if (o && project(o->x + o->w / 2, v->flat ? 0 : o->rise, o->z + 0.5f, &u, &vv)) at[k][0] = u * w, at[k][1] = vv * h;
+    float x = one ? at[k][0] : mx, y = one ? at[k][1] : my, g = one ? middle[all - 1][k] : FB_W / 2.0f;
+    SDL_RenderTexture(ren, hd2d_fx_tex, NULL, &(SDL_FRect){x - g * s, y - FEET * s, FB_W * s, FB_H * s});
+    return;
+  }
+  // one on each enemy: the picture in as many parts, each over its own
+  for (k = 0; k < all; k++) {
+    float g = middle[all - 1][k], a = k ? (middle[all - 1][k - 1] + g) / 2 : 0, b = k + 1 < all ? (g + middle[all - 1][k + 1]) / 2 : FB_W;
+    float x = on[k] ? at[k][0] : mx + (g - FB_W / 2.0f) * s, y = on[k] ? at[k][1] : my;
+    SDL_RenderTexture(ren, hd2d_fx_tex, &(SDL_FRect){a, 0, b - a, FB_H}, &(SDL_FRect){x + (a - g) * s, y - FEET * s, (b - a) * s, FB_H * s});
+  }
+}
 static void battle_windows(SDL_Renderer *ren, int w, int h) { battle_windows_of(ren, hd2d_scene, hd2d_gl_project, w, h, false); }
 
 // --- party cards: HD-2D's field shows the party on the right, a rounded see-through card for each
@@ -3185,20 +3236,7 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
       else menu_layer(ren, hd2d_scene, game, w, h);
     }
   }
-  if (in_battle && hd2d_scene->fx_any) {
-    // the battle's effect sprites, over the middle of the picture where the battle is
-    if (!hd2d_fx_tex) {
-      hd2d_fx_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
-      if (hd2d_fx_tex) SDL_SetTextureBlendMode(hd2d_fx_tex, SDL_BLENDMODE_BLEND);
-    }
-    if (hd2d_fx_tex) {
-      tex_put(hd2d_fx_tex, NULL, hd2d_scene->fx_rgba, FB_W * 4);
-      SDL_SetTextureScaleMode(hd2d_fx_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
-      float s = battle_ui_scale(h);
-      SDL_FRect d = {w / 2.0f - FB_W / 2.0f * s, h / 2.0f - FB_H / 2.0f * s, FB_W * s, FB_H * s};
-      SDL_RenderTexture(ren, hd2d_fx_tex, NULL, &d);
-    }
-  }
+  if (in_battle && hd2d_scene->fx_any) battle_effect(ren, hd2d_scene, hd2d_gl_project, w, h, settings.smooth);
   return true;
 }
 
@@ -3581,19 +3619,7 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
   }
   if (cards) enemy_plates(ren, v, card_rect, h);
   float bs = battle_ui_scale_of(v, h);
-  if (v->fx_any) {
-    if (!hd2d_fx_tex) {
-      hd2d_fx_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
-      if (hd2d_fx_tex) SDL_SetTextureBlendMode(hd2d_fx_tex, SDL_BLENDMODE_BLEND);
-    }
-    if (hd2d_fx_tex) {
-      tex_put(hd2d_fx_tex, NULL, v->fx_rgba, FB_W * 4);
-      SDL_SetTextureScaleMode(hd2d_fx_tex, SDL_SCALEMODE_NEAREST);
-      // as HD-2D: the game's picture's middle on the display's
-      SDL_FRect d = {w / 2.0f - FB_W / 2.0f * bs, h / 2.0f - FB_H / 2.0f * bs, FB_W * bs, FB_H * bs};
-      SDL_RenderTexture(ren, hd2d_fx_tex, NULL, &d);
-    }
-  }
+  if (v->fx_any) battle_effect(ren, v, flat_project, w, h, false);
   if (v->ui_any) {
     if (!hd2d_ui_tex) {
       hd2d_ui_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);

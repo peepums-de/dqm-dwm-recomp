@@ -728,3 +728,8 @@
   and the minimap along the top. On the PC only for tests: `--touch PIXELS_A_MM[:L,T,R,B]` (cutouts), `--finger FRAME:FINGER:X:Y[:HOLD[:X2:Y2]]`;
   `python tools/check_touch.py --exe FILE` (10 s) presses through it all. `SDL_RENDER_DRIVER=opengl` for hidden runs: with the monitor asleep
   the usual renderer runs a few pictures a second and check_pc.py runs out of time.
+- 12-27 (for v0.3.1): the game's own effect sprites (`fx_rgba`) are placed by `battle_effect` (app.c), both HD displays: the Game Boy's row 96
+  is the enemies' feet, and the effect's place (wBattleEffectPosition $db54, how many $db75) its monster; $2c, and $15 for skill $c5, one on each.
+  The original never draws an effect on the party's side (PickBattleEffectForAction), whoever acts. `DWM_FX_TRACE=1` prints each. HD-2D has its
+  own effect for every action that has one, so there it is only a fallback. Figures behind a bank of the gate floors 0d / 0e (the first gate's)
+  are mirrored in the water again: v0.1.7 had taken it out on a review, the user wants it.

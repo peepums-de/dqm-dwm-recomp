@@ -7041,9 +7041,7 @@ static void build_sprites(Hd2dScene *v, GB *gb, uint8_t lcdc, const SpriteList *
     }
     int wz = water_z[find_root(parent, i)];
     o->refl_dz = wz >= 0 ? fmaxf(wz - o->z, 0.01f) : 0;
-    // (none behind a bank drawn a tile deep, the gate floors' 0d and 0e: a tile away from who it is of, it read
-    // as a second figure in the water; 12-23, round 23)
-    if (wz >= 8 && kind[((wz - 1) / 8) * (v->w / 8) + (int)o->x / 8] == K_BANK && kind[((wz - 8) / 8) * (v->w / 8) + (int)o->x / 8] == K_BANK && rd(gb, W_CUR_MAP_IS_FLOOR)) o->refl_dz = 0;
+    // (12-27: gate floors 0d and 0e, the first gate's, had none behind their banks; the user missed them)
     o->flat = 0;
     o->behind = behind[find_root(parent, i)];
     if (lies[find_root(parent, i)]) {
