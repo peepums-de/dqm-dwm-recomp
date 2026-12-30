@@ -13,7 +13,7 @@ import math, os
 import propmesh
 from tiledump import Dump
 
-WALL, FADE, LOW, GROUND, DEEP = 3, 11, 12, 15, 17        # hd2d.h HD2D_PROP_*
+WALL, FADE, LOW, GROUND, DEEP = 3, 11, 12, 15, 17        # diorama.h DIORAMA_PROP_*
 FLOOR = 0x50
 K = 1.2                      # an upright row's height: seen from 56 degrees above, a row 1 high came out short
 OUT = 48                     # the floor and its steps go on past the picture's bottom edge
@@ -166,7 +166,7 @@ class Half:
                 (xa, za), (xd, zd) = at(k, q0), at(k + 1, q0)
                 self.quad([(xa, y0, za), (xd, y0, zd), (xd, y1, zd), (xa, y1, za)], [(row if k % 2 == 0 else col)(q)] * 4, (0, 0, 1) if k % 2 == 0 else (-1, 0, 0), WALL)
         for q in range(LIP): strip(q, q + 1, 0, q)
-        # the floor between them goes on past the picture's bottom as they do (seen while a message is up: hd2d.h talk)
+        # the floor between them goes on past the picture's bottom as they do (seen while a message is up: diorama.h talk)
         u = 0 if self.right else 64
         for z in range(128, 128 + OUT, 16):
             n = min(16, 128 + OUT - z)

@@ -1,4 +1,4 @@
-# Levels files: where each part of an oblique map (the great tree) stands in HD-2D.
+# Levels files: where each part of an oblique map (the great tree) stands in Diorama.
 #
 #   python tools/tiles/levels.py seed MM      tools/tiles/levels/MM.txt from the game's own data
 #   python tools/tiles/levels.py overlay MM   local/tiles/levels_MM.png: the map, each tile tinted

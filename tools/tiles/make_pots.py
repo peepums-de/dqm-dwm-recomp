@@ -6,7 +6,7 @@
 import math
 import propmesh
 
-PITCH = math.radians(56)     # the game camera (hd2d_gl.c CAM_PITCH_DEG)
+PITCH = math.radians(56)     # the game camera (diorama_gl.c CAM_PITCH_DEG)
 SIN, COS = math.sin(PITCH), math.cos(PITCH)
 # the drawn pot: the first column of each picture row (the same from the right); row 0 is ground
 FIRST = [0, 5, 4, 3, 3, 2, 1, 1, 0, 0, 0, 1, 1, 2, 3, 5]

@@ -10,7 +10,7 @@ import math, os
 import propmesh
 from tiledump import Dump
 
-WALL, GLOW = propmesh.WALL, 2        # hd2d.h HD2D_PROP_*
+WALL, GLOW = propmesh.WALL, 2        # diorama.h DIORAMA_PROP_*
 d = Dump(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../local/tiles/map_09.bin"))
 
 

@@ -3,7 +3,7 @@ and what was saved. Run from the repository's folder; exit 1 on a failure.
   python tools/check_touch.py [--exe FILE] [--state FILE]   (a state in the field)"""
 import argparse, os, subprocess, shutil, sys
 from concurrent.futures import ThreadPoolExecutor
-A=argparse.ArgumentParser(); A.add_argument('--exe',default='build-win/dwm-thor.exe'); A.add_argument('--state',default='local/hd2d/throne.state'); A=A.parse_args()
+A=argparse.ArgumentParser(); A.add_argument('--exe',default='build-win/dwm-thor.exe'); A.add_argument('--state',default='local/diorama/throne.state'); A=A.parse_args()
 EXE=os.path.abspath(A.exe)
 m=16.6; w,H=2400,1080; K=min(m,.46*H/30); e=4*K; u=K
 P=dict(cross=(23*K,H-23*K),a=(w-13*K,H-27*K),b=(w-29*K,H-15*K),ff=(w-e-6*K,e+3.75*K),menu=(w-e-22.5*K,e+3.75*K),gear=(e+4*K,e+4*K),extra=(w-e-6.5*K,H-40.5*K))
@@ -12,7 +12,7 @@ B=dict(less=(x+4*u,y1),more=(x+19.7*u,y1),hide=(x+2*(w3+u)+w3/2,y1),reset=(x+w3/
 def F(t,p,q=None,hold=4,n=1): return ['--finger',f'{t}:{n}:{p[0]:.0f}:{p[1]:.0f}:{hold}'+(f':{q[0]:.0f}:{q[1]:.0f}' if q else '')]
 def run(name,ini,args,end):
     d=f'local/check_touch/{name}'
-    shutil.rmtree(d,ignore_errors=True); os.makedirs(d); open(d+'/settings.ini','w').write('hd2d=2\nstart_screen=0\n'+ini)
+    shutil.rmtree(d,ignore_errors=True); os.makedirs(d); open(d+'/settings.ini','w').write('diorama=2\nstart_screen=0\n'+ini)
     r=subprocess.run([EXE,'local/dwm.gbc','--data',d,'--state',A.state,'--size',f'{w}x{H}','--touch',str(m)]+args+['--shot',f'{end}:{d}/end.png'],capture_output=True,text=True,timeout=60,
        env=dict(os.environ,SDL_AUDIO_DRIVER='dummy',SDL_RENDER_DRIVER='opengl',DWM_HELD_TRACE='1'))
     if r.returncode: print(name,'exit',r.returncode,r.stderr[-300:])

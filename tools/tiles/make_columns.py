@@ -4,7 +4,7 @@
 # and dark at both edges (a round thing), each with a wide lip (its top row and the row above it) over a
 # narrower shaft; they run up out of the picture into the dark. So: a column engaged in the wall, half an
 # ellipse standing out of it, every rib a lip and a shaft, one flat side for each column of the picture so
-# that its pixels stay whole, going on far over the wall and fading out (HD2D_PROP_FADE; cut off at the
+# that its pixels stay whole, going on far over the wall and fading out (DIORAMA_PROP_FADE; cut off at the
 # wall's height they ended under a black lid). Each side's keys differ in the tiles at its feet. Nobody
 # stands on them: tops off, or their height would lift whoever walks by. Run this, then tiles.py header.
 #   python tools/tiles/make_columns.py
@@ -14,7 +14,7 @@ import propmesh
 CX = 16
 LIP, SHAFT = (16.0, 9.0), (15.0, 8.0)      # half its width, how far it stands out of its middle
 BLACK = (0.5, 0.5)
-FADE, GLOW, LOW = 11, 2, 12                      # hd2d.h HD2D_PROP_*
+FADE, GLOW, LOW = 11, 2, 12                      # diorama.h DIORAMA_PROP_*
 # a rib's bands, from its top row down: rows from, to, radii
 BANDS = [(0, 1, LIP), (1, 7, SHAFT), (7, 8, LIP)]
 
@@ -94,7 +94,7 @@ def main():
     for side, foot in (("l", "010 011 012 013"), ("r", "030 011 012 020")):
         write("column_49" + side, "25:0b", ["000 001 002 003"] * 5 + [foot], column(44, 40, 0, 12, 32))
     write("gargoyle_49", "25:0b", ["026 027", "036 037", "028 029", "038 039", "02a 02b", "03a 03b", "02e 02f", "03e 03f"], gargoyle())
-    # (4d's stand on the ground round the terraces, SUNK_H below them; hd2d_scene.c sink_floor)
+    # (4d's stand on the ground round the terraces, SUNK_H below them; diorama_scene.c sink_floor)
     col = column(6, 0, -6, 12, 0)
     write("column_4dl", "25:0e", ["000 001 002 003"] * 2 + ["000 001 --- ---", "000 007 --- ---", "000 007 --- ---", "016 017 --- ---"], col)
     write("column_4dr", "25:0e", ["000 001 002 003", "006 001 002 003", "--- --- 002 003", "--- --- 008 003", "--- --- 008 009", "--- --- 018 019"], col)

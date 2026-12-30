@@ -2,12 +2,12 @@
 # solid stands of 1 px cubes: a round foot, a stem, an arm across it, three cups with a candle each, its
 # flame bright in any light. As cards they were pale lines three pixels wide on stone of the same greys,
 # and their drawn black outline was lost on its black joints (12-22, round 20). The outline is a shell
-# round the stand (hd2d.h HD2D_PROP_RIM). It casts no shadow: on this stone it came out as grey dashes. Every face shows a pixel of the picture.
+# round the stand (diorama.h DIORAMA_PROP_RIM). It casts no shadow: on this stone it came out as grey dashes. Every face shows a pixel of the picture.
 # Run this, then tiles.py header.
 #   python tools/tiles/make_candelabra.py
 import propmesh
 
-GLOW, NO_SHADOW = 2, 9                                    # hd2d.h HD2D_PROP_*
+GLOW, NO_SHADOW = 2, 9                                    # diorama.h DIORAMA_PROP_*
 CREAM, GREY, BLACK = (2, 12), (4, 15), (3, 12)            # pixels of the picture
 CZ = 20                                                   # the foot's middle: the picture's row
 CANDLES = (2, 8, 14)                                      # their columns, as drawn

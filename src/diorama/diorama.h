@@ -1,16 +1,16 @@
 #pragma once
-// HD-2D mode (work in progress): the field drawn as a lit 3D diorama. The map's own pixels are
+// Diorama mode: the field drawn as a lit 3D diorama. The map's own pixels are
 // raised by what the game's collision says each tile is (walls tall, trees domed, water sunk), the
 // sprites stand up as cards, and a tilted camera follows the player with sun shadows, depth of
 // field, bloom and sun glare. Menus and windows the game draws over the field stay flat on top.
 //
 // Rendering only: nothing here changes what the game does. The scene is built on the CPU from the
-// machine after a frame (hd2d_scene.c; the screens of the map around come from the game's own
-// LoadCurrentMapScreen run on a copy of the machine, which is then put back). hd2d_gl.c draws it
+// machine after a frame (diorama_scene.c; the screens of the map around come from the game's own
+// LoadCurrentMapScreen run on a copy of the machine, which is then put back). diorama_gl.c draws it
 // with OpenGL 3.3 / OpenGL ES 3.0 in the context of SDL's renderer. Outside the field, or while the
 // field does something the view can't show (a map change, the area map, a battle starting), the
 // scene build says no and the normal flat picture is shown. A battle is staged on the field where
-// it started, the battlers in two lines as cards that follow the battle's tables (hd2d_scene.c).
+// it started, the battlers in two lines as cards that follow the battle's tables (diorama_scene.c).
 //
 // The renderer comes from the Oracles port's voxel mode (same author, GPL-3.0).
 #include "core/gb.h"
@@ -19,15 +19,15 @@
 #include <stdint.h>
 
 enum {
-  HD2D_MAX_W = 640, HD2D_MAX_H = 512,       // a map is at most 4 x 4 screens of 160 x 128
-  HD2D_VOID = -128,                         // a height: nothing there (outside the map)
-  HD2D_SPRITES_MAX = 400,                   // the field's 40 and the other screens' people (hd2d/world.h)
-  HD2D_ATLAS_W = 256, HD2D_ATLAS_H = 256,
-  HD2D_FOLIAGE_MAX = 1024,
-  HD2D_HEAPS_MAX = (HD2D_MAX_W / 16) * (HD2D_MAX_H / 16),
-  HD2D_SIDE_PATS = 48,                      // the pieces of front a room's side walls show
-  HD2D_FLAT_SPRITES_MAX = 640,              // HD Enhanced: the field's 40 and every ghost screen's
-  HD2D_FLAT_ATLAS_W = 256, HD2D_FLAT_ATLAS_H = 320,
+  DIORAMA_MAX_W = 640, DIORAMA_MAX_H = 512,       // a map is at most 4 x 4 screens of 160 x 128
+  DIORAMA_VOID = -128,                         // a height: nothing there (outside the map)
+  DIORAMA_SPRITES_MAX = 400,                   // the field's 40 and the other screens' people (diorama/world.h)
+  DIORAMA_ATLAS_W = 256, DIORAMA_ATLAS_H = 256,
+  DIORAMA_FOLIAGE_MAX = 1024,
+  DIORAMA_HEAPS_MAX = (DIORAMA_MAX_W / 16) * (DIORAMA_MAX_H / 16),
+  DIORAMA_SIDE_PATS = 48,                      // the pieces of front a room's side walls show
+  DIORAMA_FLAT_SPRITES_MAX = 640,              // HD Enhanced: the field's 40 and every ghost screen's
+  DIORAMA_FLAT_ATLAS_W = 256, DIORAMA_FLAT_ATLAS_H = 320,
 };
 
 // HD Enhanced: a sprite as the Game Boy draws it, on the map. Drawn in order, the last on top.
@@ -37,20 +37,20 @@ typedef struct {
   uint8_t behind;               // OAM priority: under the background's colours 1 to 3
   int8_t member;                // a member of the party (0 the player), -1 anyone else
   uint16_t ax, ay;              // its picture in flat_atlas
-} Hd2dFlatSprite;
+} DioramaFlatSprite;
 
 // materials, in the alpha of the plane's colours
-enum { HD2D_UNDER_DEEP = -32768, HD2D_UNDER_NONE = 32767 };
-enum { HD2D_MAT_PLAIN = 255, HD2D_MAT_WATER = 128, HD2D_MAT_LEAVES = 192, HD2D_MAT_SKY = 64, HD2D_MAT_OPEN = 80 /* a hole the cave behind shows through (Hd2dScene.wall_rows) */,
-       HD2D_MAT_MIST = 232,     // mist on a face: 232 + how much (0..15) the game drew there
-       HD2D_MAT_DECK = 250,     // plain, but not the trunk's bark (an oblique map's planks, rims, doors,
+enum { DIORAMA_UNDER_DEEP = -32768, DIORAMA_UNDER_NONE = 32767 };
+enum { DIORAMA_MAT_PLAIN = 255, DIORAMA_MAT_WATER = 128, DIORAMA_MAT_LEAVES = 192, DIORAMA_MAT_SKY = 64, DIORAMA_MAT_OPEN = 80 /* a hole the cave behind shows through (DioramaScene.wall_rows) */,
+       DIORAMA_MAT_MIST = 232,     // mist on a face: 232 + how much (0..15) the game drew there
+       DIORAMA_MAT_DECK = 250,     // plain, but not the trunk's bark (an oblique map's planks, rims, doors,
                                 // signs, ladders): below the picture the trunk goes on only in bark
-       HD2D_MAT_DECK_LIT = 251,     // a deck's: planks drawn on a wall that the game walks on (a nub
+       DIORAMA_MAT_DECK_LIT = 251,     // a deck's: planks drawn on a wall that the game walks on (a nub
                                     // under a deck's front): every pixel lit as the deck
-       HD2D_MAT_GLOW = 254,     // plain, in its own colours in the shade too (materials.txt flat.glow)
-       HD2D_MAT_STEP = 252 };       // plain, a dais's low steps: they throw no shadow on each other
-#define HD2D_MAT_LEDGE 251     // plain, in a room: a wall's top right in front of a higher one's step: no shade on it (HD2D_MAT_DECK_LIT is an oblique map's)
-#define HD2D_MAT_RAMP 253      // plain, a wall's top that climbs in steps a pixel high (upright_walls): all of it lit as a top
+       DIORAMA_MAT_GLOW = 254,     // plain, in its own colours in the shade too (materials.txt flat.glow)
+       DIORAMA_MAT_STEP = 252 };       // plain, a dais's low steps: they throw no shadow on each other
+#define DIORAMA_MAT_LEDGE 251     // plain, in a room: a wall's top right in front of a higher one's step: no shade on it (DIORAMA_MAT_DECK_LIT is an oblique map's)
+#define DIORAMA_MAT_RAMP 253      // plain, a wall's top that climbs in steps a pixel high (upright_walls): all of it lit as a top
 
 typedef struct {
   float x, z;                   // plane position of the card's bottom-left corner (map pixels)
@@ -76,43 +76,43 @@ typedef struct {
   // drawn over the floor's own swirl (tiles of material flat); z is then its bottom row, lift 0
   float flat;
   bool behind;                  // right behind a wall: its legs are behind the wall, showing faintly through it
-} Hd2dSprite;
+} DioramaSprite;
 
-enum { HD2D_HEAP_DRUM = 2, HD2D_HEAP_PEAK = 3 };
+enum { DIORAMA_HEAP_DRUM = 2, DIORAMA_HEAP_PEAK = 3 };
 
 typedef struct {
   // HD Enhanced (set by the caller): the map flat, as the Game Boy draws it, the whole of it at
   // once: rgba is then the map's own colours, flat_flag per pixel what it does to sprites, and the
-  // figures (the field's and the ghost screens', hd2d/world.h) are flat_sprite. No heights.
+  // figures (the field's and the ghost screens', diorama/world.h) are flat_sprite. No heights.
   bool flat;
-  uint8_t flat_flag[HD2D_MAX_W * HD2D_MAX_H];  // bit 0 not the tile's colour 0; bit 1 the tile is over sprites
+  uint8_t flat_flag[DIORAMA_MAX_W * DIORAMA_MAX_H];  // bit 0 not the tile's colour 0; bit 1 the tile is over sprites
   bool flat_bg_master;          // LCDC bit 0: with it off sprites are over everything
   int flat_sprites;
-  Hd2dFlatSprite flat_sprite[HD2D_FLAT_SPRITES_MAX];
-  uint32_t flat_atlas[HD2D_FLAT_ATLAS_W * HD2D_FLAT_ATLAS_H];
+  DioramaFlatSprite flat_sprite[DIORAMA_FLAT_SPRITES_MAX];
+  uint32_t flat_atlas[DIORAMA_FLAT_ATLAS_W * DIORAMA_FLAT_ATLAS_H];
   // (set by the caller) how far the picture's moment is behind the last game frame, 0..1 of a frame: the player, the
   // party and the camera are drawn there (fast forward at x1.5: two game frames and one by turns)
   float lag;
   int w, h;                     // the plane: the whole map, in pixels
-  int16_t height[HD2D_MAX_W * HD2D_MAX_H];     // per pixel, HD2D_VOID where none
+  int16_t height[DIORAMA_MAX_W * DIORAMA_MAX_H];     // per pixel, DIORAMA_VOID where none
   // oblique (a tileset with face tiles, materials.txt): the map is built as the artist drew it, a
   // point at height y on ground row z showing the picture's row z - y: faces (cliffs, a wall's
   // front) stand up, the ledges above them are lifted by their height. height[] is then over the
   // ground's rows, and lift[] gives each picture pixel's height (its ground row is its row + lift)
   bool oblique;
   bool room;     // a room's tileset (materials.txt `room`): its walls stand upright (upright_walls)
-  int16_t lift[HD2D_MAX_W * HD2D_MAX_H];
-  uint32_t rgba[HD2D_MAX_W * HD2D_MAX_H];      // per pixel, R G B and material bytes in memory order
+  int16_t lift[DIORAMA_MAX_W * DIORAMA_MAX_H];
+  uint32_t rgba[DIORAMA_MAX_W * DIORAMA_MAX_H];      // per pixel, R G B and material bytes in memory order
   uint32_t heights_version;     // changes whenever height[] was rebuilt
   uint32_t colours_version;     // changes whenever rgba[] changed
   int sprites;
-  Hd2dSprite sprite[HD2D_SPRITES_MAX];
-  uint32_t atlas[HD2D_ATLAS_W * HD2D_ATLAS_H];  // the sprites' pixels, alpha 0 where clear
+  DioramaSprite sprite[DIORAMA_SPRITES_MAX];
+  uint32_t atlas[DIORAMA_ATLAS_W * DIORAMA_ATLAS_H];  // the sprites' pixels, alpha 0 where clear
   // walkable bushes, stood up as cards you walk through: each a 16 x 16 block (its top-left), its
   // picture in foliage_rgba (alpha 0 where the ground showed); the ground under it is paved
   int foliage;
-  struct { int16_t x, z; } foliage_at[HD2D_FOLIAGE_MAX];
-  uint32_t foliage_rgba[HD2D_MAX_W * HD2D_MAX_H];
+  struct { int16_t x, z; } foliage_at[DIORAMA_FOLIAGE_MAX];
+  uint32_t foliage_rgba[DIORAMA_MAX_W * DIORAMA_MAX_H];
   uint32_t foliage_version;
   // furniture whose front the game draws in the row in front of it (a table: a post at each end,
   // the panel between walkable): that row, x0..x1 along the edge at z (map pixels), stands up as
@@ -120,7 +120,7 @@ typedef struct {
   // paved with the ground in front
   int fronts;
   struct { int16_t x0, x1, z; bool out; } front[16];   // out: a wall's outer face over the open sky (sky.face)
-  // standing furniture (materials.h HD2D_TM_STAND: a bookshelf, a chest of drawers, a pillar): a
+  // standing furniture (materials.h DIORAMA_TM_STAND: a bookshelf, a chest of drawers, a pillar): a
   // column of its tiles, x0..x1, rows z - h .. z, is one picture drawn upright on the front face of a
   // box h tall and a tile deep at its foot (its picture in foliage_rgba); its top shows the
   // picture's top rows, the ground behind it is paved
@@ -129,15 +129,15 @@ typedef struct {
   // pixels tall; the wall keeps its shape, its front (h, the wall's height) shows the picture
   // upright, squeezed when taller, and its top the wall's row above the picture. 0: furniture.
   struct { int16_t x0, x1, z, h, inset, top; } stand[256];   // top: rows of the picture its top shows
-  // small things stood up (materials.h HD2D_TM_CARD: a brazier and its flame, a jar, a statue, a
+  // small things stood up (materials.h DIORAMA_TM_CARD: a brazier and its flame, a jar, a statue, a
   // pillar): a column of card tiles, x0..x1, rows z - h .. z, stands at its foot facing the camera
   // as the figures do, its picture in foliage_rgba (clear where the room showed round it); the
   // ground there is the ground beside it, picture and height
   int cards;
   struct { int16_t x0, x1, z, h, rise, side; bool no_shadow; int8_t back, cut_y, cut_n; } card[192];   // rise: the floor it stands on; side: the x its ground copies; no_shadow: on a floor too dark to show one; back: rows it stands behind its foot; cut_y, cut_n: rows of its picture left out (from cut_y down)
-  // props (materials.h hd2d_props: furniture modelled in Big Baba Asset Studio over its picture):
+  // props (materials.h diorama_props: furniture modelled in Big Baba Asset Studio over its picture):
   // each where its picture is on the map, x, z its top-left, w, h its size (map pixels), id its
-  // mesh (hd2d_prop_mesh); its picture in foliage_rgba (alpha 0 where the background is cut away),
+  // mesh (diorama_prop_mesh); its picture in foliage_rgba (alpha 0 where the background is cut away),
   // the ground under it level. props_version changes when they do
   int props;
   struct { int16_t x, z, w, h, id; } prop[256];
@@ -149,22 +149,23 @@ typedef struct {
   uint32_t chest_version, chest_rgb[16];
   bool bare;                    // the map's ground is a hollow in a prop's picture (08's roots): nothing under or round it, no sides
   // a gate floor's walls that are things standing in rows (materials.txt gate=, 12-23, round 23): a 16 x 16
-  // block each (its top-left), a round column (form HD2D_HEAP_DRUM: its top's picture at tx, tz, its shaft's
-  // at fx, fz) or two peaks of a mountain (HD2D_HEAP_PEAK), their pictures in foliage_rgba; inner: more of the
+  // block each (its top-left), a round column (form DIORAMA_HEAP_DRUM: its top's picture at tx, tz, its shaft's
+  // at fx, fz) or two peaks of a mountain (DIORAMA_HEAP_PEAK), their pictures in foliage_rgba; inner: more of the
   // same in front of it and to both sides, only its top shows. props_version changes when they do
   int heaps;
-  struct { int16_t x, z, tx, tz, fx, fz; uint8_t form, kind, tall; bool inner; } heap[HD2D_HEAPS_MAX];
+  struct { int16_t x, z, tx, tz, fx, fz; uint8_t form, kind, tall; bool inner; } heap[DIORAMA_HEAPS_MAX];
   // dirt mounds (an orange-brown blob in a walkable block) rise as domes you walk through: each a
   // 16 x 16 block (its top-left), mound_h its pixels' heights (16ths of a pixel); their pictures
   // are in foliage_rgba too (a figure standing in one has its feet in it). mounds_version changes
   // when they do
   int mounds;
-  struct { int16_t x, z; } mound_at[HD2D_FOLIAGE_MAX];
-  uint8_t mound_h[HD2D_FOLIAGE_MAX][256];
+  struct { int16_t x, z; } mound_at[DIORAMA_FOLIAGE_MAX];
+  uint8_t mound_h[DIORAMA_FOLIAGE_MAX][256];
   uint32_t mounds_version;
   float focus_x, focus_z;       // where the camera looks (map pixels), eased after the player
-  float talk;                   // 0 to 1: a message is up in 45's palace, whose view goes down for it (hd2d_gl.c; 12-23, round 23)
+  float talk;                   // 0 to 1: a message is up in 45's palace, whose view goes down for it (diorama_gl.c; 12-23, round 23)
   float player_x, player_z;     // the player's feet
+  float staged;                 // 0..1: a script plays its scene on the game's own screen, the camera keeps to it
   float sharp_z;                // the row the depth of field is sharp at: the player's, a scene's middle in a script
   bool crowded;                 // an arena with its crowd (52, 5d): the message window stays below, clear of the people
   float glow;                   // how much of the bloom and the sun's glare (0 or 1: all of it)
@@ -211,32 +212,32 @@ typedef struct {
   int upper, upper_z, upper_a, upper_b;   // a room whose upper half is a storey higher (raise_upper, 12's library): by
                  // how much, the row its front wall's face stands on, its stairs' first row and the one after their
                  // last; `lift` is then each cell's floor, `height` what stands on it; 0 none
-  uint8_t upper_stair[HD2D_MAX_W / 8];   // the stairs' tile columns
+  uint8_t upper_stair[DIORAMA_MAX_W / 8];   // the stairs' tile columns
   bool warm;     // the shade on the ground is warm (materials.txt shade=warm: 33's sand)
   bool sea;      // its water goes on all round the map, out to the view's edges (materials.txt place=sea: 46's throne)
   float sea_rgb[3];   // and that water's colour, the mean of what the game draws
   int wall_rows; // the picture's top rows that are back wall from side to side (4e's cave): the cave is on
                  // one plane behind it all, its picture in foliage_rgba (cave_wall), again past its edges (round 20); 0 none
   int back_wall; // an oblique map: the plane (map row) its back wall stands on (levels role w), -1 none
-  int16_t side_low[HD2D_MAX_W * HD2D_MAX_H];   // lobed: how far down the wall at the ground's side goes in each cell, 0 as under
-  uint8_t trunk[HD2D_MAX_W];   // an oblique map: 1 where the picture's bottom row is the trunk's bark
+  int16_t side_low[DIORAMA_MAX_W * DIORAMA_MAX_H];   // lobed: how far down the wall at the ground's side goes in each cell, 0 as under
+  uint8_t trunk[DIORAMA_MAX_W];   // an oblique map: 1 where the picture's bottom row is the trunk's bark
                                // (its walls over open sky go on down below the picture there)
-  uint8_t step[HD2D_MAX_W * HD2D_MAX_H];    // an oblique map: 1 where a cell's height is a face's (a
+  uint8_t step[DIORAMA_MAX_W * DIORAMA_MAX_H];    // an oblique map: 1 where a cell's height is a face's (a
                                // leaning face is a staircase of tiny tops: lit as the face, not as floor)
-  int16_t under[HD2D_MAX_W * HD2D_MAX_H];   // an oblique map: per ground cell the lowest point anything
+  int16_t under[DIORAMA_MAX_W * DIORAMA_MAX_H];   // an oblique map: per ground cell the lowest point anything
                                // standing or hanging there reaches (a wall over open sky stops there,
-                               // not at the map's floor); HD2D_UNDER_DEEP where that is the picture's
-                               // bottom row of the trunk (it goes on down); HD2D_UNDER_NONE nothing
+                               // not at the map's floor); DIORAMA_UNDER_DEEP where that is the picture's
+                               // bottom row of the trunk (it goes on down); DIORAMA_UNDER_NONE nothing
   // a room's walls (12-22, round 20): what the faces pointing right (0) and left (1) of a wall's tile
   // show, 1 + a pattern's number, 0 the pixel at their edge drawn down: a piece of the same wall's
   // front, w wide, its rows z - h .. z the right way up, over and over along the wall (in foliage_rgba
   // where facade, else in rgba)
-  uint8_t side[2][(HD2D_MAX_W / 8) * (HD2D_MAX_H / 8)];
+  uint8_t side[2][(DIORAMA_MAX_W / 8) * (DIORAMA_MAX_H / 8)];
   int side_pats;
-  struct { int16_t x, z, w, h; bool facade; } side_pat[HD2D_SIDE_PATS];
+  struct { int16_t x, z, w, h; bool facade; } side_pat[DIORAMA_SIDE_PATS];
   // a hedge over its own trunks (12-22, round 20): how high its underside hangs over the open ground at
   // its edge (0 solid to the ground), and the plain floor block shown there (its top-left)
-  uint8_t hang[HD2D_MAX_W * HD2D_MAX_H];
+  uint8_t hang[DIORAMA_MAX_W * DIORAMA_MAX_H];
   // moat: how deep the ground round an oblique map's platform lies (44's lava, 4b's swamp: one sheet,
   // step 7 where the picture doesn't draw it: the block at hang_x, hang_z again); 0: none
   int moat;
@@ -246,29 +247,29 @@ typedef struct {
   bool plain;    // its faces keep the drawing's own colours in the shade (materials.txt shade=none: 4c; round 23)
   int head;      // how much further up the map the field's camera looks (materials.txt head=N: 48's boss; round 23)
   int16_t lava[24][2], spike[2];
-  uint8_t dusk[HD2D_MAX_W * HD2D_MAX_H];   // the shade between its trees on the ground, 255 deepest; in a room: how warm the shade on its cream floor is
+  uint8_t dusk[DIORAMA_MAX_W * DIORAMA_MAX_H];   // the shade between its trees on the ground, 255 deepest; in a room: how warm the shade on its cream floor is
   bool hangs;
   int hang_x, hang_z;
   int lboxes;
 // a ladder box that is a rung (wide and at most 3 rows), not a rail
-#define HD2D_LBOX_RUNG(b) ((b)->x1 - (b)->x0 >= 3 && (b)->r1 - (b)->r0 <= 2)
+#define DIORAMA_LBOX_RUNG(b) ((b)->x1 - (b)->x0 >= 3 && (b)->r1 - (b)->r0 <= 2)
   struct { int16_t x0, x1, r0, r1, p; uint32_t rgb; } lbox[4096];
   bool has_sky;                      // the map has open sky (materials.txt "sky"): sky[] is its colour, past the map too
   float sky[3];
   int16_t sky_x, sky_z;              // a room's sky that is a pattern (47's stripes): a 16 x 16 block of it, drawn all round; sky_x -1: none
   int16_t sky_h;                     // over 0: a sky that changes down the picture (3e's sunset): 16 columns from sky_x, this many rows, going on to both sides at the room's level
-  float red_floor;                        // a room's red or orange floor, 0 to 1: its shade is warm (hd2d_gl.c)
+  float red_floor;                        // a room's red or orange floor, 0 to 1: its shade is warm (diorama_gl.c)
   bool sky_rows;                // an island in the sky (role fringe): the air's colour at each tile row of the
-  float sky_row[HD2D_MAX_H / 8][3];   // picture (04: deep blue at the top, cyan, then a bank of cloud)
+  float sky_row[DIORAMA_MAX_H / 8][3];   // picture (04: deep blue at the top, cyan, then a bank of cloud)
   // an island's clouds as the game draws them (sky_rows): how much cloud each picture pixel's air has,
-  // softened, and going on behind the island; drawn behind it all (hd2d_gl.c, bank_fs; round 20)
-  uint8_t bank[HD2D_MAX_W * HD2D_MAX_H];
+  // softened, and going on behind the island; drawn behind it all (diorama_gl.c, bank_fs; round 20)
+  uint8_t bank[DIORAMA_MAX_W * DIORAMA_MAX_H];
   float bank_rgb[3];            // their colour, a tone under white
   int bank_version;             // counts up with each one made
   bool endless;                 // the whole map is one floor tile over and over (5e, all white): the floor goes on out of sight (round 23)
   // far scenery (tools/tiles/far.txt: 4a's plain and mountains, 3a's clouds and trees): a strip of the game's own
   // tiles, far_w x far_h pixels (far_w 0: none), upright behind it all over and over to both sides; its first row
-  // stands at the map's row far_top, its last far_loop rows go on below it (hd2d_gl.c, far_fs; round 23)
+  // stands at the map's row far_top, its last far_loop rows go on below it (diorama_gl.c, far_fs; round 23)
   int far_w, far_h, far_top, far_loop;
   uint32_t far_rgba[256 * 128];
   int far_version;              // counts up with each one made
@@ -297,82 +298,88 @@ typedef struct {
   struct { uint8_t x0, y0, x1, y1; } ui_rect[8];
   uint8_t fx_rgba[160 * 144 * 4];
   bool fx_any;
-  // HD Enhanced: a battle, staged flat as HD-2D's (the field's map, the battlers as cards, the
+  // HD Enhanced: a battle, staged flat as Diorama's (the field's map, the battlers as cards, the
   // battle's windows); flat_cam_x, flat_cam_z: the map point the camera centres on
   bool flat_battle;
   float flat_cam_x, flat_cam_z;
   int8_t card_sprite[8];   // in a battle: each battle slot's card in sprite[] (-1 none)
   bool ally_on[3];
   float ally_x[3], ally_z[3], ally_top[3];
-} Hd2dScene;
+} DioramaScene;
 
 // The colour of a Game Boy Color colour on screen (the app's screen filter).
-typedef void (*Hd2dColour)(uint16_t c, uint8_t out[3]);
+typedef void (*DioramaColour)(uint16_t c, uint8_t out[3]);
 
-// Builds this frame's scene from the machine: HD2D_BUILT; HD2D_HELD in a transition (a map change,
+// Builds this frame's scene from the machine: DIORAMA_BUILT; DIORAMA_HELD in a transition (a map change,
 // a warp, a battle starting, the screen off): the last scene again, with the game's fade (and a
-// battle's crumble); HD2D_NONE when the frame is not field play the view can show. It may run the
+// battle's crumble); DIORAMA_NONE when the frame is not field play the view can show. It may run the
 // game's code on the machine and put it back exactly as it was. v is large: keep one, static or on
 // the heap.
-enum { HD2D_NONE, HD2D_BUILT, HD2D_HELD };
-int hd2d_scene_build(Hd2dScene *v, GB *gb, Hd2dColour colour);
-void hd2d_scene_frame(GB *gb);   // after every game frame, also one that gets no picture: where the party walks
+enum { DIORAMA_NONE, DIORAMA_BUILT, DIORAMA_HELD };
+int diorama_scene_build(DioramaScene *v, GB *gb, DioramaColour colour);
+void diorama_scene_frame(GB *gb);   // after every game frame, also one that gets no picture: where the party walks
 // Forget the cached map (after a state load or reset the next build reloads it anyway; this is
 // for when the screen filter changes).
-void hd2d_scene_invalidate(void);
+void diorama_scene_invalidate(void);
 // What the scene made of the 16 x 16 block at map pixel (x, z) and around it, as text for a flag
 // report: the map, the block's tiles and attributes, the collision threshold, the kind and heights
 // it became, its neighbours, the sprite cards near it. Uses the last scene built.
-void hd2d_scene_describe(const Hd2dScene *v, int x, int z, char *out, size_t size);
+void diorama_scene_describe(const DioramaScene *v, int x, int z, char *out, size_t size);
 // Research (tools/tiles): the cached map's screens (tile numbers, attributes, palettes), its map
 // record (tileset, threshold), both video memory banks, and each tile's kind and the mound blocks
 // the scene made of them, to path. Uses the last scene built (v).
-bool hd2d_scene_tiles_dump(const Hd2dScene *v, GB *gb, const char *path);
+bool diorama_scene_tiles_dump(const DioramaScene *v, GB *gb, const char *path);
 
 // A prop's mesh (materials.h, from tools/tiles/models/*.dwm.json): triangles, three vertices each,
 // in map pixels from its picture's top-left (x across, y up, z down the picture), each with the
 // pixel of the picture it shows (u, v from the same corner; u < 0: none, its own colour rgb,
-// 0xRRGGBB) and its normal. One with a pixel says in rgb how it is lit: HD2D_PROP_FLAME only its
-// flame's pixels (the hand mask's glowing ones), bright in any light, no shadow; HD2D_PROP_GLOW bright, none too;
-// HD2D_PROP_WALL as a room's upright wall (in shade it keeps most of its colour); HD2D_PROP_FIGURE evenly,
-// as the figures are, never in its own shadow; HD2D_PROP_RIM is a black outline: a shell round the thing,
+// 0xRRGGBB) and its normal. One with a pixel says in rgb how it is lit: DIORAMA_PROP_FLAME only its
+// flame's pixels (the hand mask's glowing ones), bright in any light, no shadow; DIORAMA_PROP_GLOW bright, none too;
+// DIORAMA_PROP_WALL as a room's upright wall (in shade it keeps most of its colour); DIORAMA_PROP_FIGURE evenly,
+// as the figures are, never in its own shadow; DIORAMA_PROP_RIM is a black outline: a shell round the thing,
 // drawn only where it faces away from the camera, so it shows just past the thing's edge from anywhere, and
-// throws no shadow; HD2D_PROP_WARM and the two after it a wall in a fire's light, a third, two thirds or
-// all of it; HD2D_PROP_OPEN a wall that throws no shadow into its room (08's roots); HD2D_PROP_FADE a wall that goes
+// throws no shadow; DIORAMA_PROP_WARM and the two after it a wall in a fire's light, a third, two thirds or
+// all of it; DIORAMA_PROP_OPEN a wall that throws no shadow into its room (08's roots); DIORAMA_PROP_FADE a wall that goes
 // up into the dark, all of it from 40 to 88 high, and throws no longer a shadow than the walls (49's columns);
-// HD2D_PROP_LOW a wall whose shadow is cast by its lowest 24 only (3f's house); HD2D_PROP_SHADE one as _OPEN, its
-// front in the shade (the back of 08's throne); HD2D_PROP_CLOTH as furniture, its u, v a pixel of the ground's
-// picture (rgba), where an arena's stands have the pattern of their seats (hd2d_scene.c crowd_colours); HD2D_PROP_GROUND the same, lit as the floor beside it (52's sand under its front wall); HD2D_PROP_DEEP a wall that goes down into the clouds (45's columns under its floor); else as furniture. n: how many vertices; NULL for an id there is none of.
-enum { HD2D_PROP_FLAME = 1, HD2D_PROP_GLOW = 2, HD2D_PROP_WALL = 3, HD2D_PROP_FIGURE = 4, HD2D_PROP_RIM = 5, HD2D_PROP_WARM = 6,
-       HD2D_PROP_NO_SHADOW = 9, HD2D_PROP_OPEN = 10, HD2D_PROP_FADE = 11, HD2D_PROP_LOW = 12, HD2D_PROP_SHADE = 13, HD2D_PROP_CLOTH = 14, HD2D_PROP_GROUND = 15,
-       HD2D_PROP_ROCK = 16 /* as _FIGURE, lighter on the side to the sun: Hd2dScene.heap */, HD2D_PROP_DEEP = 17 };   // as HD2D_PROP_FIGURE, casting none (4f's candelabra: dashes on its dark stone; 12-22 round 20)
-typedef struct { float x, y, z, u, v, nx, ny, nz; uint32_t rgb; } Hd2dPropVert;
-const Hd2dPropVert *hd2d_prop_mesh(int id, int *n);
-enum { HD2D_CHEST_COLOUR = 0x1000000 };   // added to a vertex's rgb: it is a number of Hd2dScene.chest_rgb
-int hd2d_chest_prop(bool open);    // the chest's mesh
-bool hd2d_prop_stood_on(int id);   // whether a figure stands on it (its json's "tops")
-// how high the ground under a picture pixel is (Hd2dScene.oblique; 0 on other maps)
-float hd2d_lift_at(const Hd2dScene *v, float x, float z);
-float hd2d_floor_at(const Hd2dScene *v, float x, float z);   // a room's upper floor (Hd2dScene.upper) under a figure, and for the camera
-float hd2d_floor_view(const Hd2dScene *v, float z);
+// DIORAMA_PROP_LOW a wall whose shadow is cast by its lowest 24 only (3f's house); DIORAMA_PROP_SHADE one as _OPEN, its
+// front in the shade (the back of 08's throne); DIORAMA_PROP_CLOTH as furniture, its u, v a pixel of the ground's
+// picture (rgba), where an arena's stands have the pattern of their seats (diorama_scene.c crowd_colours); DIORAMA_PROP_GROUND the same, lit as the floor beside it (52's sand under its front wall); DIORAMA_PROP_DEEP a wall that goes down into the clouds (45's columns under its floor); else as furniture. n: how many vertices; NULL for an id there is none of.
+enum { DIORAMA_PROP_FLAME = 1, DIORAMA_PROP_GLOW = 2, DIORAMA_PROP_WALL = 3, DIORAMA_PROP_FIGURE = 4, DIORAMA_PROP_RIM = 5, DIORAMA_PROP_WARM = 6,
+       DIORAMA_PROP_NO_SHADOW = 9, DIORAMA_PROP_OPEN = 10, DIORAMA_PROP_FADE = 11, DIORAMA_PROP_LOW = 12, DIORAMA_PROP_SHADE = 13, DIORAMA_PROP_CLOTH = 14, DIORAMA_PROP_GROUND = 15,
+       DIORAMA_PROP_ROCK = 16 /* as _FIGURE, lighter on the side to the sun: DioramaScene.heap */, DIORAMA_PROP_DEEP = 17 };   // as DIORAMA_PROP_FIGURE, casting none (4f's candelabra: dashes on its dark stone; 12-22 round 20)
+typedef struct { float x, y, z, u, v, nx, ny, nz; uint32_t rgb; } DioramaPropVert;
+const DioramaPropVert *diorama_prop_mesh(int id, int *n);
+enum { DIORAMA_CHEST_COLOUR = 0x1000000 };   // added to a vertex's rgb: it is a number of DioramaScene.chest_rgb
+int diorama_chest_prop(bool open);    // the chest's mesh
+bool diorama_prop_stood_on(int id);   // whether a figure stands on it (its json's "tops")
+// how high the ground under a picture pixel is (DioramaScene.oblique; 0 on other maps)
+float diorama_lift_at(const DioramaScene *v, float x, float z);
+float diorama_floor_at(const DioramaScene *v, float x, float z);   // a room's upper floor (DioramaScene.upper) under a figure, and for the camera
+float diorama_floor_view(const DioramaScene *v, float z);
 
-// --- drawing (hd2d_gl.c) ---
+// --- drawing (diorama_gl.c) ---
 
 // Whether the current GL context can draw the view (GL 3.3 / GLES 3.0). Checked once.
-bool hd2d_gl_ready(void);
+bool diorama_gl_ready(void);
+// the player's choices for this display (Settings, under DISPLAY), set before each diorama_gl_draw
+enum { DIORAMA_FULL, DIORAMA_LIGHT };                            // detail: diorama_gl.c says what Light leaves out
+enum { DIORAMA_BLUR_OFF, DIORAMA_BLUR_SOFT, DIORAMA_BLUR_FULL };  // the miniature's blur in front of and behind the player
+enum { DIORAMA_NEAR, DIORAMA_STANDARD, DIORAMA_FAR };            // how far off the field's camera is (battles: always the same)
+typedef struct { int detail, blur, distance; } DioramaLook;
+extern DioramaLook diorama_look;
 // Draws the scene into the bound framebuffer's rectangle (x, y, w, h in pixels, y from the top of a
 // framebuffer fb_h tall) and puts back the GL state SDL's renderer relies on.
-typedef struct { bool on; float bloom; int over, nan; } Hd2dProbe;   // tests (app.c --flicker)
-extern Hd2dProbe hd2d_gl_probe;
-bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h);
+typedef struct { bool on; float bloom; int over, nan; } DioramaProbe;   // tests (app.c --flicker)
+extern DioramaProbe diorama_gl_probe;
+bool diorama_gl_draw(const DioramaScene *v, int x, int y, int w, int h, int fb_h);
 // Where a point of the plane (map pixels, y up) was on the last picture drawn: 0..1 across and
 // down the rectangle. False before anything was drawn or behind the camera.
-bool hd2d_gl_project(float x, float y, float z, float *u, float *v);
-// HD-2D's battle camera for scene v in a w x h picture (no GL needed): view-projection, camera up
-void hd2d_battle_camera(const Hd2dScene *v, int w, int h, float vp[16], float up[3]);
-void hd2d_gl_shutdown(void);
+bool diorama_gl_project(float x, float y, float z, float *u, float *v);
+// Diorama's battle camera for scene v in a w x h picture (no GL needed): view-projection, camera up
+void diorama_battle_camera(const DioramaScene *v, int w, int h, float vp[16], float up[3]);
+void diorama_gl_shutdown(void);
 
 // HD menus (style_ui): 1 the game's windows as panels with the field showing through, 0 its own
 // picture of them (cream). Set by the app (settings.menus).
-extern int hd2d_ui_style;
-extern int hd2d_ui_light;
+extern int diorama_ui_style;
+extern int diorama_ui_light;

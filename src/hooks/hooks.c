@@ -633,7 +633,7 @@ static GB *c_gb;
 static int c_idx;
 static bool c_done, c_on_stack, c_ready;
 bool hook_c_parked;                // a C call waits on the C stack for the next frame
-static int c_suppress;                // gb_call (HD-2D's map reads) runs C on the host's stack
+static int c_suppress;                // gb_call (Diorama's map reads) runs C on the host's stack
 uint64_t hook_frame_end = UINT64_MAX; // gb_run_frame's time limit for the current frame
 static bool hook_finish(GB *gb, int idx);
 

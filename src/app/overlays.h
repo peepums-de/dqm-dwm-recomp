@@ -41,7 +41,7 @@ static bool minimap_shown(void) {
   if (!ram1(W_SCRIPT_FLAGS)) since = 0;
   else if (!since) since = now;
   if (since && now >= since + 8) return false;
-  return !scene_drawn || !hd2d_scene || (hd2d_scene->battle <= 0 && hd2d_scene->crumble <= 0);
+  return !scene_drawn || !diorama_scene || (diorama_scene->battle <= 0 && diorama_scene->crumble <= 0);
 }
 
 static float overlay_unit(int h) { return h / 220.0f * 0.66f; }        // the party cards' measure

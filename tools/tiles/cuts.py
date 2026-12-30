@@ -9,10 +9,10 @@
 #       each mask row, the picture's row (0 darkest .. 3 lightest colour). tiles.py header embeds them;
 #       ("alone" after the tile numbers: a card of it ends where another thing's tiles begin, as 3f's
 #       fires over trees; not for a pillar whose pieces have a mask each)
-#       a card whose every tile has a mask is cut by them (hd2d_scene.c, the way "mask").
+#       a card whose every tile has a mask is cut by them (diorama_scene.c, the way "mask").
 #       Needs local/scenes/cuts/MM_*.png.cuts (the first form, run on one of the map's screens).
 #
-# Runs the port hidden on STATE with DWM_CARD_CUTS (hd2d_scene.c writes the picture and the seven cuts
+# Runs the port hidden on STATE with DWM_CARD_CUTS (diorama_scene.c writes the picture and the seven cuts
 # of every card) and draws a row per card: the picture, then colour, pattern, ref, edge, one, under,
 # outline, the cut room in magenta, the way the port took boxed in green. Game graphics: the output
 # goes under local/, never into the repository.

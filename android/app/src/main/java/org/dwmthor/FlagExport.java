@@ -15,7 +15,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
 
-// The HD-2D flag reports (files/hd2d-reports, written by app.c's flag mode) for testers whose phones
+// The Diorama flag reports (files/diorama-reports, written by app.c's flag mode) for testers whose phones
 // the developer can't reach: EXPORT FLAGS puts every report's text on the clipboard as one block for
 // them to paste into any message, and the developer reads it back in with
 // `python tools/tiles/flags.py import FILE`. The pictures stay on the phone (the developer renders
@@ -40,7 +40,7 @@ final class FlagExport {
     private static final String[] PARTS = {".txt", "-3d.png", "-flat.png"};
 
     static File dir(Context c) {
-        return new File(c.getFilesDir(), "hd2d-reports");
+        return new File(c.getFilesDir(), "diorama-reports");
     }
 
     // the reports' names (BASE), oldest first: the name starts with its date and time

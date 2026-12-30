@@ -1,4 +1,4 @@
-# What the user has said about HD-2D scenes, one rule a line, and what enforces it
+# What the user has said about Diorama scenes, one rule a line, and what enforces it
 # (tools/tiles/scene.py check codes; "proof" = only a reviewer looking at the proof sheets catches it).
 # A new complaint adds a line and, where none fits, a check.
 2026-12-18  Walkable platform is never a cliff; no walkable space lost                 S1 S2

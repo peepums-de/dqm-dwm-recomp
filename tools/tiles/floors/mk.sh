@@ -6,7 +6,7 @@ for n in $STY; do
  python - <<X
 d=bytearray(open('local/w/a.state','rb').read());b=len(d)-65536;d[b+0xc88f]=0;open('local/w/a.state','wb').write(d)
 X
- HEADLESS_TILES=local/w/d_$n.bin timeout 60 build-win/dwm-headless.exe local/dwm.gbc --state-in local/w/a.state --frames 20 --hd2d-dump 15:local/w/last >/dev/null 2>&1; fi
+ HEADLESS_TILES=local/w/d_$n.bin timeout 60 build-win/dwm-headless.exe local/dwm.gbc --state-in local/w/a.state --frames 20 --diorama-dump 15:local/w/last >/dev/null 2>&1; fi
  i=0
  while read p; do python tools/tiles/floors/at.py $S local/w/a.state $p local/w/d_$n.bin >/dev/null
   timeout 60 build-win/dwm-headless.exe local/dwm.gbc --state-in local/w/a.state --frames 200 --state-out local/w/st/${n}_$i.state >/dev/null 2>&1; i=$((i+1)); done < tools/tiles/floors/pos.txt

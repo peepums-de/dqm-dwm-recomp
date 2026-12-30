@@ -9,8 +9,8 @@
 # down to the sand, the front wall (drawn from above, its face cut off by the screen) stands where the
 # picture has its top: a point at height y on row z shows at row z - y. Behind each side wall two tiers.
 # The spectators: every 16 x 16 block of theirs (keys "***": whoever sits there, or nobody) is one upright
-# sheet on its tier. hd2d_scene.c crowd_colours cuts them to their outlines, frame by frame, and gives the
-# tiers their pattern (HD2D_PROP_CLOTH). Only picture coordinates here. Run this, then tiles.py header.
+# sheet on its tier. diorama_scene.c crowd_colours cuts them to their outlines, frame by frame, and gives the
+# tiers their pattern (DIORAMA_PROP_CLOTH). Only picture coordinates here. Run this, then tiles.py header.
 # TIERED (or --tiers / --flat): 5d's stands as steps one can see: each row higher, a light edge along its step
 # with room before the feet, a calmer pattern and a soft shade behind the heads. Rows 16-47 of a crowd's
 # picture are that pattern (crowd_colours); everything else reads the seats' own in its other rows.
@@ -19,7 +19,7 @@ import math, sys
 import propmesh
 from propmesh import quad, FIGURE, WALL
 
-CLOTH, NO_SHADOW, LOW, OPEN, GROUND = 14, 9, 12, 10, 15      # hd2d.h HD2D_PROP_*
+CLOTH, NO_SHADOW, LOW, OPEN, GROUND = 14, 9, 12, 10, 15      # diorama.h DIORAMA_PROP_*
 TALL = 1.5                    # an upright row's height: seen from 56 degrees above, a row 1 high came out short
 W, H = 160, 128
 TIERED = True

@@ -1,22 +1,22 @@
-// HD-2D's battle effects: every spell, breath, slash and status drawn anew as pixels in the 3D scene, in
+// Diorama's battle effects: every spell, breath, slash and status drawn anew as pixels in the 3D scene, in
 // the look the later Dragon Quest games gave them, with light on the ground, a darker stage and the
 // camera going in. battle_fx_update reads the battle's own tables (WRAM bank 1) after each game
 // frame, starts what the action calls for, and leaves triangles, small pictures, lights and the
-// camera's move in battle_fx; hd2d_gl.c draws them, hd2d_scene.c puts the battlers where
+// camera's move in battle_fx; diorama_gl.c draws them, diorama_scene.c puts the battlers where
 // battle_fx_pose says. Nothing here touches the game.
 //
 // The pictures are drawn into one atlas (px), made again every frame: canvas() takes a piece of it,
 // px() sets a pixel (y up from the foot), card() stands it on the ground facing the camera, face()
 // turns it to the camera about its middle, ground() lays it flat. Times are in seconds from the
 // effect's start; T is its length. cl clamps, ss is a smooth step, h1 a fixed random number, fbm noise.
-#include "hd2d/hd2d.h"
+#include "diorama/diorama.h"
 #include "core/gb.h"
-#include "hd2d/battle_fx.h"
+#include "diorama/battle_fx.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include "hd2d/battle_ahead.h"
+#include "diorama/battle_ahead.h"
 BattleFx battle_fx = {.zoom = 1, .dim = 1, .cards = 1, .names = 1};
 #define PI 3.14159265f
 // Plain attacks as this file draws them (the dash, the hit, criticals, dodges, the numbers): on. At 0 the
@@ -783,6 +783,106 @@ static void fx_mark(float x, float y, float z, bool up, float t, float T) {
   light(x, y + 8, z + 4, 54, up ? 0xff8060 : P[1], .6f * e);
   gglow(x, y, z, 30, P[1], .35f * e);
 }
+// A move that strengthens or weakens and has no drawing of its own (the original shows nothing for them either): a
+// shimmer round the monster in its kind's colours. Strengthened: threads of light and small stars rise, arrows point up
+// and the ring on the ground opens. Weakened: threads and drops fall from over its head, arrows point down and the ring
+// closes in. (The arrows are Upper's and Sap's sign.)
+enum { SHIMMER = 0x36, SH_MIGHT = SHIMMER, SH_GUARD, SH_NIMBLE, SH_BLIND, SH_OPEN, SH_DOWN, SH_SHOCK, SHIMMER_END };
+static const uint32_t SHINE[SHIMMER_END - SHIMMER][4] = {
+    {0x982008, 0xf0702c, 0xffc458, 0xfff6d8},   // attack: the next blow or breath
+    {0x142470, 0x2c60d0, 0x74a8f8, 0xeaf4ff},   // defence
+    {0x0c5838, 0x30c868, 0xa8f898, 0xf8fff0},   // getting out of the way, wind
+    {0x14121c, 0x8c8c9c, 0xf0f0f8, 0xffffff},   // blinded
+    {0x381068, 0x8c38d0, 0xc880f8, 0xf4e0ff},   // open to spells
+    {0x083440, 0x18a0b4, 0x78f0f0, 0xffffff},   // everything down (Sap's colours: it lowers the same and more)
+    {0x580404, 0xd81414, 0xff5a34, 0xffe8c8}};  // frozen in shock
+static bool shimmers(int id) { return id >= SHIMMER && id < SHIMMER_END; }
+// a ring on the ground in flat steps: a bright edge, its colour, a dark line inside; broken: in jagged pieces with a
+// dark line outside too
+static void step_ring(float x, float y, float z, float r, const uint32_t *P, float a, bool broken) {
+  int n = (int)r + 5;
+  R q = canvas(n * 2, n * 2);
+  for (int j = 0; j < q.h; j++)
+    for (int i = 0; i < q.w; i++) {
+      float dx = i - n + .5f, dy = j - n + .5f, d = hypotf(dx, dy) - r;
+      if (broken) {
+        float u = (atan2f(dy, dx) / PI + 1) * 4;
+        u -= floorf(u);
+        if (u > .8f) continue;
+        d += 3 * fabsf(u / .8f - .5f) - .75f;
+      }
+      if (d > -2.5f && d < (broken ? 2.5f : 1.5f)) px(q, i, j, d > 1.5f ? P[0] : d > .5f ? P[2] : d > -1.5f ? P[1] : P[0], d > -1.5f ? 255 : 170);
+    }
+  ground(q, x, y, z, a, 0);
+}
+static void sign(float x, float y, float z, int w, bool up, const uint32_t *P, float a) {
+  R q = canvas(2 * w + 3, w + 6);
+  for (int i = -w - 1; i <= w + 1; i++)
+    for (int j = 0; j < q.h; j++) {
+      int k = i < 0 ? -i : i, d = (up ? q.h - 1 - j : j) - k;      // 0 the line outside, 1-3 the arrow, 4 the line inside
+      if (d < 0 || d > 4 || (k > w && d)) continue;
+      px(q, i + w + 1, j, d == 0 || d == 4 || k > w ? P[0] : d == (up ? 1 : 3) ? P[3] : P[2], 255);
+    }
+  card(q, x, y, z, a, 0);
+}
+// n: how many it is on at once (a whole side: narrower and quieter each, so that they stay apart)
+static void fx_shimmer(float x, float y, float z, int id, int h, int n_, float t, float T) {
+  float e = ceilf(ss(0, .1f, t) * (1 - ss(T - .25f, T, t)) * 4) / 4;      // (it comes and goes in steps)
+  if (t < 0 || e <= 0) return;
+  bool up = id < SH_BLIND, side = n_ > 1;
+  const uint32_t *P = SHINE[id - SHIMMER];
+  int H = h < 16 ? 16 : h, seed = 700 + id * 31 + (int)x;
+  float r = (H > 18 ? 13 : 11) - (side ? 1.5f : 0), reach = up ? side ? H - 4 : H + 2 : H + 12;
+  int threads = side ? 8 : 12;
+  z -= 6;                                     // (the ring round its feet: the card stands at the front of its place)
+  // threads of light all round it, the bright end first
+  for (int k = 0; k < threads; k++) {
+    float an = (k + h1(k, seed) * .7f) / threads * 2 * PI, v = t * (1.05f + .4f * h1(k, seed + 1)) + h1(k, seed + 2), n = floorf(v);
+    v -= n;
+    float X = roundf(x + cosf(an) * (r - .5f + 2 * h1(k, seed + 3))), Z = z + sinf(an) * r * .65f + 1, a = e * ceilf(fminf(1, 2 * sinf(v * PI)) * 4) / 4;
+    int l = 7 + (int)((side ? 5 : 9) * h1(k + (int)n * 13, seed + 4)), w = k % 3 ? 1 : 2;
+    R q = canvas(w, l);
+    for (int j = 0; j < l; j++) {
+      int d = up ? l - 1 - j : j;               // from the bright end
+      for (int i = 0; i < w; i++) px(q, i, j, d < 2 ? P[3] : d < l / 2 ? P[2] : P[1], d < l / 2 ? 255 : 255 - 160 * (d - l / 2) / (l - l / 2));
+    }
+    card(q, X, y + (up ? v : 1 - v) * reach, Z, a, 0);
+  }
+  // small stars that light up and go out on the way; where it is weakened, drops that run down it
+  for (int k = 0; k < 4 && !up && id != SH_BLIND; k++) {
+    float v = t * (1.3f + .5f * h1(k, seed + 7)) + h1(k, seed + 8), n = floorf(v);
+    v -= n;
+    float X = roundf(x + (h1(k + (int)n * 9, seed + 9) - .5f) * 24);
+    dot(X, y + 2 + (1 - v * v) * (H + 4), z + 12, 2, v < .75f ? P[2] : P[1], e * (v < .15f ? v / .15f : 1), 0);
+  }
+  for (int k = 0; k < (side ? 3 : 6) && up; k++) {
+    float v = t * 1.6f + h1(k, seed + 7), n = floorf(v);
+    int s = k + (int)n * 7;
+    v -= n;
+    float X = roundf(x + (h1(s, seed + 8) - .5f) * 2 * r), Y = y + 3 + h1(s, seed + 9) * (H - 4) + v * 7;
+    glint(X, Y, z + 13, 1 + (int)(2.6f * sinf(v * PI)), P[2], e);
+  }
+  // blinded: the dark comes down over its eyes
+  if (id == SH_BLIND) {
+    R q = canvas(18, 6);
+    for (int j = 0; j < 6; j++)
+      for (int i = 0; i < 18; i++)
+        if (!((i < 2 || i > 15) && (i + j & 1)) && !((j == 0 || j == 5) && (i < 2 || i > 15))) px(q, i, j, j == 5 ? P[1] : P[0], 235);
+    card(q, x, y + H * .62f + (1 - ss(.05f, .4f, t)) * 14, z + 7, e, 0);
+  }
+  // the arrows over its head, one after the other (beside it they were on its neighbours); on a whole side one each
+  for (int k = 0; k < (side ? 1 : 2); k++) {
+    float v = t / (T * .5f) - k * .5f - (side ? .3f : 0);
+    v = side ? v / 1.5f : v - floorf(v);
+    if (v <= 0 || v >= 1 || t < k * .25f * T) continue;
+    float go = up ? v : 1 - v, a = e * ceilf(fminf(1, fminf(v, 1 - v) * 8) * 4) / 4;
+    sign(x, y + H + 1 + go * (side ? 6 : up ? 8 : 12), z + 7, side ? 4 : up ? 5 : 6, up, P, a);
+  }
+  float c = ss(0, .5f, t);
+  step_ring(x, y, z, up ? r - 5 + 5 * c : r + 5 - 5 * c, P, .95f * e, !up);
+  light(x, y + 10, z + 5, 40, P[1], (side ? .3f : .5f) * e);
+  gglow(x, y, z, 22, P[1], (side ? .15f : .3f) * e);
+}
 // StopSpell: four white orbs close on the target and shut it in a blue seal
 static void fx_stop(float x, float y, float z, float t, float T) {
   float e = ss(0, .12f, t) * (1 - ss(T - .22f, T, t));
@@ -1266,27 +1366,27 @@ static void fx_blaze(float x, float y, float z, float ax, float az, int tier, fl
 // ---- which effect an action has, by its number: the original's two tables put together
 #define N 0xff
 static const uint8_t FXID[0xe0] = {
-    // the drawing, $00-$2c as in the original; $30 up are this renderer's own
+    // the drawing, $00-$2c as in the original; $30 up are this renderer's own; $36-$3c the shimmers
     0,    1,    2,    3,    4,    5,    6,    7,    8,    9,    10,   11,   12,   13,   14,   15,   16,   17,   N,    N,    N,
     0x15, 0x15, 0x30, 0x35, 0x16, 0x31, 0x13, 0x12, 0x12, 0x13, 0x13, 0x12, 0x12, 0x13, 0x13, 0x19, 0x13, 0x19, 0x19, 0x19, 0x18,
-    N,    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, N,    N,    N,    N,    0x1d, N,    N,    N,
-    0x1d, 0x1d, N,    N,    N,    0x1e, 0x1f, 0x20, 0x21, 0x25, 0x1d, 0x1d, 0x23, 0x24, 0x24, 0x25, 0x27, N,    N,    N,    N,
-    N,    0x1d, N,    0x1d, 9,    11,   15,   0x1b, 3,    4,    5,    0x1c, 12,   13,   14,   0x1a, 0x28, 0x29, 0x2a, 0x33, 0x33,
-    0x33, 0x15, 0x33, 0x32, 0x32, 0x16, 0x34, 0x34, N,    0x17, N,    N,    0x31, 0x31, N,    0x16, 0x33, 0x33, N,    N,    N,
-    N,    N,    0x2b, N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    0x30, 0x30,
+    0x37,    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, N,    N,    N,    N,    0x1d, N,    N,    N,
+    0x1d, 0x1d, 0x36,    N,    0x36,    0x1e, 0x1f, 0x20, 0x21, 0x25, 0x1d, 0x1d, 0x23, 0x24, 0x24, 0x25, 0x27, N,    N,    N,    N,
+    0x36,    0x1d, N,    0x1d, 9,    11,   15,   0x1b, 3,    4,    5,    0x1c, 12,   13,   14,   0x1a, 0x28, 0x29, 0x2a, 0x33, 0x33,
+    0x33, 0x15, 0x33, 0x32, 0x32, 0x16, 0x34, 0x34, N,    0x17, 0x39,    0x3a,    0x31, 0x31, 0x38,    0x16, 0x33, 0x33, N,    N,    0x3c,
+    N,    0x38,    0x2b, N,    0x3b,    N,    N,    N,    N,    N,    0x37,    0x37,    0x38,    0x38,    0x38,    0x37,    0x37,    0x37,    0x37,    0x30, 0x30,
     0x14, 0x14, N,    0x14, N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    N,    0x14, N,    N,    N,    0x15,
     0x12, N,    0x18, N,    N,    N,    0x14, N,    0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14, N,    N,
     N,    N,    N,    N,    N,    0x2c, 0x2c, 0x2c, 0x15, 0x2c, 15,   9,    0x12, 4,    14,   N,    N,    N,    N,    N,    N,
     N,    N,    2,    0x18, 0x22, 0x22, 0x1d, 0x26, N,    N,    N,    N,    N,    N};
 static const uint8_t GROUP[] = {
     0x24, 0x26, 3,    4,    5,    8,    10,   11,   12,   14,   17,   0x4f, 0x59,
-    0x5c, 0x5d, 0x5e, 0x5f, 0x60, 0x62, 0x63, 0x64, 0x65, 0x66, 0x80, 0xca, 0xcb}; // one drawing for the whole side
+    0x5c, 0x5d, 0x5e, 0x5f, 0x60, 0x62, 0x63, 0x64, 0x65, 0x66, 0x80, 0xca, 0xcb, 0x2a, 0x89, 0x8b}; // one drawing for the whole side
 static bool grp(int s) {
   for (int i = 0; i < (int)sizeof GROUP; i++)
     if (GROUP[i] == s) return 1;
   return 0;
 }
-static bool magic(int id) { return !(id >= 0x1b && id <= 0x27 && id != 0x1c) && id != 0x2c; }
+static bool magic(int id) { return !shimmers(id) && !(id >= 0x1b && id <= 0x27 && id != 0x1c) && id != 0x2c; }
 // a breath: blown from the mouth over the whole other side, no spell (the game's own breath mark, record byte 7 bit 4)
 static bool breath(int s) { return (s >= 0x5c && s <= 0x63) || (s >= 0x6a && s <= 0x6d); }
 static bool big(int id) { return id < 18 ? id % 3 == 2 : id >= 0x26 && id <= 0x2a; }
@@ -1393,28 +1493,28 @@ static void puff(float x, float y, float z, float t, int n, int seed, float sp) 
   }
 }
 // a battler's picture again, in one colour or its own (left behind as it moves)
-static void ghost(const Hd2dScene *v, int s, float x, float y, float z, uint32_t tint, float a) {
+static void ghost(const DioramaScene *v, int s, float x, float y, float z, uint32_t tint, float a) {
   int k = v->card_sprite[s];
   if (k < 0 || a <= 0) return;
-  const Hd2dSprite *o = &v->sprite[k];
-  int u = o->u0 * HD2D_ATLAS_W + .5f, w0 = o->v0 * HD2D_ATLAS_H + .5f;
+  const DioramaSprite *o = &v->sprite[k];
+  int u = o->u0 * DIORAMA_ATLAS_W + .5f, w0 = o->v0 * DIORAMA_ATLAS_H + .5f;
   R r = canvas(24, 24);
   for (int j = 0; j < 24; j++)
     for (int i = 0; i < 24; i++) {
-      const uint8_t *p = (const uint8_t *)&v->atlas[(w0 + 23 - j) * HD2D_ATLAS_W + u + i];
+      const uint8_t *p = (const uint8_t *)&v->atlas[(w0 + 23 - j) * DIORAMA_ATLAS_W + u + i];
       if (p[3] > 127) px(r, i, j, tint ? tint : (uint32_t)(p[0] << 16 | p[1] << 8 | p[2]), 255);
     }
   card(r, x, y + o->lift, z, a, 0);
 }
 // how tall battler s is drawn, in pixels
-static int tall(const Hd2dScene *v, int s) {
+static int tall(const DioramaScene *v, int s) {
   int k = v->card_sprite[s];
   if (k < 0) return 16;
-  const Hd2dSprite *o = &v->sprite[k];
-  int u = o->u0 * HD2D_ATLAS_W + .5f, w0 = o->v0 * HD2D_ATLAS_H + .5f, top = 24, foot = -1;
+  const DioramaSprite *o = &v->sprite[k];
+  int u = o->u0 * DIORAMA_ATLAS_W + .5f, w0 = o->v0 * DIORAMA_ATLAS_H + .5f, top = 24, foot = -1;
   for (int j = 0; j < 24; j++)
     for (int i = 0; i < 24; i++)
-      if (((const uint8_t *)&v->atlas[(w0 + j) * HD2D_ATLAS_W + u + i])[3] > 127) {
+      if (((const uint8_t *)&v->atlas[(w0 + j) * DIORAMA_ATLAS_W + u + i])[3] > 127) {
         if (j < top) top = j;
         foot = j;
       }
@@ -1582,7 +1682,7 @@ static void hit(int s, int val, int kind, long f, float ax, float az) {
   HIT[s].on = 1, HIT[s].said = 0, HIT[s].val = val, HIT[s].kind = kind, HIT[s].f = f;
   HIT[s].dx = l > 1 ? dx / l : 0, HIT[s].dz = l > 1 ? dz / l : 0;
 }
-static void hit_frame(const Hd2dScene *v, long f) {
+static void hit_frame(const DioramaScene *v, long f) {
   for (int s = 0; s < 8; s++) {
     if (!HIT[s].on || f < HIT[s].f) continue;
     int n = f - HIT[s].f, kind = HIT[s].kind;
@@ -1605,7 +1705,7 @@ static void hit_frame(const Hd2dScene *v, long f) {
     float b = n % 11 < 5 && n < 30 ? 1 - n / 60.f : 0;
     q->flash = fmaxf(q->flash, b);
     if (b > 0 && v->card_sprite[s] >= 0) {   // over the flames as well, a step nearer the camera on its line of sight
-      const Hd2dSprite *o = &v->sprite[v->card_sprite[s]];
+      const DioramaSprite *o = &v->sprite[v->card_sprite[s]];
       ghost(v, s, o->x + o->w / 2, v->battle_y - UZ * 14, o->z + UY * 14, 0xffffff, b * .6f);
     }
   }
@@ -1650,7 +1750,7 @@ static const uint32_t *breath_colours(int sk) {
   return sk < 0x5f ? FIRE0 + 1 : sk == 0x5f ? PALE + 1 : sk < 0x64 ? SNOW : sk == 0x6a ? DROWSE : sk == 0x6b ? NUMB : MIAS;
 }
 // the side battler s is on: its middle and half its width, the fallen and the empty places left out
-static bool side_of(const Hd2dScene *v, int s, long f, float *x, float *z, float *half) {
+static bool side_of(const DioramaScene *v, int s, long f, float *x, float *z, float *half) {
   float lo = 1e9f, hi = -1e9f, sum = 0;
   int n = 0;
   for (int i = s & 4; i < (s & 4) + 3; i++) {
@@ -1663,7 +1763,7 @@ static bool side_of(const Hd2dScene *v, int s, long f, float *x, float *z, float
   return true;
 }
 // where battler s breathes from, on its picture (one of the party is seen from behind: its breath starts behind it)
-static void mouth(const Hd2dScene *v, int s, float *x, float *y, float *z) {
+static void mouth(const DioramaScene *v, int s, float *x, float *y, float *z) {
   const BattleFxPose *q = &battle_fx_pose[s];
   float h = tall(v, s) * (q->on ? q->sh : 1) * .6f, c = s < 4 ? -3 : 5;
   *x = battle_fx_home[s][0] + q->x;
@@ -1671,7 +1771,7 @@ static void mouth(const Hd2dScene *v, int s, float *x, float *y, float *z) {
   *z = battle_fx_home[s][1] + q->z + UZ * h + UY * c;
 }
 static void breath_start(int act, int tgt, int sk, long f) { B.on = 1, B.act = act, B.tgt = tgt, B.sk = sk, B.f0 = f, B.fs = 0; }
-static void breath_frame(const Hd2dScene *v, const uint8_t *w1, long f) {
+static void breath_frame(const DioramaScene *v, const uint8_t *w1, long f) {
   if (!B.on) return;
   int n = (int)(f - B.f0), m = (int)(f - B.fs);
   bool goes = w1[0x9ec] == 7 && w1[0xb88] == B.act && w1[0xb8a] == B.sk;
@@ -2011,7 +2111,7 @@ static void high_shadow(float x, float y, float z, float r1, float a) {
       if (hypotf(i - n + .5f, (j - n + .5f) * 1.5f) < r1) px(r, i, j, 0x100c14, 255);
   ground(r, x, y, z, a, 0);
 }
-static void own_frame(const Hd2dScene *v, long f, float *want, float *zoom, float *pan, float *cx, float *cz) {
+static void own_frame(const DioramaScene *v, long f, float *want, float *zoom, float *pan, float *cx, float *cz) {
   float y = v->battle_y;
   bool shown_[8];
   for (int s = 0; s < 8; s++) {
@@ -2246,7 +2346,7 @@ static void atk_said(long f) {
   if (A.miss) shown[A.tgt] = true;
 }
 // what one frame of the game did: blows, dodges, HP lost, falls
-static void atk_step(const Hd2dScene *v, const uint8_t *w1, long f) {
+static void atk_step(const DioramaScene *v, const uint8_t *w1, long f) {
 #undef M
 #define M(a) w1[(a) - 0xd000]
   int S = M(0xd9ec), sub = M(0xd9ed), step = M(0xd9ee), act = M(0xdb88), tgt = M(0xdb89), sk = M(0xdb8a);
@@ -2383,7 +2483,7 @@ static void atk_step(const Hd2dScene *v, const uint8_t *w1, long f) {
   if (S != 7) memset(told, 0, sizeof told), memset(drop, 0, sizeof drop), memset(shown, 0, sizeof shown);
 }
 // the picture of it, as it stands at f
-static void atk_frame(const Hd2dScene *v, const uint8_t *w1, long f, float *want, float *zoom, float *pan, float *cx,
+static void atk_frame(const DioramaScene *v, const uint8_t *w1, long f, float *want, float *zoom, float *pan, float *cx,
                       float *cz) {
   memset(battle_fx_pose, 0, sizeof battle_fx_pose);
   float y = v->battle_y;
@@ -2616,8 +2716,10 @@ typedef struct {
   int on;
   long f0, g0;                            // g0: the game's frame at f0
   int id, skill, tgt, n;
-  float x, y, z, gx[4], gz[4], half, ax, az;
+  float x, y, z, gx[4], gy[4], gz[4], half, ax, az;
   int blown;                              // a breath: its stream goes with it, from the mouth (mx...) over the whole side (wx...)
+  bool who[4];                            // which of the side it is on
+  int high;                               // how tall the one it is on is
   float mx, my, mz, wx, wz, wh, late;     // late: what it does begins once the stream is there
 } Play;
 static bool fxs;
@@ -2626,10 +2728,10 @@ static long fx_g0;                       // the game's frame the last one starte
 static int act_, cast_id;
 static long c0, c0_g;
 static bool done_, casting;
-static bool at(const Hd2dScene *v, int s, float *x, float *y, float *z) {
+static bool at(const DioramaScene *v, int s, float *x, float *y, float *z) {
   int k = s >= 0 && s < 8 ? v->card_sprite[s] : -1;
   if (k < 0) return 0;
-  const Hd2dSprite *o = &v->sprite[k];
+  const DioramaSprite *o = &v->sprite[k];
   *x = o->x + 12;
   *y = v->battle_y;
   *z = o->z;
@@ -2667,7 +2769,7 @@ static float impact(const Play *p) {
 static long strikes_at(int s, long f) {
   if (shot_at(s, f)) return shot_at(s, f);
   for (int i = 0; i < 4; i++)
-    if (PL[i].on && f - PL[i].f0 < 90 && (PL[i].tgt == s || (grp(PL[i].skill) && (PL[i].tgt > 3) == (s > 3))))
+    if (PL[i].on && !shimmers(PL[i].id) && f - PL[i].f0 < 90 && (PL[i].tgt == s || (grp(PL[i].skill) && (PL[i].tgt > 3) == (s > 3))))
       return PL[i].f0 + lroundf(impact(&PL[i]) * 60);
   return 0;
 }
@@ -2693,7 +2795,8 @@ static void land(long f, int act) {
     }
   }
 }
-static void begin(const Hd2dScene *v, int skill, int id, int tgt, int act, long f) {
+static uint8_t soft_on;                   // those of both sides it is on (Ironize: a side, of the enemies the one)
+static void begin(const DioramaScene *v, int skill, int id, int tgt, int act, long f) {
   Play *p = &PL[0];
   for (int i = 0; i < 4; i++) {
     if (!PL[i].on) {
@@ -2715,6 +2818,7 @@ static void begin(const Hd2dScene *v, int skill, int id, int tgt, int act, long 
   p->id = id;
   p->skill = skill;
   p->tgt = tgt;
+  p->high = tall(v, tgt);
   p->ax = p->x;
   p->az = p->z;
   float yy;
@@ -2725,6 +2829,8 @@ static void begin(const Hd2dScene *v, int skill, int id, int tgt, int act, long 
     for (int s = b; s < b + 3; s++) {
       float X, Y, Z;
       if (at(v, s, &X, &Y, &Z) && !(fallen(s, f) && (fallen(0, f) + fallen(1, f) + fallen(2, f) < 3))) {   // (the fallen are left out)
+        if (shimmers(id) && !(soft_on >> s & 1)) continue;
+        p->who[s & 3] = true;
         p->gx[p->n] = X;
         p->gz[p->n++] = Z;
         if (X < lo) lo = X;
@@ -3189,6 +3295,9 @@ static float draw(Play *p, float t_, float T, float *sx, float *sy) {
     break;
   case 0x2b: fx_demagic(x, y, z, p->half, t, T); break;
   case 0x2c: fx_food(x, y, z, t, T); break;
+  case SH_MIGHT: case SH_GUARD: case SH_NIMBLE: case SH_BLIND: case SH_OPEN: case SH_DOWN: case SH_SHOCK:
+    EACH(.12f) fx_shimmer(X, y + p->gy[g], Z, id, p->high, p->n, t, T - (p->n - 1) * .12f);
+    break;
   case 0x30: fx_stop(x, y, z, t, T); break;
   case 0x31: fx_seal(x, y, z, p->ax, p->az, 1, t, T); break;
   }
@@ -3210,8 +3319,35 @@ void battle_fx_frame(GB *gb) {
   if (snaps < SNAPS) snaps++;
 }
 static int was, pst;
+// The moves that shimmer are told by what they do to the battle's own marks. Those on oneself say nothing after the
+// name and always work: as the name stands there, or at once where it goes by too fast to wait. Those on an enemy
+// say it when they have worked (the mark is new, or UltraDown's own steps are under way): it waits for that, the
+// screen's own flash or dark is over then. One that failed shows nothing.
+static uint8_t marks[8][8];
+static int soft_was, soft_new;            // soft_new: the mark this one has just got
+static bool soft_step(const uint8_t *w1, int sk, int id, int tgt, long f) {
+  int S = M(0xd9ec), sub = M(0xd9ed), step = M(0xd9ee);
+  bool fresh = false, go;
+  int at_ = id == SH_BLIND ? 5 : 3, bits = id == SH_BLIND ? 3 : id == SH_OPEN ? 0x80 : 0x10;
+  if (tgt < 8) fresh = M(0xdb02 + 8 * tgt + at_) & bits & ~marks[tgt][at_];
+  soft_on = 0xff;
+  if (S != 7 || sub != 1) soft_new = 0;
+  else if (fresh) soft_new = 1;
+  if (S != 7) go = false;
+  else if (id == SH_DOWN) go = sub == 3 && step >= 1;
+  else if (id > SH_NIMBLE) go = sub == 1 && step >= 15 && soft_new;
+  else if (sk == 0x2a) {
+    go = sub == 1 && step >= 14;
+    for (int s = 0; s < 8; s++)
+      if (!(M(0xdb07 + 8 * s) & 0xc0)) soft_on &= ~(1 << s);
+  }
+  else go = casting && (f - c0 >= 14 || sub != 1);
+  bool first = go && !soft_was && !done_;
+  soft_was = go;
+  return first && tgt < 8;               // (whom: the one it is on, for Cover and TailWind; else the one doing it)
+}
 // one frame of the game: what starts with it (w1: the battle's memory then; f: the effects' own time)
-static void fx_step(const Hd2dScene *v, const uint8_t *w1, bool crit, long f) {
+static void fx_step(const DioramaScene *v, const uint8_t *w1, bool crit, long f) {
 #undef M
 #define M(a) w1[(a) - 0xd000]
   int e = M(0xda80), sk = M(0xdb8a), act = M(0xdb88), tgt = M(0xdb89), S = M(0xd9ec), sub = M(0xd9ed), step = M(0xd9ee);
@@ -3231,7 +3367,15 @@ static void fx_step(const Hd2dScene *v, const uint8_t *w1, bool crit, long f) {
   } // named: the caster gets ready
   bool plays = false;                     // (an enemy healing itself: the original's effect comes after the blow, ours with it)
   for (int i = 0; i < 4; i++) plays |= PL[i].on && PL[i].id == id && PL[i].tgt == tgt && last_f - PL[i].g0 < 45 && (id == 0x14 || breath(sk));
-  if (e == 2 && was != 2 && id != N && !plays) {
+  bool soft = shimmers(id);
+  if (soft) {
+    if (soft_step(w1, sk, id, tgt, f)) {
+      begin(v, sk, id, id > SH_NIMBLE || sk == 0x88 || sk == 0x8a ? tgt : act, act, f);
+      if (id <= SH_NIMBLE) done_ = 1;
+    }
+  } else soft_was = 0;
+  for (int s = 0; s < 8; s++) memcpy(marks[s], &M(0xdb02 + 8 * s), 8);
+  if (e == 2 && was != 2 && id != N && !soft && !plays) {
     begin(v, sk, id, tgt, act, f);
     done_ = 1;
   }
@@ -3240,7 +3384,7 @@ static void fx_step(const Hd2dScene *v, const uint8_t *w1, bool crit, long f) {
                             id == 0x14)); // MagicWall says nothing more once it is named; Farewell heals in a state of its own
   now |= S == 7 && sub == 5 && tgt < 4 && act > 3;   // (one of the party gets out of its way: it is there all the same)
   if (sk == 0x26) tgt = act;
-  if (now && !pst && id != N && tgt < 8 && !(done_ && (tgt > 3 || grp(sk)))) {
+  if (now && !pst && id != N && !soft && tgt < 8 && !(done_ && (tgt > 3 || grp(sk)))) {
     begin(v, sk, id, tgt, act, f);
     if (grp(sk) || tgt > 3) done_ = 1;
   }
@@ -3253,7 +3397,7 @@ static void fx_step(const Hd2dScene *v, const uint8_t *w1, bool crit, long f) {
   own_step(w1, f);
   atk_step(v, w1, f);
 }
-void battle_fx_update(Hd2dScene *v, GB *gb) {
+void battle_fx_update(DioramaScene *v, GB *gb) {
   long f = gb->frame_count;
   bool battle = gb->mem[0xc88a] == 2 && v->battle > 0;
   if (battle && f == last_f && !battle_fx_moved) return; // a display faster than the game: the same picture again
@@ -3307,11 +3451,17 @@ void battle_fx_update(Hd2dScene *v, GB *gb) {
   for (int i = 0; i < 4; i++) {
     Play *p = &PL[i];
     if (!p->on) continue;
-    float t = (f - p->f0) / 60.f, T = 1.45f;
+    float t = (f - p->f0) / 60.f, T = !shimmers(p->id) ? 1.45f : p->id < SH_BLIND ? 1.2f : 1.05f;
     if (t > T + .6f) {
       p->on = 0;
       continue;
     }
+    if (shimmers(p->id))                      // (it goes with the monster, which steps out and back)
+      for (int s = p->tgt & 4, g = 0; g < p->n && s < (p->tgt & 4) + 4; s++) {
+        int k = v->card_sprite[s];
+        if (k < 0 || (p->n > 1 ? fallen(s, f) || !p->who[s & 3] : s != p->tgt)) continue;
+        p->gx[g] = v->sprite[k].x + 12, p->gy[g] = v->sprite[k].lift, p->gz[g++] = v->sprite[k].z;
+      }
     float sx = 0, sy = 0;
     draw(p, t, T, &sx, &sy);
     battle_fx.sx += sx;
@@ -3322,6 +3472,7 @@ void battle_fx_update(Hd2dScene *v, GB *gb) {
     bool foe = last->tgt > 3, mg = magic(last->id), b = big(last->id);
     want = !mg ? .42f : b ? .28f : .36f;
     zoom = !mg ? .72f : b ? .74f : .68f;
+    if (shimmers(last->id)) want = .6f, zoom = .85f;    // (said often, and small: the stage hardly changes)
     if (last->half > 20) zoom = fmaxf(zoom, .82f);
     pan = .72f;
     tx = last->x;
@@ -3367,4 +3518,4 @@ bool battle_fx_hurts(int skill) {
 #endif
   return id < 0x12 || id == 0x14 || (id >= 0x1a && id <= 0x2a);
 }
-int battle_fx_tall(const Hd2dScene *v, int s) { return tall(v, s); }
+int battle_fx_tall(const DioramaScene *v, int s) { return tall(v, s); }

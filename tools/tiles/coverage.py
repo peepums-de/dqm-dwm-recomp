@@ -16,7 +16,7 @@
 # battle_MM / battle_floor_NN, a battle on it. Maps that share a tileset and tiles share the picture: the
 # first of them stands for all. reviewed: a blind reviewer passed it. gb: drawn as the game's own picture.
 # script_MM_NN, scene_NAME: a scripted scene (tools/scenes.py lists them from the scripts); watched: played from start
-# to end in HD-2D (watch_scenes.py) and its pictures looked at.
+# to end in Diorama (watch_scenes.py) and its pictures looked at.
 import collections, json, os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -25,7 +25,7 @@ import scenes  # noqa: E402
 LEDGER = os.path.join(HERE, "reviewed.txt")
 HEADLESS = os.path.join(ROOT, "build-win", "dwm-headless.exe")
 ROM = os.path.join(ROOT, "local", "dwm.gbc")
-BASE = os.path.join(ROOT, "local", "hd2d", "throne.state")
+BASE = os.path.join(ROOT, "local", "diorama", "throne.state")
 
 
 def places():
@@ -94,7 +94,7 @@ def warped(p, xy=None, frames=300, env=None, out=None, shot=None):
     a = [HEADLESS, ROM, "--state-in", tmp, "--frames", str(frames)]
     if out: a += ["--state-out", out]
     if shot: a += ["--shot", "%d:%s" % (frames - 1, shot)]
-    if env: a += ["--hd2d-dump", "%d:%s" % (frames - 10, tmp)]
+    if env: a += ["--diorama-dump", "%d:%s" % (frames - 10, tmp)]
     subprocess.run(a, env=dict(os.environ, **(env or {})), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
     os.remove(tmp)
     for suf in ("_colour.png", "_height.png", "_ui.png", "_bushes.png"):
@@ -159,7 +159,7 @@ def mark(how, note, ids):
         if i not in known: sys.exit("no such place: " + i)
         L[i] = (how, note)
     with open(LEDGER, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# Which places of the game were looked at in HD-2D (coverage.py; don't edit: coverage.py mark)\n")
+        f.write("# Which places of the game were looked at in Diorama (coverage.py; don't edit: coverage.py mark)\n")
         for i, _ in wanted():
             if i in L: f.write("%-14s %-9s %s\n" % (i, L[i][0], L[i][1]))
 

@@ -22,7 +22,7 @@ def run(state, out, frame):
     os.makedirs(data, exist_ok=True)
     env = dict(os.environ, DWM_FIG_SEEN="1", SDL_AUDIO_DRIVER="dummy")
     try:
-        r = subprocess.run([EXE, ROM, "--no-resume", "--data", data, "--state", state, "--hd2d", "--size", "1280x720", "--shot", "%d:%s" % (frame, png)],
+        r = subprocess.run([EXE, ROM, "--no-resume", "--data", data, "--state", state, "--diorama", "--size", "1280x720", "--shot", "%d:%s" % (frame, png)],
                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
         subprocess.run([HEADLESS, ROM, "--state-in", state, "--frames", str(frame + 1), "--shot", "%d:%s" % (frame, png[:-4] + "_gb.png")],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)

@@ -3,9 +3,9 @@
 // is kept for battle_fx.c. The machine itself is put back each time and never sees any of it.
 // The game draws its random numbers from how long its main loop waits, so the copy does what the
 // game will do only with the same buttons: from the effect's start to its last number both get none.
-#include "hd2d/battle_ahead.h"
+#include "diorama/battle_ahead.h"
 #include "app/assist.h"
-#include "hd2d/battle_fx.h"
+#include "diorama/battle_fx.h"
 #include "hooks/hooks.h"
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +43,7 @@ void battle_ahead_stop(void) {
 bool battle_ahead_hold(void) { return hold; }
 bool battle_ahead_original(void) { return orig && !over; }
 
-// The original plays its effects on the enemies' side only: on the party's, HD-2D's starts as the blow
+// The original plays its effects on the enemies' side only: on the party's, Diorama's starts as the blow
 // falls (battle_fx_update), one for the side or one for each.
 static bool falls(const uint8_t *w1) { return M(0xd9ec) == 7 && M(0xd9ed) == 1 && M(0xd9ee) >= 14 && M(0xdb89) < 4; }
 

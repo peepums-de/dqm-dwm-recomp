@@ -23,7 +23,7 @@ Nothing in this repository or its releases contains game data.
 It is built first for **dual screen Android** devices (the game on top, a companion panel below) and runs
 on any recent Android device. There is a Windows version too. macOS and Linux are coming soon.
 
-> **Status: early tester builds.** Expect rough edges, especially in the HD-2D display. Please report
+> **Status: early tester builds.** Expect rough edges, especially in the Diorama display. Please report
 > what you find in [Issues](https://github.com/peepums-de/dqm-dwm-recomp/issues).
 
 ## What's in it
@@ -33,7 +33,7 @@ on any recent Android device. There is a Windows version too. macOS and Linux ar
 - **Original Game Boy**: the game exactly as the hardware draws it, with the Super Game Boy borders.
 - **HD Enhanced**: widescreen, and the whole map loaded at once with the camera following you, so the
   screen never slides from one area to the next.
-- **HD-2D**: the world as a 3D diorama, with standing walls and cliffs, upright props, water, sky,
+- **Diorama**: the world as a small lit 3D scene, with standing walls and cliffs, upright props, water, sky,
   drifting clouds and depth of field.
 - Pick a display when you start a new game, and change it any time in Settings.
 
@@ -47,7 +47,7 @@ on any recent Android device. There is a Windows version too. macOS and Linux ar
   small card for each monster on the right (Settings: Status).
 - **Battles in widescreen** (HD Enhanced): the monsters as standing cards with their attacks and
   hits animated, each enemy's name above it, on the game's own plain background.
-- **Battle effects** (HD-2D): spells, breaths and slashes drawn anew in the 3D scene, with light on the ground and
+- **Battle effects** (Diorama): spells, breaths and slashes drawn anew in the 3D scene, with light on the ground and
   a moving camera. Beat, Defeat, Sacrifice, HighJump, K.O.Dance, LegSweep and BigTrip have effects too, where the
   original shows none. A monster of yours that falls is shown as a coffin until it is revived.
 - **People stay where they belong**: people on the next screen keep moving before you reach them,
@@ -81,7 +81,7 @@ on any recent Android device. There is a Windows version too. macOS and Linux ar
 - **Screen filters** (GBC colours, pixel grid, screen stripes), the SGB border, and a frame rate counter.
 - **RetroAchievements** (casual), with sign-in before you start.
 - **Updates from inside the app**, with a download bar.
-- **Flag reports** for HD-2D: mark a spot that looks wrong and send the reports as text
+- **Flag reports** for Diorama: mark a spot that looks wrong and send the reports as text
   (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ### Dual Screen Android
@@ -126,7 +126,7 @@ The usual keys, which you can change in Settings, Controls: arrows to move, **X*
 field menu, **Backspace** Select, **Tab** fast forward, **R** auto battle in a battle, **Q** instant text (hold),
 **S** turbo A (hold), **F2** save state, **F4** load state, **F11** full screen.
 
-HD-2D needs a graphics card with OpenGL 3.3. Your saves and settings are in `%APPDATA%\DWM-Thor\dwm`, so
+Diorama needs a graphics card with OpenGL 3.3. Your saves and settings are in `%APPDATA%\DWM-Thor\dwm`, so
 deleting or replacing the program's folder leaves them alone.
 
 ## Updates
@@ -156,11 +156,11 @@ into this repository: the build reads its C and symbols from the clone and write
 |---|---|
 | `src/core` | the Game Boy Color core: CPU, PPU, APU, MBC5 |
 | `src/hooks` | runs recompiled routines in place of the original, checks them, and the C stack that lets them wait across frames |
-| `src/hd2d` | the HD Enhanced and HD-2D renderers |
+| `src/diorama` | the HD Enhanced and Diorama renderers |
 | `src/app` | the app: start screen, menus, settings, panel data |
 | `src/ra` | RetroAchievements |
 | `android` | the Android app (lower-screen panel, launcher, updates) |
-| `tools` | verification, scene tools for HD-2D, test-state builders |
+| `tools` | verification, scene tools for Diorama, test-state builders |
 
 How the checking works, the test tools and the full build steps are in
 [docs/DEVELOPING.md](docs/DEVELOPING.md).

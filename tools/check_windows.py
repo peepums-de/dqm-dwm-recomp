@@ -42,20 +42,20 @@ for s in range(3, 6 if not a.quick else 4):
     CASES['menu_%d' % s] = (BASE, poke('ca51=1,ca52=2,ca53=3,ca54=4,ca55=5') + ['--press', '5:start:6'] + keys(s, 40, PAD), 900)
 CASES['journal'] = (BASE, ['--press', '5:start:6', '--press', '40:right:5', '--press', '54:down:5', '--press', '70:a:5'] + keys(8, 100, ['a', 'a', 'down', 'up'], 50), 820)
 # battles, their messages, menus and the level up at the end; a gate floor's bar with a message up
-for n in ('hd2d/battle1', 'hd2d/enc_6740', 'debug/be_mid1', 'debug/bf_items'):
+for n in ('diorama/battle1', 'diorama/enc_6740', 'debug/be_mid1', 'debug/bf_items'):
     CASES['battle_' + n.split('/')[1]] = ('%s/%s.state' % (L, n), ['--press', '2:start:5'] * (n == 'debug/bf_items') + keys(6, 20, ['a', 'a', 'a', 'down', 'right']), 900)
-CASES['floor'] = (L + '/hd2d/enc_6700.state', poke(dp._ram('11 02 ff ff') + ',' + dp._POKEC) + poke('c915=0,c916=0,c917=ff,c918=ff,c8eb=1', 5) + keys(7, 200, ['a'], 10), 400)
+CASES['floor'] = (L + '/diorama/enc_6700.state', poke(dp._ram('11 02 ff ff') + ',' + dp._POKEC) + poke('c915=0,c916=0,c917=ff,c918=ff,c8eb=1', 5) + keys(7, 200, ['a'], 10), 400)
 
 # every case on the Thor's shape in both displays; one of each on the other shapes, and with the other menu settings
 JOBS = []
 for n in CASES:
     if a.only not in n: continue
     one = not re.search(r'_[245]$', n)
-    for d in ('hd2d', 'enhanced'):
+    for d in ('diorama', 'enhanced'):
         JOBS.append((n, d, SIZES[0], 'menus=2'))
         if a.quick or not one: continue
-        JOBS += [(n, d, z, 'menus=2') for z in (SIZES[1:] if d == 'hd2d' else SIZES[2:3])]
-        if d == 'hd2d': JOBS.append((n, d, SIZES[0], 'menus=1\nparty_cards=0'))
+        JOBS += [(n, d, z, 'menus=2') for z in (SIZES[1:] if d == 'diorama' else SIZES[2:3])]
+        if d == 'diorama': JOBS.append((n, d, SIZES[0], 'menus=1\nparty_cards=0'))
 
 
 def run(job):

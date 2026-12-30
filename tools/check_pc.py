@@ -66,8 +66,8 @@ def t_ingame():
     s = rd(d + '/resume.state'); ok('in the game', 'Quit from Settings keeps the place', r == 0 and not os.path.exists(d + '/end.png') and mem(s, 0xca8d) == mem(ST, 0xca8d) and s != ST)
 def t_settings():
     # Settings: Full screen, Window, Sound, one after the other
-    d = data('settings', OLD, 'hd2d=2\n'); k = keys('Return', 'Up', 'Up', 'Return', *to('Full screen'), 'Right', 'Down', 'Right', 'Down', 'Left'); go(d, k, 180 + 6 * len(k)); s = ini(d)
-    ok('settings', 'full screen, window and sound kept', s.get('full_screen') == '1' and s.get('volume') == '2' and s.get('win_w') in ('800', '1600', '1920') and s.get('hd2d') == '2')
+    d = data('settings', OLD, 'diorama=2\n'); k = keys('Return', 'Up', 'Up', 'Return', *to('Full screen'), 'Right', 'Down', 'Right', 'Down', 'Left'); go(d, k, 180 + 6 * len(k)); s = ini(d)
+    ok('settings', 'full screen, window and sound kept', s.get('full_screen') == '1' and s.get('volume') == '2' and s.get('win_w') in ('800', '1600', '1920') and s.get('diorama') == '2')
 # --- the Controls page. Names as settings.ini has them; a virtual controller presses by SDL's names (Xbox places)
 BACK, START, L1, R1, L3, R3, L2, R2 = 4, 6, 9, 10, 7, 8, 100, 101
 ORDER = ['a', 'b', 'start', 'select', 'up', 'down', 'left', 'right', 'menu', 'ff', 'auto', 'text', 'turbo', 'rewind', 'states', 'flag', 'save', 'load', 'full', 'display', 'border', 'filter']
@@ -149,9 +149,9 @@ def t_every():
     go(d, ['--pad', 'xbox', '--pad', 'ps'] + [str(x) for x in press(130, 'a', 1) + press(150, 'dpdown', 0) + press(170, 'dpup', 1) + press(190, 'a', 0)], 400)
     s = rd(d + '/resume.state'); ok('controls', 'two controllers at once', mem(s, 0xc88a) == 1 and s != ST)
 def t_update():
-    d = data('c_off', OLD, 'hd2d=2\nstart_menu=0\nmenus=2\n'); go(d, ['--hidden', '--pad', 'xbox'], 150); b = ini(d)
-    ok('update from 0.1.7', 'Menu button A: X stays a B, no button opens the menu', b['pad_b'] == '1,2' and b['pad_menu'] == '-1,-1' and b['key_menu'] == '-1,-1' and 'start_menu' not in b and b['hd2d'] == '2')
-    d = data('c_on', OLD, 'hd2d=2\nstart_menu=1\n'); go(d, ['--hidden', '--pad', 'xbox'], 150); b = ini(d); ok('update from 0.1.7', 'Start or X: nothing changes', not any(k[:4] in ('pad_', 'key_') for k in b) and 'start_menu' not in b)
+    d = data('c_off', OLD, 'diorama=2\nstart_menu=0\nmenus=2\n'); go(d, ['--hidden', '--pad', 'xbox'], 150); b = ini(d)
+    ok('update from 0.1.7', 'Menu button A: X stays a B, no button opens the menu', b['pad_b'] == '1,2' and b['pad_menu'] == '-1,-1' and b['key_menu'] == '-1,-1' and 'start_menu' not in b and b['diorama'] == '2')
+    d = data('c_on', OLD, 'diorama=2\nstart_menu=1\n'); go(d, ['--hidden', '--pad', 'xbox'], 150); b = ini(d); ok('update from 0.1.7', 'Start or X: nothing changes', not any(k[:4] in ('pad_', 'key_') for k in b) and 'start_menu' not in b)
 def t_login():
     d = data('login', OLD); go(d, keys('Return', 'Up', 'Up', 'Return', 'Up', 'Up', 'Up', 'Return') + ['--text', '240:Test_Name', '--key', '250:Tab', '--text', '262:secret'], 330)
     ok('sign-in', 'page drawn', os.path.exists(d + '/end.png'))
@@ -164,8 +164,8 @@ def t_mouse():
 def t_real():
     # as a double click opens it (--hidden: no window, no sound): no ROM named, no test pace
     def real(d, args): return subprocess.run([EXE, '--hidden', '--data', d] + args, capture_output=True, text=True, timeout=100)
-    d = data('real', OLD, 'hd2d=2\nhooks=1\nscale=1\n'); r = real(d, ['--pick', GOOD, '--shot', '200:' + d + '/a.png'])
-    s = ini(d); ok('double click', 'first time: asks, starts, keeps the window; the old settings stay', r.returncode == 0 and os.path.exists(d + '/a.png') and int(s.get('win_w', 0)) >= 640 and s['hd2d'] == '2' and rd(d + '/dwm.sav') == SAV)
+    d = data('real', OLD, 'diorama=2\nhooks=1\nscale=1\n'); r = real(d, ['--pick', GOOD, '--shot', '200:' + d + '/a.png'])
+    s = ini(d); ok('double click', 'first time: asks, starts, keeps the window; the old settings stay', r.returncode == 0 and os.path.exists(d + '/a.png') and int(s.get('win_w', 0)) >= 640 and s['diorama'] == '2' and rd(d + '/dwm.sav') == SAV)
     r = real(d, keys('Return', 'Return') + ['--shot', '500:' + d + '/b.png']); s = rd(d + '/resume.state')
     ok('double click', 'second time: no question, Continue', r.returncode == 0 and os.path.exists(d + '/b.png') and mem(s, 0xc88a) == 1 and mem(s, 0xca8d) == mem(ST, 0xca8d) and s != ST and rd(d + '/dwm.sav') == SAV)
     p = subprocess.Popen([EXE, '--hidden', '--data', d, '--shot', '900:' + d + '/c.png'], stderr=subprocess.DEVNULL)
@@ -180,9 +180,9 @@ def t_menu_resume():
         subprocess.run([EXE, 'local/dwm.gbc', '--data', d, '--size', '640x360', '--shot-every', '20:' + d + '/s', '--shot', '230:' + d + '/end.png'] + [y for k in (40, 70, 100, 130) for y in ('--press', f'{k}:b')],
                        env=dict(os.environ, SDL_AUDIO_DRIVER='dummy', DWM_SHOT_GB='1'), capture_output=True, timeout=100)
         return [Image.open(f'{d}/s_{k:05d}_gb.png').convert('RGB').tobytes() for k in range(20, 221, 20)]
-    o = gb('o', 'hd2d=0\n')
-    for n, v in (('HD Enhanced', 2), ('HD-2D', 1)): ok('menu open in the save', f'{n}: the game underneath is the same', gb(str(v), f'hd2d={v}\n') == o)
-    a, b = data('m_direct', OLD, 'start_screen=0\nhd2d=2\n'), data('m_go', OLD, 'hd2d=2\n')
+    o = gb('o', 'diorama=0\n')
+    for n, v in (('HD Enhanced', 2), ('Diorama', 1)): ok('menu open in the save', f'{n}: the game underneath is the same', gb(str(v), f'diorama={v}\n') == o)
+    a, b = data('m_direct', OLD, 'start_screen=0\ndiorama=2\n'), data('m_go', OLD, 'diorama=2\n')
     subprocess.run([EXE, 'local/dwm.gbc', '--data', a, '--size', '640x360', '--shot', '120:' + a + '/end.png'], env=dict(os.environ, SDL_AUDIO_DRIVER='dummy'), capture_output=True, timeout=100)
     go(b, keys('Return', 'Return'), 262, size='640x360')
     x, y = (Image.open(d + '/end.png').convert('RGB').crop((0, 140, 640, 360)).tobytes() for d in (a, b)); off = sum(abs(p - q) > 40 for p, q in zip(x, y)) / len(x)

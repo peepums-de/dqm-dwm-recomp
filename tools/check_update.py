@@ -20,7 +20,7 @@ EXE = 'DQM-DWM Recomp.exe'
 def texts(v, more=()): return {'README.txt': f'DQM-DWM Recomp for Windows\r\nversion {v}\r\n'.encode(), 'LICENSE.txt': b'GPL ' + v.encode(), 'licences/SDL.txt': b'SDL ' + v.encode(), **{m: b'new ' + v.encode() for m in more}}
 T_OLD, T_NEW = texts('0.2.2'), texts('0.3', ['licences/more-1.txt'])
 FOREIGN = {'my notes.txt': b'mine', 'mods/a.bin': b'\1\2', 'licences/my own.txt': b'also mine', 'Dragon.gbc.txt': b'x'}
-SAVE = {'dwm.sav': bytes(range(256)) * 32, 'settings.ini': b'hd2d=2\nvolume=0\n'}
+SAVE = {'dwm.sav': bytes(range(256)) * 32, 'settings.ini': b'diorama=2\nvolume=0\n'}
 def make_zip(files, top='DQM-DWM Recomp/', method=zipfile.ZIP_DEFLATED, extra=()):
     o = io.BytesIO()
     with zipfile.ZipFile(o, 'w', method, compresslevel=1) as z:

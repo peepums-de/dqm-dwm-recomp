@@ -1,6 +1,6 @@
 # Tile catalogs
 
-What every tile of a tileset family is, as a role that decides its shape in HD-2D. Read by
+What every tile of a tileset family is, as a role that decides its shape in Diorama. Read by
 `tools/tiles/scene.py` (design: Fable's tool design, 12-18). One file per family, `FAMILY.txt`:
 
     family NAME tilesets BANK:ENTRY[,BANK:ENTRY...] view oblique|room|open

@@ -11,7 +11,7 @@
 import json, math, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FLAME, FACE, FIGURE, LOW = 1, 3, 4, 12         # hd2d.h HD2D_PROP_*
+FLAME, FACE, FIGURE, LOW = 1, 3, 4, 12         # diorama.h DIORAMA_PROP_*
 S = math.sqrt(0.5)
 CUT = 0x2c0c06             # the church's cut face
 # a fire on a roof leans back to face the camera (56 degrees down) as the fires on the ground do, upright it

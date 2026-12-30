@@ -1,4 +1,4 @@
-# The great tree's trunk (map 01): every tile's role, which decides its shape in HD-2D.
+# The great tree's trunk (map 01): every tile's role, which decides its shape in Diorama.
 # Format: tools/tiles/catalog/README.md. KEYS[@PAL] ROLE WHAT [PARAMS]; stamp NAME WxH KEYS / KEYS ROLE WHAT [PARAMS]
 family tree-trunk tilesets 2a:08 view tree
 

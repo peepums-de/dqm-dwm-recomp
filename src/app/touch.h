@@ -173,7 +173,7 @@ static void touch_layout(int w, int h) {
   const SDL_FPoint usual[T_N] = {{x0 + 23 * k, y1 - 23 * k}, {x1 - 13 * k, y1 - 27 * k}, {x1 - 29 * k, y1 - 15 * k}, {x1 - e - 6 * k, tl.row_y + 3.75f * k},
                                  {x1 - e - 22.5f * k, tl.row_y + 3.75f * k}, {x0 + e + 4 * k, tl.row_y + 4 * k}, {x1 - e - 6.5f * k, y1 - 40.5f * k}};
   for (int i = 0; i < T_N; i++) tl.size[i] = 1, tl.box[i] = (SDL_FRect){usual[i].x - touch_half(i, 1).x, usual[i].y - touch_half(i, 1).y, 2 * touch_half(i, 1).x, 2 * touch_half(i, 1).y};
-  if (settings.hd2d == DISPLAY_ORIGINAL && game_rect.h > 0) {
+  if (settings.diorama == DISPLAY_ORIGINAL && game_rect.h > 0) {
     // the Game Boy's picture has the party's numbers in its last two rows: B stands under them, or over them (12-27)
     SDL_FRect rows = {game_rect.x, game_rect.y + game_rect.h * 128 / 144, game_rect.w, game_rect.h * 16 / 144};
     // (the cross too, where it isn't only the tip of an arm)

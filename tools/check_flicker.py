@@ -1,4 +1,4 @@
-"""Does the HD-2D picture flash as you walk? Frame to frame, which no still shows (12-23).
+"""Does the Diorama picture flash as you walk? Frame to frame, which no still shows (12-23).
 
   python tools/check_flicker.py [--exe build-win/dwm-thor.exe] [--rom local/dwm.gbc] [--sizes 1280x720]
                                 [--hz 60] [--frames 420] [--keep DIR] [WALK ...]
@@ -25,7 +25,7 @@ import argparse, concurrent.futures as cf, os, random, shutil, subprocess, sys, 
 import numpy as np
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WALKS = ['local/hd2d-work/cov/fl/floor_03_0.state=b', 'local/hd2d-work/cov/fl/floor_0c_1.state', 'local/hd2d-work/cov/fl/floor_0d_0.state=b', 'local/hd2d-work/cov/fl/floor_0e_0.state', 'local/hd2d-work/cov/fl/floor_06_0.state', 'local/scenes/states/map_00_0_0.state',
+WALKS = ['local/diorama-work/cov/fl/floor_03_0.state=b', 'local/diorama-work/cov/fl/floor_0c_1.state', 'local/diorama-work/cov/fl/floor_0d_0.state=b', 'local/diorama-work/cov/fl/floor_0e_0.state', 'local/diorama-work/cov/fl/floor_06_0.state', 'local/scenes/states/map_00_0_0.state',
          'local/scenes/states/map_04_0_0.state', 'local/scenes/states/map_3d_0_0.state', 'local/scenes/states/map_46_0_0.state']
 LIFT, BLIP, VEIL = 1.5, 45.0, 0.1
 N = 32 * 18
@@ -57,7 +57,7 @@ def run(a, walk, size, tmp):
             f.write(b'DWMREC1\0' + bytes([1]) + walk_inputs(a.frames, f'{name}{a.seed or seed}'))
         stem = base
     log = base + '.txt'
-    cmd = [os.path.abspath(a.exe), os.path.abspath(a.rom), '--data', base + '_data', '--no-resume', '--hd2d', '--replay', os.path.abspath(stem),
+    cmd = [os.path.abspath(a.exe), os.path.abspath(a.rom), '--data', base + '_data', '--no-resume', '--diorama', '--replay', os.path.abspath(stem),
            '--pace', str(a.hz), '--size', size, '--flicker', log]
     with open(base + '.log', 'w') as f:
         try:

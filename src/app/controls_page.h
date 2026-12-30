@@ -341,7 +341,7 @@ static void act_do(int act) {
   case ACT_STATES: if (!flag.on) states_open(); break;
   case ACT_SAVE: run_command(CMD_SAVE_STATE); break;
   case ACT_LOAD: run_command(CMD_LOAD_STATE); break;
-  case ACT_DISPLAY: run_command(CMD_HD2D_TOGGLE); break;
+  case ACT_DISPLAY: run_command(CMD_DIORAMA_TOGGLE); break;
   case ACT_BORDER: run_command(CMD_BORDER_TOGGLE); break;
   case ACT_FILTER: run_command(CMD_FILTER_NEXT); break;
 #ifdef DESKTOP

@@ -53,15 +53,15 @@ public class DwmActivity extends SDLActivity {
             CMD_SCALE_TOGGLE = 5, CMD_SMOOTH_TOGGLE = 6, CMD_HOOKS_ON = 7, CMD_HOOKS_OFF = 8,
             CMD_RA_LOGOUT = 9, CMD_SAVE_NOW = 10, CMD_FPS_TOGGLE = 11, CMD_BORDER_TOGGLE = 12, CMD_FILTER_NEXT = 13,
             CMD_INSTANT_TEXT_TOGGLE = 14, CMD_SUSPEND = 15, CMD_RESUME = 16, CMD_RECORD_TOGGLE = 17,
-            CMD_HD2D_TOGGLE = 18, CMD_FLAG = 19,
+            CMD_DIORAMA_TOGGLE = 18, CMD_FLAG = 19,
             CMD_CONTROLS = 20, CMD_TOUCH = 21,     // the Controls page and the Touch controls page on the top screen
             CMD_TITLE_TAP = 22;                    // any button, where the title asks for one
     // state slots: CMD_SLOT_SAVE + n (1-4); CMD_SLOT_LOAD + n, and + 0 for where you last left off
     static final int CMD_SLOT_SAVE = 100, CMD_SLOT_LOAD = 200, STATE_SLOTS = 4;
     // a setting to one value: CMD_SET + key * 100 + value; nativeSettings gives the current ones
     static final int CMD_SET = 1000, SET_FF = 0, SET_FF_SPEED = 1, SET_FILTER = 2, SET_SCALE = 3, SET_SMOOTH = 4,
-            SET_BORDER = 5, SET_FPS = 6, SET_INSTANT = 7, SET_RECORD = 8, SET_HOOKS = 9, SET_HD2D = 10, SET_CARDS = 11,
-            SET_MENUS = 12, SET_MENU_PARTY = 13, SET_ITEM_LIST = 14, /* 15 was the menu button, now on the Controls page */ SET_RUN = 16, SET_SEAMLESS = 17, SET_START_SCREEN = 18, SET_NIGHT_MENUS = 19, SET_MINIMAP = 20, SET_FF_BATTLE = 21;
+            SET_BORDER = 5, SET_FPS = 6, SET_INSTANT = 7, SET_RECORD = 8, SET_HOOKS = 9, SET_DIORAMA = 10, SET_CARDS = 11,
+            SET_MENUS = 12, SET_MENU_PARTY = 13, SET_ITEM_LIST = 14, /* 15 was the menu button, now on the Controls page */ SET_RUN = 16, SET_SEAMLESS = 17, SET_START_SCREEN = 18, SET_NIGHT_MENUS = 19, SET_MINIMAP = 20, SET_FF_BATTLE = 21, SET_DETAIL = 22, SET_BLUR = 23, SET_DISTANCE = 24;
     static native String nativePageList();      // the Settings page's rows (page_opts in app.c), for the lower screen's own
     static native String nativeSettings();      // "key=value" lines: ff, ff_speed, filter, integer_scale, ...
 

@@ -28,9 +28,9 @@ static inline void instant_text_step(GB *gb) {
 // else the app did before that frame. Anything else that changes the machine (a rewind, a state
 // loaded, a reset) ends the recording and starts a new one.
 #define REC_MAGIC "DWMREC1"
-// REC_WORLD: hd2d/world.h stepped after the frame; REC_MENU: field_menu_open before it; REC_SORT_*:
+// REC_WORLD: diorama/world.h stepped after the frame; REC_MENU: field_menu_open before it; REC_SORT_*:
 // bag_sort before it, the order (BAG_SORT_*) + 1 in those two bits; REC_OPTN: optn_step before it
-// (REC_RUN in a battle, where nobody runs: the frame ran the original code, hd2d/battle_ahead.h)
+// (REC_RUN in a battle, where nobody runs: the frame ran the original code, diorama/battle_ahead.h)
 enum { REC_HEADER = 9, REC_INSTANT_TEXT = 1, REC_RUN = 2, REC_GLIDE = 4, REC_WORLD = 8, REC_MENU = 16,
        REC_SORT_SHIFT = 5, REC_SORT_MASK = 0x60, REC_OPTN = 0x80 };
 static inline bool rec_original(const GB *gb, uint8_t flags) { return (flags & REC_RUN) && gb->mem[0xc88a] == 2; }
@@ -52,7 +52,7 @@ static inline bool run_wanted(GB *gb) {
          (gb->mem[H_PLAYER_FLAGS] & 0xc2) == 0 && !gb->mem[W_LINK_ACTIVE];
 }
 
-// Seamless screen scrolls, while the HD-2D view is up (the whole map is on screen there, so the
+// Seamless screen scrolls, while the Diorama view is up (the whole map is on screen there, so the
 // game's slide from one screen to the next is only a pause): the slide runs in one frame (cpu.c's
 // trap at FieldScrollScreen runs its steps back to back and writes each queued strip straight into
 // VRAM), the status bar is not put in the window for it, the followers are not pulled onto the

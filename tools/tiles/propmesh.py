@@ -3,8 +3,8 @@
 #
 # A vertex: x, y, z (map pixels from the picture's top-left, y up, z down the picture), u, v (the picture's
 # pixel), the normal, how it is lit. The port moves a face's picture half a pixel in along its normal
-# (hd2d_gl.c prop_vs); quad() moves it out by as much, so u, v here are where the picture is really read.
-# The last number says how the face is lit (hd2d.h HD2D_PROP_*; 0: as furniture).
+# (diorama_gl.c prop_vs); quad() moves it out by as much, so u, v here are where the picture is really read.
+# The last number says how the face is lit (diorama.h DIORAMA_PROP_*; 0: as furniture).
 import json, os
 
 WALL, FIGURE, RIM = 3, 4, 5
@@ -69,7 +69,7 @@ def voxels(tris, vox, bottom=False, back=None, lit=0):
 def write(name, tileset, keys, tris, source, ground="pave", cut=False, tops=True):
     """tools/tiles/models/NAME.dwm.json. keys: its tiles, a row of strings each (all must match). Every
     pixel the faces show is one of the picture's, so nothing is cut (no holes for the
-    background), unless cut says so: then the port cuts it by its colour (hd2d_scene.c cut_background)."""
+    background), unless cut says so: then the port cuts it by its colour (diorama_scene.c cut_background)."""
     p = {"format": "dwm-prop", "version": 1, "name": name, "source": source, "tileset": tileset,
          "anchor": keys[0].split()[0], "w": len(keys[0].split()), "h": len(keys), "ground": ground, "cut": cut, "tops": tops,
          "triangles": len(tris) // 3, "keys": keys, "verts": tris}

@@ -1,8 +1,8 @@
 # Levels files
 
-Where each part of a cliff map (the great tree's trunk, map 01) stands in HD-2D. One file per
-fixed map, `MM.txt` (the map number in hex). `tiles.py header` embeds them in `src/hd2d/materials.h`
-(`hd2d_levels`); the scene (`apply_levels` in hd2d_scene.c) builds the map from it instead of
+Where each part of a cliff map (the great tree's trunk, map 01) stands in Diorama. One file per
+fixed map, `MM.txt` (the map number in hex). `tiles.py header` embeds them in `src/diorama/materials.h`
+(`diorama_levels`); the scene (`apply_levels` in diorama_scene.c) builds the map from it instead of
 guessing.
 
     # comments
@@ -32,7 +32,7 @@ Tools (`tools/tiles/levels.py`):
 - `check [MM]`: one object (touching ladder, face or inset tiles of one material: a sign, a door) given
   two levels.
 
-To fix a map: look at the overlay and the HD-2D render, change letters, `tiles.py header`, rebuild,
-render again. Test views without blur or clouds: `DWM_HD2D_VIEW=PITCH,YAW[,ZOOM]` on dwm-thor
+To fix a map: look at the overlay and the Diorama render, change letters, `tiles.py header`, rebuild,
+render again. Test views without blur or clouds: `DWM_DIORAMA_VIEW=PITCH,YAW[,ZOOM]` on dwm-thor
 (`50,0,2.2` the usual angle farther out, `15,70,2.2` from the side, `89,0` from above).
 `DWM_LEVELS_DUMP=FILE` writes what the port's rules would make (to compare).

@@ -4,7 +4,7 @@
   `ref/dwm-decomp` is a clone of a private repository: read it, don't edit it here.
 - After changing the decomp's C, or pulling a newer decomp: `cmake --build build-win` regenerates
   `src/gen`. Then run `python tools/verify_all.py local/dwm.gbc --sav local/sameboy.sav` before
-  trusting a routine in `on` mode: every play at once (seeds 7, 11, 2; `local/hd2d/battle1.state` and
+  trusting a routine in `on` mode: every play at once (seeds 7, 11, 2; `local/diorama/battle1.state` and
   `enc_6740.state`, since random input from the start never reaches battles; the debug plays), each a
   `tools/verify_hooks.py` run (logs and results in `local/verify/`), then verified.txt written once:
   safe in some play, wrong in none. One play alone: `verify_hooks.py ... --write --merge` as before.
@@ -30,7 +30,7 @@
   BATTLE EDIT) is in the ROM behind `jr $044d` at 00:03f6. `dwm-headless --debug-shortcut` makes it
   `jr nz` in memory: hold A+B and press Select (twice from the field) to open it. Test runs only.
   Example: `--debug-shortcut --press 10:a+b:120 --press 40:select:6 --press 80:select:6` from
-  `local/hd2d/throne.state`; then down x4 + A is BATTLE EDIT, down x2 + A GAME EDIT.
+  `local/diorama/throne.state`; then down x4 + A is BATTLE EDIT, down x2 + A GAME EDIT.
   `python tools/debug_plays.py local/dwm.gbc --make --verify` builds test states through it
   (`local/debug/`: battles by enemy template, a floor with the debug party, a release list after a
   forced recruit) with `dwm-headless --poke FRAME:ADDR=VAL`, then verifies from each; recordings
@@ -65,10 +65,10 @@
   lists routines no play entered by a call (jump-table steps never show there even when run).
 - A routine is verified only if `adopt` mode matches `off` frame for frame. A shadow mismatch is a
   wrong result. An adopt-only difference means the binding comment is missing an output.
-- HD Enhanced (settings hd2d=2; the panel's DISPLAY: ORIGINAL 0 / HD ENHANCED 2 / HD-2D 1, `--enhanced`
+- HD Enhanced (settings diorama=2; the panel's DISPLAY: ORIGINAL 0 / HD ENHANCED 2 / Diorama 1, `--enhanced`
   on the Windows app): the map flat and whole, widescreen, the camera on the player (`present_flat`
-  in app.c, `build_flat_colours`/`build_flat_sprites` in hd2d_scene.c, `v->flat`). Both HD displays
-  arm glide and `world_step` (`src/hd2d/world.c`, REC_WORLD in recordings, `dwm-headless --world`):
+  in app.c, `build_flat_colours`/`build_flat_sprites` in diorama_scene.c, `v->flat`). Both HD displays
+  arm glide and `world_step` (`src/diorama/world.c`, REC_WORLD in recordings, `dwm-headless --world`):
   on map entry it builds every screen's people from LoadMapObjects (0b:02 then 0b:07, IE cleared
   during the call: those routines `ei` and VBlank ran a field frame inside), keeps each other
   screen's machine and runs its people every frame (UpdateAllMapObjects 06:4028, DrawMapObjects
@@ -78,7 +78,7 @@
   the top screen's 120 Hz mode, but the Thor's system peak refresh rate (60 on 12-18) caps it.
   ORIGINAL code still pauses ~8 frames at a screen edge (the scroll's own waits); C doesn't.
   12-18 fixes (the user's new game): HD Enhanced's colours are the palette registers' (`shown_colour`,
-  `flat_recolour`, `flat_index` in hd2d_scene.c; a fade or the tree's pulse is in the map's colours,
+  `flat_recolour`, `flat_index` in diorama_scene.c; a fade or the tree's pulse is in the map's colours,
   also with a message up) and round the map is black as the registers show it (`flat_margin`): the
   white veil over the whole picture made fades and flashes grey; `fade` is now only a held frame's rest.
   (Battles: see the 12-18 battles note below.) The field's own figures are redrawn with a message or menu up
@@ -90,24 +90,24 @@
   they're remade, and screens whose list didn't change keep theirs (people don't jump); no record
   swap on entering a screen while the ghosts are stale. These change REC_WORLD replays that cross
   such moments. `DWM_SHOT_GB=1` with `--shot-every` also writes each frame's Game Boy picture
-  (PREFIX_N_gb.png) for frame-by-frame comparison. 12-18 battles in HD Enhanced: HD-2D's battle
+  (PREFIX_N_gb.png) for frame-by-frame comparison. 12-18 battles in HD Enhanced: Diorama's battle
   staged flat (`v->flat_battle`, `flat_battle_draw` in app.c) on the game's own plain background (the
   user: no map, the battle white as the original; tried and rejected: the field's map behind, then a
   zoomed-in piece of it): the whole picture the colour the Game Boy shows (`battle_paper`: the
   commonest colour of the frame's edge columns, rows 48-95; taken back by the fade veil's amount so
-  fades and flashes come out as the GB's). On it, framed by HD-2D's battle camera (`hd2d_battle_camera`
-  in hd2d_gl.c, no GL: the cards where and as big as HD-2D's picture shows them), HD-2D's battle cards
+  fades and flashes come out as the GB's). On it, framed by Diorama's battle camera (`diorama_battle_camera`
+  in diorama_gl.c, no GL: the cards where and as big as Diorama's picture shows them), Diorama's battle cards
   from `v->sprite`/`v->atlas` (lunge, flash, shake, fade) with a faint soft oval shadow at each one's
   feet, each enemy's name on a plate over its card (`enemy_plates`, `enemy_name`: the species name from
   bank $41 and, when another enemy shares the species, the game's own number, glyph $0b + how many come
-  before it, "Slime1"; following the card, fading with it; `Hd2dScene.card_sprite` maps battle slots to
-  cards; HD Enhanced only), `fx_rgba` as HD-2D, the windows by `battle_windows_of` (scene + a projection; HD-2D's own is
+  before it, "Slime1"; following the card, fading with it; `DioramaScene.card_sprite` maps battle slots to
+  cards; HD Enhanced only), `fx_rgba` as Diorama, the windows by `battle_windows_of` (scene + a projection; Diorama's own is
   `battle_windows`) except the message window: `flat_battle_message`, message_box's look wide at the
   bottom under the party's boxes (paper cleared; its scale drops until it fits). It starts with
-  HD-2D's crumble drawn flat (`flat_map`: 16 px pieces shaking loose and falling, the same timing as
-  hd2d_gl.c) into black, then the game's own fade up to white; it ends by staying on the battle through
-  its fade (a frame all white or black after it is held, `hd2d_scene_build`).
-- HD menus (both HD displays, `style_ui` in hd2d_scene.c): the game's windows (corner tiles $fa-$fd,
+  Diorama's crumble drawn flat (`flat_map`: 16 px pieces shaking loose and falling, the same timing as
+  diorama_gl.c) into black, then the game's own fade up to white; it ends by staying on the battle through
+  its fade (a frame all white or black after it is held, `diorama_scene_build`).
+- HD menus (both HD displays, `style_ui` in diorama_scene.c): the game's windows (corner tiles $fa-$fd,
   dividers $ec $eb $ed) and runs of loose text become `ui_panel`s the app draws as the party cards'
   rounded panels (`ui_panels` in app.c); ui_rgba keeps only light letters, pictures and sprites, and
   the blank tile's colour ($e0, the "paper") is clear, so the field shows through. `ui_mask` is
@@ -126,7 +126,7 @@
   off hold-B running and glide/world. A window cut by one drawn over it still becomes a panel.
   Colours (`Theme`, `dq_window` in app.c): GAME (default) draws every panel as the game's own window,
   cream #ffffd6 inside a black line, a cream line and a heavier black line, dark letters (the game's own
-  colours: hd2d_scene.c `hd2d_ui_light` 0), gold #bd9431 to light a choice, brown #7b4a10 for headings;
+  colours: diorama_scene.c `diorama_ui_light` 0), gold #bd9431 to light a choice, brown #7b4a10 for headings;
   `night_menus` (Menu colours: Night) is the earlier dark glass with light letters.
   12-18 message window (`message_box` in app.c, menus PANELS / COMPACT, both HD displays, not
   battles): the game's whole-width message window (`is_message_panel`) is drawn wide at the
@@ -154,8 +154,8 @@
   cursor moves ($e8) or menu lines ($f1) draw the game's own rows. When the message is done and the
   printer moves on (a shop's list), the last paragraph stays while the window's cells don't change.
   HD Enhanced resumed with a message or menu up builds its colours from the tile pictures load_map's
-  run of LoadCurrentMapScreen left (`cache.vram`, `tile_vram` in hd2d_scene.c): the font is over
-  the map's tiles in live video memory then. HD-2D still waits for it to close (`build_heights`).
+  run of LoadCurrentMapScreen left (`cache.vram`, `tile_vram` in diorama_scene.c): the font is over
+  the map's tiles in live video memory then. Diorama still waits for it to close (`build_heights`).
   A floor's party strip (the game's loose text on the bottom rows: icons, HP / MP or LV; v0.1.0 drew
   it as a loose-text panel hugging its letters, the frame over them) is taken out of the layer
   (`is_party_strip`: a loose panel, y0 = row * 8 - 1, from row 13 down, 120+ px wide) and drawn as its
@@ -170,7 +170,7 @@
   drawn from VRAM and BG palette 7 (paper = the blank tile $e0's colour: the second icon is red in
   colour 0); the game's own rows only with no party. Cards are 0.66 of their old size (`party_cards`,
   `cards_shown`; hidden under the whole bag) and HD Enhanced draws them too. Field menu: the game
-  takes the player and party out of OAM (portraits and icons go there): hd2d_scene.c keeps the last
+  takes the player and party out of OAM (portraits and icons go there): diorama_scene.c keeps the last
   field frame's figures while FLAG_MENU is up (`figures_field`, `figures_key`; off in battles and the
   OAM path). The field stops under the menu in the original too, so the party standing still is
   right; the menu's icons animate as the game draws them. With Menu party shown and the commands up
@@ -178,7 +178,7 @@
   into row 13) is one window from y 56 (`menu_party_draw`, smaller when Panels leaves no room), cards
   hidden; other pages get a window round a loose portrait (INFO). Test: `--press 5:start` from
   local/flicker/thor.state; `--press 30:a` opens INFO.
-- 12-21 windows (a tester's photo: broken boxes in both HD displays; hd2d_scene.c, app.c): `ui_windows`
+- 12-21 windows (a tester's photo: broken boxes in both HD displays; diorama_scene.c, app.c): `ui_windows`
   finds each window's whole rectangle, its border tiles seen or under a window already found (the shop's
   how-many box over its list), and lists them bottom to top; `ui_pieces` takes what is left (a window
   opening, closing or drawn row by row). The message window opens and closes from its middle row
@@ -187,7 +187,7 @@
   library's book) is all UI, no paper colour. Menus: Game draws the game's own pixels under `ui_mask`.
   Windows too tall for the room over the message box are drawn smaller (menu_layer).
   A window opened over another overwrites its tiles: `ui_remember` keeps what each window had there
-  (`Hd2dScene.ui_below`, forgotten when the row's other letters change), so a small window that cuts a
+  (`DioramaScene.ui_below`, forgotten when the row's other letters change), so a small window that cuts a
   word (`beside` in app.c: the shop's how-many box) is drawn beside the other one and YES / NO stands
   clear of the list, its prices shown. A state loaded with the box already open has nothing to put back.
   Frames leave 3 Game Boy pixels round the letters on every side (`window_frame`; the game leaves 1 on
@@ -203,7 +203,7 @@
   Test runs with `--shot`/`--shot-every` make no sound (SDL's dummy audio driver).
   To run a map's script: warp, then poke d8d3 map, d8d4 script, d8d5/d8d6 position - 1 (`ff ff` for its
   start: at 0 its operands run as message numbers, and one past $9ff goes off StartTextByNumber's table).
-- Figures' cards (12-27, hd2d_gl.c `a_cell`): what a card reads from the atlas is clamped inside its own picture. Without it the Thor's GPU
+- Figures' cards (12-27, diorama_gl.c `a_cell`): what a card reads from the atlas is clamped inside its own picture. Without it the Thor's GPU
   read a clear row just past the edge and a line of the floor showed between a figure's halves ("every other step": where its middle fell on a
   row of the screen). The PC doesn't show it; take `centroid` off `v_uv` in the sprite shaders to see it there.
 - Lower screen (PanelPresentation `followFloor`, 12-20): a gate floor switches to MAP (from
@@ -214,14 +214,14 @@
   `panel_intro` in app.c says which. Its tests: `intro N` and `logo` steps in tools/panel_shots.
 - Start screen (settings.start_screen, default on; `--start-screen` forces it with `--no-resume`): at
   launch CONTINUE (resume.state, else the newest slot), NEW GAME (Visual Options: Original Gameboy, HD
-  Enhanced, HD-2D, each beside a live picture; then power on with the cartridge save) and SETTINGS.
+  Enhanced, Diorama, each beside a live picture; then power on with the cartridge save) and SETTINGS.
   The pictures are scripted, nothing packaged (`start_run` in app.c): the game boots, at a frame from
   290-440 (`DWM_START_BOOT=N` fixes it) gets field mode 1 at map 4 (248,200) with wDebugTestParty
   (a random party; a frame that doesn't take the jump retries), then two machines walk to the next
   screen's middle (408) and back by position (`Walk`): one original code with the slide (the Original
   box), one verified C seamless with world (the HD boxes), swapped into `gb` in turn (C stack
   suppressed so nothing parks). While it's up the main loop runs no frames and nothing saves
-  (resume.state, dwm.sav, rewind). `draw_game` draws a display into a box (viewport; HD-2D through
+  (resume.state, dwm.sav, rewind). `draw_game` draws a display into a box (viewport; Diorama through
   `gl_box_*`); HD Enhanced has its own scene (`flat_scene`). On Windows the GL renderer is chosen
   whenever the start screen will show.
   12-18 phases (`START_PREP, START_TITLE, START_MAIN, START_VISUAL, START_RA`): a first run (no
@@ -259,7 +259,7 @@
   (halves: x1.5, x2, x4, off, a press a step) and `ff_battle` (on / off, at settings.ff_speed); `ff_halves()` is the speed now, by wGameMode, and
   `ff_press` (L2 or Tab) changes the one that counts where you are. The card says x1 for a second when the game goes back to its own speed.
   Its game frames are spread by the clock in the main loop (`lag`: how far a picture is behind the last one run; HD Enhanced and
-  HD-2D draw the party and the camera there: `picture_lag`, `Hd2dScene.lag`), `DWM_PACE_TRACE=1` prints each picture's; auto battle (`auto_battle`, R2 / R) presses the command menu's FIGHT through `auto_battle_joy` (assist.h), before the look-ahead's
+  Diorama draw the party and the camera there: `picture_lag`, `DioramaScene.lag`), `DWM_PACE_TRACE=1` prints each picture's; auto battle (`auto_battle`, R2 / R) presses the command menu's FIGHT through `auto_battle_joy` (assist.h), before the look-ahead's
   filter, so recordings hold what the game got. Rewind has no button by default and keeps no history until it has one (`rewind_mapped`).
   Triggers count as down over 12000 and up under 7000. **`python tools/check_single.py`** (~1 min; `--only two`: the two fast forward switches; `--out` when two runs go at once) checks them; `DWM_HELD_TRACE=1` prints
   "switch FRAME ff auto rewind field battle in" (ff in halves, the speed now; in: a battle); `--pad-press FRAME:PAD:lefttrigger=12500` holds a trigger part of the way.
@@ -347,17 +347,17 @@
 - Converted C sees the hardware registers through `io_sync_in`/`io_sync_out` in `src/hooks/hooks.c`
   (the APU keeps its own registers, so `gb_mem[$ff10..$ff3f]` is stale otherwise). Shadow mode also
   compares register writes, through `io_write_watch` in `core/bus.c`.
-- HD-2D (`src/hd2d/`): the scene builder runs the game's `LoadCurrentMapScreen` on the machine and
+- Diorama (`src/diorama/`): the scene builder runs the game's `LoadCurrentMapScreen` on the machine and
   restores it. After touching it, check a replay's `--hash` is the same with and without
-  `--hd2d-every`. Test renders on Windows: `dwm-thor ROM --data local/hd2d/data --state S --hd2d
+  `--diorama-every`. Test renders on Windows: `dwm-thor ROM --data local/diorama/data --state S --diorama
   --size 1280x720 --shot 90:OUT.png` (use a test data folder: the app writes resume.state there).
-  `local/hd2d/warp.py` makes a state that warps to another map, for scenes you haven't reached.
+  `local/diorama/warp.py` makes a state that warps to another map, for scenes you haven't reached.
   `--shot`/`--shot-every` open the window hidden (the user works on this machine: never put a
-  test window in front of them). Battles in HD-2D: `local/hd2d/enc_6740.state` is 8 frames before a random encounter on a beach
+  test window in front of them). Battles in Diorama: `local/diorama/enc_6740.state` is 8 frames before a random encounter on a beach
   floor, `battle1.state` a battle with no field scene (the meadow). Without vsync the Windows app
   draws far faster than the game runs; `--shot`/`--shot-every` make it one game frame a picture.
   Flag reports from the Thor: whenever the Thor is connected, first run `python tools/tiles/flags.py scan`
-  (DWM_ADB = the adb path): it pulls new reports into `local/hd2d-reports/` and lists the ones to fix
+  (DWM_ADB = the adb path): it pulls new reports into `local/diorama-reports/` and lists the ones to fix
   (fix them, then `flags.py done BASE`); "Flag for manual modeling" reports go to `tools/tiles/manual/`,
   a folder each (pictures, block.png, where.txt) for the user to model in the studio: don't fix those.
   Testers' reports (12-18): the panel's Menu tab EXPORT FLAGS (`FlagExport.java`) puts every report's
@@ -366,8 +366,8 @@
   run `python tools/tiles/flags.py import FILE` (`-` for stdin): it undoes chat mangling (quotes, `>`,
   CRLF, blank lines), writes new reports with a `BASE.from` (version, device), lists them as scan
   does and makes the pictures again here (warp to the report's map and position from throne.state,
-  headless frame and a hidden HD-2D render, no lit block); dungeon floors are skipped.
-- HD-2D scene tool (12-18, Fable's design: scratchpad tool_design.md, summary here): `tools/tiles/scene.py`.
+  headless frame and a hidden Diorama render, no lit block); dungeon floors are skipped.
+- Diorama scene tool (12-18, Fable's design: scratchpad tool_design.md, summary here): `tools/tiles/scene.py`.
   A tileset family's catalog (`tools/tiles/catalog/FAMILY.txt`, README there) gives each tile key
   (`@PAL` when the palette changes its meaning) a role from a closed set (ground, top, face, void,
   liquid, edge, decal, stairs, object, canopy) and stamps (2x2 doors, signs: one object). A decal (door,
@@ -376,32 +376,32 @@
   builds from roles, not collision) and `local/scenes/MM.json`; heights from the drops between platforms
   (face rows x 8, ladders weighted), disagreements printed. Map fixes: `tools/tiles/scenes/MM.txt`
   (`fix cA-B rC-D ROLE WHAT [level=X]`). `scene.py at MM C R` (why a tile is what it is), `overlay`,
-  `check` (runs the port hidden with `DWM_HD2D_SCENE_DUMP` and checks S1 walkable flat, S2 ground never
+  `check` (runs the port hidden with `DWM_DIORAMA_SCENE_DUMP` and checks S1 walkable flat, S2 ground never
   a face, R3 objects not torn, R2 no towers, S9 all labelled), `proof MM [--user]` (local/proofs:
   original, overlay, game camera, side, top + checks; states in local/scenes/states/map_MM_X_Y.state).
   `tools/tiles/user_rules.txt`: each thing the user has said and the check that holds it. Process: checks
   pass, a second agent reviews the agent sheets blind, then the user gets the --user sheets.
   `scene.py states MM` makes the screen states (the party warped onto the walkable block nearest each
-  screen's middle). On roles maps (12-18): mist (role m) stays on the bark as HD2D_MAT_MIST (232 + how
+  screen's middle). On roles maps (12-18): mist (role m) stays on the bark as DIORAMA_MAT_MIST (232 + how
   light the game drew it) and terrain_fs drifts soft cream there (never on sides, never over anything);
   cloud puffs only for sky clouds; cloud_base gives mist plain bark (never a sign or banner). Ladders
   (role l) are read as a carpenter would: rails = columns wood (palette's two lightest) 80% of the way
   down, rungs = rows mostly wood between two rails 4-16 px apart, one wood colour (the second lightest)
   for every ladder. The mesh's floor on oblique maps is `low` (the lowest bark) - 160, and terrain_fs
   repeats the picture's last two tile rows below it (the trunk goes on down). Oblique shade is warm.
-  Tree view (catalog `view tree`, levels file `view tree`, Hd2dLevels.tree; user 12-18 "a tree, not a
+  Tree view (catalog `view tree`, levels file `view tree`, DioramaLevels.tree; user 12-18 "a tree, not a
   mountain"): bark with no platform over or under it in its column (scene.py's leftover runs) is roles
   p / n (mist on it; role_at reads them as f / m) and `apply_tree` stands each connected piece upright
   on one plane (no step, no lean; R2 skips it and the leaves on its top); a deck's front lip (role k,
   catalog `rim`) bevels where the picture has more rows than the drop, so the bark under it stands
   straight (no bands). Below the picture: `trunk[x]` (the column's bottom row is bark) sends walls over
   sky down to deep_h; elsewhere a wall over sky stops at the lowest thing in its cell (`under[]`,
-  `sky_floor` in hd2d_gl.c: no beams); terrain_fs goes on there only in bark (planks, rims, signs,
-  ladders are HD2D_MAT_DECK 250, stepped past 16 rows at a time; a column with no bark there takes
+  `sky_floor` in diorama_gl.c: no beams); terrain_fs goes on there only in bark (planks, rims, signs,
+  ladders are DIORAMA_MAT_DECK 250, stepped past 16 rows at a time; a column with no bark there takes
   the widest run of plain bark on the bottom rows, `u_bark`). Sky cloud puffs drift to and fro
   inside their rows' open sky only. The oblique sun is upper right (the left pillar's shadow falls off
   the map). Map fixes live in tools/tiles/scenes/MM.txt (`level=` takes a letter or a height). A
-  deck's rim takes the level of the deck over it. `Hd2dScene.step`: 1 where a cell's height is a
+  deck's rim takes the level of the deck over it. `DioramaScene.step`: 1 where a cell's height is a
   face's (a leaning face's tiny tops, lit as the face: N_UPF), 2 a backdrop (role b, catalog/fix role
   `backdrop`: 01's forest far below): its own level, no sides, drawn 1.6x out along the eye's ray
   (N_FAR: the same on the screen, behind it all, hazed and blurred, no shadow). Depth of field on
@@ -439,34 +439,34 @@
   rows above row 0 (fronts and sides). Oblique leaves and bark sides take one light (leaves the lid's,
   sides the fronts'). Mist fades within 12 px of a corner (`mist_fade`: a face beside it in its row on
   another plane) and is softened 9 x 9 on the CPU in build_colours (the shader reads one sample; its
-  edge goes warm tan, not grey). A lip tile (role k) the game walks on is HD2D_MAT_DECK_LIT (251):
+  edge goes warm tan, not grey). A lip tile (role k) the game walks on is DIORAMA_MAT_DECK_LIT (251):
   lit as the deck, every pixel.
   **No Thor builds or installs until the user has reviewed proofs and says the rendering is solved.**
-- HD-2D cliff maps (12-18, "oblique": the great tree, map 01, tileset 2a:08): a point at height y on
+- Diorama cliff maps (12-18, "oblique": the great tree, map 01, tileset 2a:08): a point at height y on
   ground row z shows picture row z - y, so bark stands upright under the ledge it belongs to and the
-  ledges are flat (`build_oblique` in hd2d_scene.c: `height[]` int16, `lift[]` per picture pixel;
-  hd2d_gl.c `u_oblique`, sprites `rise`). Its layout comes from a levels file
+  ledges are flat (`build_oblique` in diorama_scene.c: `height[]` int16, `lift[]` per picture pixel;
+  diorama_gl.c `u_oblique`, sprites `rise`). Its layout comes from a levels file
   (`tools/tiles/levels/MM.txt`, README there): a letter per tile (its level's height), seeded by
   `python tools/tiles/levels.py seed MM` from the game's own data (walkable areas = platforms, a ladder's
   length = the drop), `levels.py overlay MM` (local/tiles/levels_MM.png, the map tinted by level: read
   this, not a 3D shot, to judge a layout), `levels.py check` (a sign or door split across levels).
-  `tiles.py header` embeds them. Test views without blur or clouds: `DWM_HD2D_VIEW=PITCH,YAW[,ZOOM]`
+  `tiles.py header` embeds them. Test views without blur or clouds: `DWM_DIORAMA_VIEW=PITCH,YAW[,ZOOM]`
   (`15,70,2.2` from the side). On these maps the sun is in front and the shadow box follows the view's
   height. materials.txt `oblique` (every unlisted solid tile a face), `face=`, `ladder=`, `cloud=`
-  (drawn as the tile beside it, plus drifting cloud puffs in their rows: Hd2dScene.cloud, kept behind
-  ledges and clear round the player), `sky=` (HD2D_MAT_SKY: the clear colour, not a plane). Farm posts
+  (drawn as the tile beside it, plus drifting cloud puffs in their rows: DioramaScene.cloud, kept behind
+  ledges and clear round the player), `sky=` (DIORAMA_MAT_SKY: the clear colour, not a plane). Farm posts
   are cylinder props from `tools/tiles/make_posts.py`. Map 3c's eggs are 1 px cube props from
-  `tools/tiles/make_eggs.py` (12-22; `propmesh.py`: voxels to merged quads, picture coordinates only; lit HD2D_PROP_FIGURE, the black
-  outline a shell HD2D_PROP_RIM drawn where it faces away). 00's throne is `make_throne.py`'s too (12-22;
+  `tools/tiles/make_eggs.py` (12-22; `propmesh.py`: voxels to merged quads, picture coordinates only; lit DIORAMA_PROP_FIGURE, the black
+  outline a shell DIORAMA_PROP_RIM drawn where it faces away). 00's throne is `make_throne.py`'s too (12-22;
   `models/throne.baba.json` is the earlier studio model, no longer what ships). 1b's is `make_throne_1b.py`
   (its outline is read from `local/tiles/map_1b.bin`); a big monster on a prop is one figure (`big` in build_sprites). A Fable review of every map's render (12-18,
   scratchpad audit) agreed: faces upright, never painted on lids; round things lathes; stairs ramps.
-- HD-2D materials (water, leaves, bush, mound, the shapes stand, low and inset (a window or door in a wall, drawn upright on its front), flat (a floor that sprites over it lie on: a warp's swirl), and `model` lines: a height per tile for a piece of furniture) come from `tools/tiles/materials.txt` per tileset and
+- Diorama materials (water, leaves, bush, mound, the shapes stand, low and inset (a window or door in a wall, drawn upright on its front), flat (a floor that sprites over it lie on: a warp's swirl), and `model` lines: a height per tile for a piece of furniture) come from `tools/tiles/materials.txt` per tileset and
   tile, not from colours. To fix one: `python tools/tiles/tiles.py labels TS` (tile numbers on the
   map), `tiles.py set TS MATERIAL TILES` (or `-`), `tiles.py header`, rebuild. The dumps it reads
-  (`local/tiles`) come from `tools/tiles/harvest.sh local/hd2d/throne.state` and
-  `harvest_floors.py local/hd2d/enc_6700.state`; a garbled dump (map 17) means the warp hadn't loaded.
-  12-19 rooms: a tileset line's token `room` (every indoor map's) makes `upright_walls` (hd2d_scene.c)
+  (`local/tiles`) come from `tools/tiles/harvest.sh local/diorama/throne.state` and
+  `harvest_floors.py local/diorama/enc_6700.state`; a garbled dump (map 17) means the warp hadn't loaded.
+  12-19 rooms: a tileset line's token `room` (every indoor map's) makes `upright_walls` (diorama_scene.c)
   stand a plain wall's bottom rows upright at its foot (u_facade, `step` 3 at the foot row) and its
   lid show the rows above them (a back wall from the map's top: 16-32 rows, one height per stretch;
   an inner wall 16 rows and stood forward so what is behind it shows); insets there are plain wall
@@ -483,7 +483,7 @@
   shape (`make_torches.py`: map 23's bowls and flames). Rules for rooms stay behind `v->room`, so the
   outdoor maps don't move. After a merge that touches the scene builder or labels, render every room and
   compare with the renders from before it, run `scene.py check 01`, and compare map 01's
-  `DWM_HD2D_SCENE_DUMP`: it must be byte for byte the same. Water, swirls and clouds always differ.
+  `DWM_DIORAMA_SCENE_DUMP`: it must be byte for byte the same. Water, swirls and clouds always differ.
   `DWM_RENDER_JOBS=N` limits `scene.py proof`'s renders at once.
   12-22 round 20 (`upright_walls`): a back wall starts under the outside's black (`outside_top`); the side
   walls end where it stands (`wall_cut`: no horns, no black blocks); a beam goes on over bookcases against
@@ -501,23 +501,23 @@
   (`moat`, N_MOAT). Top faces with a flag in bits 11-12 of the mesh's normal code: N_SKY 3, N_MOAT 2.
   12-22 round 20, later (materials.txt tokens; tiles.py keeps each in its own slot): `forward=N` (a front wall stands N rows
   forward: 54 / 55), `climb` (a strip up a cliff goes on over it: 60, 65-67), `shade=warm` (33's sand), `shaft=N` (18: the
-  well's wall from row N stands upright, `raise_shaft`; who climbs its rope rises with it, `hd2d_lift_at`), `flat.sunk` (4d's
-  low ground). `Hd2dScene.red_floor` is a red room's own warm shade, read from its floor. `sky_h` (3e): a sky that changes down
+  well's wall from row N stands upright, `raise_shaft`; who climbs its rope rises with it, `diorama_lift_at`), `flat.sunk` (4d's
+  low ground). `DioramaScene.red_floor` is a red room's own warm shade, read from its floor. `sky_h` (3e): a sky that changes down
   the picture, mirrored above the picture's top. `UprightRun.twin` (12): a wall drawn twice is the upper room's rail and the
   lower room's wall. A room card wider than it is tall casts its shadow from under it. New generated props: `make_bark.py`
   (07), `make_beds_05.py`, `gargoyle_49`. Cut masks are git-ignored: when a worktree adds or changes one, copy it over by
   hand (compare with `cmp`; `cp -n` keeps the old one: 1b's table was cut wrong) before `tiles.py header`.
-  `place=sea` (46: the user says its blue is water): the map's water goes on all round it (`Hd2dScene.sea`, N_SKY quads).
+  `place=sea` (46: the user says its blue is water): the map's water goes on all round it (`DioramaScene.sea`, N_SKY quads).
   `land.sh "MESSAGE" SNAP [NEXT_TIP]` commits a checked merge, keeps its renders as the next baseline and merges the next tip.
-  Merges of HD-2D work: helpers in `local/hd2d-work` (`full_checks.sh NAME BASE`: hashes, map 01's dump, every room and
+  Merges of Diorama work: helpers in `local/diorama-work` (`full_checks.sh NAME BASE`: hashes, map 01's dump, every room and
   dungeon against `local/scenes/diff/BASE_*`, a sheet of pairs). `DWM_THOR_EXE=PATH` makes `scene.py proof` use a frozen
-  copy of the program. Pictures for the user go on their private "HD-2D proofs" page (`gallery.py` builds it).
+  copy of the program. Pictures for the user go on their private "Diorama proofs" page (`gallery.py` builds it).
   12-22 rounds 21-22 (materials.txt tokens): `inset.seat` (47, 4d: a throne in a wall that figures sit on), `flat.hole` (50, 5a,
   5f: a round hole, whole on the floor), room token `glowing` (48, 49: its flames light the floor). `make_town.py`:
-  32's little town, one prop. `HD2D_PROP_SHADE` (13): a prop's face in shade. `DWM_NO_PEOPLE=1` leaves the figures out of a test
-  render. Shadows on cream floors are a warm brown (`cream_floor` in hd2d_scene.c, how warm in `v->dusk`). Test runs (`--shot`,
+  32's little town, one prop. `DIORAMA_PROP_SHADE` (13): a prop's face in shade. `DWM_NO_PEOPLE=1` leaves the figures out of a test
+  render. Shadows on cream floors are a warm brown (`cream_floor` in diorama_scene.c, how warm in `v->dusk`). Test runs (`--shot`,
   `--shot-every`, `--press`, `--poke`, `--flag-test`) print any error and exit 1, never a box; still give them a `timeout`.
-  12-23 round 23, scenes: while a script runs (over 80 frames, or on a new map) HD-2D's camera keeps to the game's own screen (`stage` in
+  12-23 round 23, scenes: while a script runs (over 80 frames, or on a new map) Diorama's camera keeps to the game's own screen (`stage` in
   scene_build, 4 px a frame, no glide between maps; `v->sharp_z` is the row in focus). `script_leap`: a script walks the player straight up
   over a room's wall (Terry's leap into the drawer): in the air before the furniture; hops from the script's tables are `script_hops`.
   `light_on`: palettes brighter with black still black: the map drawn in them
@@ -526,20 +526,20 @@
   the people go to the display's left (`people_under`, `aside_left`). `dwm-thor --replay NAME --shot-every` renders a recording.
   12-22 round 21: `raise_upper` (map 12): a wall drawn twice with stairs beside it makes the room behind it an upper
   floor. Everything is built on one level; `v->lift` (each cell's floor) is added when drawn (`chunk_up` in the shaders,
-  `hd2d_floor_at` for figures, cards, camera and battles). A shaft's open dark counts as the room's outside (18).
+  `diorama_floor_at` for figures, cards, camera and battles). A shaft's open dark counts as the room's outside (18).
   12-23 round 23 (materials.txt tokens): `air=L,R,TILES` (with place=sky: open sky between columns, 45's palace, `make_palace.py`),
   `empty=N,..` (screens nobody comes to are the dark outside: 2f), `short` (back walls only two tiles tall stand upright: 09).
   Gate floors (`gate=face` on 28:00-0f): a wall's front stands upright, its top is flat, its back row is open ground (`gate_walls`, `gate_lid`,
   `gate_colours`), a battle clears whole blocks (`gate_arena`). A prop's light codes go up to 17: the vertex shader's limit is 0.069.
   Props: ground `"beside"` (the ground to its left goes on under it: a table on a rug), `"tops": 64 + H` (a bed: whoever is
-  exactly on it lies in it), HD2D_PROP_DEEP (fades into the cloud below). `make_terry.py` (2f; reads its hand mask
+  exactly on it lies in it), DIORAMA_PROP_DEEP (fades into the cloud below). `make_terry.py` (2f; reads its hand mask
   cutmasks/2d-1a.txt), `make_halls.py` (09). A battle never stands in a prop with ground `"none"` nobody stands on (`no_floor`).
   12-23 round 23: `tools/tiles/far.txt` (scenery behind a map drawn from its own tiles, `draw_far`: 4a's mountains, 3a's sky);
   catalog roles `slope`, `brink=1` and scene fix `keep` (catalog/README.md); 4a is a roles map (a cascade of paths). A battle there
-  stands on two stretches of the path (`step_cost`, `battle.up`). `Hd2dScene.endless`: a map that is one tile over and over (5e, all
+  stands on two stretches of the path (`step_cost`, `battle.up`). `DioramaScene.endless`: a map that is one tile over and over (5e, all
   white) goes on out of sight, with little bloom. Water, clouds and swirls differ from run to run with the same program too.
   12-23 round 23, polish (materials.txt tokens): `place=round` (44, 4b: the lava or swamp round a platform goes on all round the
-  map in its own tiles, `Hd2dScene.round`, with the bridge or path that leaves it; no token, it ends at the map's edge),
+  map in its own tiles, `DioramaScene.round`, with the bridge or path that leaves it; no token, it ends at the map's edge),
   `sky.face` (47: rock hanging in the open sky under a room), `side=leaves` (02: the leaves down the meadow's right side lie along
   its edge; 04 is left as approved), `head=N` (48: the field's camera looks N pixels further up, room for a tall boss).
   Figures: `u_least` in sprite_fs, a figure takes a third of a shadow at most (its shadow on the ground is whole). A big monster
@@ -548,8 +548,8 @@
   `cream_floor`: bright cream with grey lines is warm too, props' ground takes the room's average. `u_void` (composite_fs):
   the dark round a room takes a third of its bright edges' bloom; 4a, 4b and 44 have 0.45 of the bloom. `mend_seams` (4e): faces go on across the screens' seam.
   `scene.py check 4a` says S1 / S2 FAIL: its levels file is drawn by hand and the check compares with scene.py's own guess.
-- Treasure chests (12-24): the red Dragon Quest chest everywhere in both HD displays, our own model (`make_chest.py`: HD-2D's solid, HD Enhanced's
-  16 x 16 picture in `src/hd2d/chest_art.h`, its colours Game Boy Color ones). Gate floors: `floor_chests` reads the game's list ($d793) and the game's
+- Treasure chests (12-24): the red Dragon Quest chest everywhere in both HD displays, our own model (`make_chest.py`: Diorama's solid, HD Enhanced's
+  16 x 16 picture in `src/diorama/chest_art.h`, its colours Game Boy Color ones). Gate floors: `floor_chests` reads the game's list ($d793) and the game's
   own sprite (tiles $18-$1f, palette 0) is left out (`chest_sprite`); drawn as near as figures (`u_near_by`). Rooms: a prop per tileset (`TILES` in
   make_chest.py) and `flat_map_chests`. No black along the seam: it read as half open. ORIGINAL and the maps' star are the game's.
   The look is the user's choice (their yes, 12-24): one 16 x 16 drawing (`SHUT_ART`, `OPEN_ART`, 7 colours) for both displays, raised a pixel a
@@ -562,7 +562,7 @@
   window goes: `DWM_WIN_CHECK=1` prints each picture's windows by kind and every pair where one stands on another. The message box goes to the top
   only with no other window open (`message_company`) and no service ahead in its script (`service_ahead`). In a battle the party's boxes keep clear
   of the windows at the bottom (`battle_boxes_clear`).
-- Flashes as you walk (12-23): `python tools/check_flicker.py` (35 s, hidden; exit 1 on a flash) after any change to hd2d_gl.c's
+- Flashes as you walk (12-23): `python tools/check_flicker.py` (35 s, hidden; exit 1 on a flash) after any change to diorama_gl.c's
   light, water or post passes; no still shows them. The one found: the glare (composite_fs shafts and ghosts, towards a point off the
   picture's lower right) read the bloom clamped at the edge, so one bright corner pixel stood for everything past it, and with each step of
   the camera it was ground or not: the whole picture went 6 of 255 lighter and back. The picture's buffers now go on mirrored
@@ -570,7 +570,7 @@
   Test switches of the Windows app, hidden and silent: `--replay NAME` (the app's own recordings; `--skip N` game frames first), `--pace HZ[:real]`
   (the app's real loop on a clock of that rate; `--shot` alone runs one game frame a picture), `--flicker FILE` (a line a picture, FILE.bin the
   patches); `DWM_PROBE_FLOAT=1` counts values past white and NaN in half-float buffers.
-  12-23 round 23 figures (hd2d_scene.c build_sprites): only a warp's own swirl lies down (`world_swirl`: the object with sprite
+  12-23 round 23 figures (diorama_scene.c build_sprites): only a warp's own swirl lies down (`world_swirl`: the object with sprite
   $4d), on whatever block; one on a flight of steps (`flat.steps`) stands on its middle step (`steps_on`); the party is ordered by
   its places, the player first; figures on one spot that aren't known apart keep the game's sprite order. `doorway()`: an
   open doorway drawn in a wall stays in its front (03). `u_near_by` 20: who stands right behind a wall is drawn whole.
@@ -578,7 +578,7 @@
   ground (`DWM_FIG_SEEN=1`; FEET on steps and on two-part monsters is a false alarm). New warps' swirls are labelled `flat`.
   12-23 round 23, later: `shade=none` (4c: faces keep the drawing's own colours in the shade, `u_plain`), `haze=TILES` (4c's dome: a far glow's
   dither made one soft glow, `soften_haze`); a front wall up to a block wide is low, not whole, where a flat thing (24's warp) lies behind it.
-- HD-2D props (a throne) are modelled in Big Baba Asset Studio (`C:\big-baba-asset-studio`, the
+- Diorama props (a throne) are modelled in Big Baba Asset Studio (`C:\big-baba-asset-studio`, the
   user's private repo, branch `dwm-art`; commit only when asked): `tiles.py art TS ANCHOR W H NAME`
   makes the picture (`local/models`, game graphics: never commit), the studio exports
   `tools/tiles/models/NAME.dwm.json`, then `tiles.py header` and rebuild. Test the studio hidden:
@@ -591,7 +591,7 @@
   install with `/currentuser`, it makes a second copy. `dwm-art` alone (1.4.x) would drop 1.5.2's work.
   Generated props (12-22, round 19): `make_torches.py` (map 23's bowls, `"ground": "wall"`: hung on a
   room's wall, which keeps its shape) and `make_roofs.py` (map 3f's house and church, 45 degree roofs).
-  A textured face's rgb is how it is lit (hd2d.h HD2D_PROP_FLAME / _GLOW / _WALL); a flame's or a cross's
+  A textured face's rgb is how it is lit (diorama.h DIORAMA_PROP_FLAME / _GLOW / _WALL); a flame's or a cross's
   outline is a hand mask of its tiles (cutmasks/2d-02.txt, 24-00.txt; "alone": its card never runs on
   into another thing's). Keys `---` are not the prop's (ground, trees); cards and insets all inside its
   tiles are dropped. A prop over 40 high on a map seen whole is seen through a 10 degree lens from
@@ -603,7 +603,7 @@
   `"cut": true` with no mask cuts the background by its colour; `"tops": N` lets figures
   stand on it up to height N (a seat, not its back). `make_pots.py`: map 02's stall (one prop with its mat, the
   picture lying flat under it) and map 04's jar.
-  Battles keep every battler whole (12-22, `place_battle`, `clear_sight` in hd2d_scene.c): lines from each one to the
+  Battles keep every battler whole (12-22, `place_battle`, `clear_sight` in diorama_scene.c): lines from each one to the
   battle's camera against the props' meshes and the cards. A thing too big to leave out (`big_prop`) moves the battle
   to the nearest place it hides least; small ones in the way are left out until `restore_field`; what a big one still
   hides is drawn over it (`depth_z`). `DWM_ARENA_TRACE=1` prints it.
@@ -615,21 +615,21 @@
   the battle was (`clear_arena`). Islands (02, 04) move a battle off the sky and the hanging leaves (`off_island`); a
   small thing drawn flat under a battler outdoors goes (`pave_thing`: a tile the map has four times at most). A
   platform in a moat (44, 4b) counts as a room: one block of floor under a battler past its edge. An
-  island's crumble chunks are closed 20 deep, not to its cliffs' feet (`chunk_floor`, hd2d_gl.c).
+  island's crumble chunks are closed 20 deep, not to its cliffs' feet (`chunk_floor`, diorama_gl.c).
   12-23 round 23, gate floors (tilesets 28:00-0f, one set of block numbers; token `gate=face|drum|peak`, `gate_walls` in
-  hd2d_scene.c): walls as the picture draws them, 08's columns and 0b / 0c / 0f's mountains things of their own
-  (`Hd2dScene.heap`, `build_heap` in hd2d_gl.c). A floor's screens are made one by one, so a wall's first row can end at a
-  screen's edge with no front: it is a wall half as high there. `Hd2dScene.glow` turns the bloom and glare down (0f).
+  diorama_scene.c): walls as the picture draws them, 08's columns and 0b / 0c / 0f's mountains things of their own
+  (`DioramaScene.heap`, `build_heap` in diorama_gl.c). A floor's screens are made one by one, so a wall's first row can end at a
+  screen's edge with no front: it is a wall half as high there. `DioramaScene.glow` turns the bloom and glare down (0f).
   The mountains (12-23, the user's choice "6B"): steep spikes, two or three a block, higher the further in from open ground, each two
   faces with the drawing's own colours (`build_heap`, `gate_colours`). One broad mountain a block (088ddeb) was built and turned
   down by the user: a reviewer who finds the spikes busy doesn't undo that.
   12-23 round 23, arenas (`make_arena.py`: 5d's tournament stage, 52's coliseum): one `"none"` prop as big as the screen, the
   walkable floor the map's own (`---`). Keys `***` (KEY_CROWD) are the spectators' blocks: `crowd_colours` cuts whoever is drawn
   there to the black outline each time the colours are made (no masks; both crowds and the animation follow) and writes the seats'
-  pattern under them, which HD2D_PROP_CLOTH faces show. A prop wider than 128 crumbles a face at a time. `place_in_arena`: the
+  pattern under them, which DIORAMA_PROP_CLOTH faces show. A prop wider than 128 crumbles a face at a time. `place_in_arena`: the
   match is in the middle, nothing levelled. In tests a battle needs real enemies (`--poke FRAME:da02=2`, templates from da03):
   template 0 is all zeros, a DrakSlime with no HP that is never drawn. The crowd moves under a message too (`crowd_moves`: the
-  seats' tiles alone are read again; everything else keeps its colours then). HD2D_PROP_GROUND: a face with the floor's picture
+  seats' tiles alone are read again; everything else keeps its colours then). DIORAMA_PROP_GROUND: a face with the floor's picture
   and light, for sand past what is walked on (52). 5d's stands are steps (`TIERED` in make_arena.py; `--flat`
   gives the earlier ones): their tops and fronts are pictures `crowd_colours` puts in rows 16-47 of the crowd's part of `rgba`. 52's three matches: teams at da03 (first), d9d1 and d9d9, two bytes each.
   12-23 round 23: `make_cave.py` (06's gatehouse, a `"none"` prop): the drawing is kept whole, nearly flat, leaning back a little; as a dome
@@ -638,7 +638,7 @@
   (game graphics, in .gitignore: never commit or upload). The studio's File > Open Sprite Sheet
   (src/sheet.js) boxes a section: the model keeps the sheet path and `rect`, and a map section's
   export carries `keys` (all its tiles), so the port places the prop only where every tile
-  matches (`keys_at` in hd2d_scene.c). Monster sections model but don't export (no port support).
+  matches (`keys_at` in diorama_scene.c). Monster sections model but don't export (no port support).
   `tools/tiles/assets.py` (run by sheetdump) adds every other asset from the ROM, a folder each:
   tilesets, monsters (field sprites, portraits, named), people, font, menus, battle, sgb.
 - Studio tile cards: "Split into tile cards" makes a `card` part (geometry.js: w, h, bend, curl,
@@ -689,13 +689,13 @@
   `snapToFloor` keys pos at the playhead, in Scene `liftActors` (scene-ui.js) lifts the actor.
   Colours: Copy colour / Paste colour / Paste look (`copyColour`, `pasteColour` in inspector.js,
   Ctrl+Shift+C / V; a #RRGGBB on the clipboard pastes too).
-- Coffins (12-23, HD-2D battles only; the user: allies only, enemies keep their embers): one of the party that falls
+- Coffins (12-23, Diorama battles only; the user: allies only, enemies keep their embers): one of the party that falls
   becomes the coffin of the walking party (`coffin_rgba` in avatar.c: sprite 1, read from the ROM) until it is revived.
   `GONE` in battle_fx.c times it: 20 frames after the blow's number, from the look-ahead (`ev.fell`), the game's own
   collapse (action state $1a on its target, a second before the status byte says 1) or the status byte; `battle_fx_fallen`
-  is what hd2d_scene.c draws. A state loaded or a rewind shows the status byte at once, with no change played.
+  is what diorama_scene.c draws. A state loaded or a rewind shows the status byte at once, with no change played.
 - Battle effects and fast forward (12-24, a tester: the Dragon's breath drew nothing): `battle_fx_frame` (app.c, after every game
-  frame, HD-2D) copies the battle's memory and `battle_fx_update` plays the copies one by one, then draws once: with one look a
+  frame, Diorama) copies the battle's memory and `battle_fx_update` plays the copies one by one, then draws once: with one look a
   picture, fast forward at 30-40 pictures a second skipped the frames that end an enemy's action and its next effect never began.
   Anything that reads what the game did goes in `fx_step`, anything drawn after it. Effects run on their own clock
   (`battle_fx_haste`: 2x at most up to x4, 2.8 at x8, 4 at x16); `gs`, `g0` and `_g` fields are game frames. A plain blow's number is kept
@@ -706,21 +706,41 @@
   scenes of their own in battle_fx.c. Each target's result is read from the game before it shows (a fall bursts, a target that holds
   fizzles). To test your party's death moves poke `$db73` to 0: at 1 (scripted fights) they always fail. HighJump's airborne mark is
   `$db06+8s & 0x0c`, a trip `$db05+8t & 4`; both last past the move's own turn.
-- Heat (12-24, a tester: the device runs warmer than with the first version). Measured on the Thor, v0.2 to this: HD-2D's
+- Heat (12-24, a tester: the device runs warmer than with the first version). Measured on the Thor, v0.2 to this: Diorama's
   graphics chip busy on the farm 78% to 19%, a battle 56% to 24%, a gate floor 76% to 35%; about 60% fewer instructions in all
   three displays; the same 59.7 pictures a second. What holds it, and what breaks it:
   - `src/core/tick.h`: one machine cycle is one inlined function; dots where nothing happens are one step (`ppu.c`), and the sound
     unit runs late (`gb->apu_lag`): **code that touches `gb->apu` in the middle of a frame calls `gb_apu_sync(gb)` first**.
     `dwm-headless --statelog FILE` writes a hash of the whole machine and of the sound each frame (FILE.aux: ghosts and scene):
     compare it with the program from before after any change to the core or the hooks.
-  - `terrain_fs` is built once whole and six more times with fixed constants (`TERRAIN_KINDS` in hd2d_gl.c); `terrain_kind()` picks
+  - `terrain_fs` is built once whole and six more times with fixed constants (`TERRAIN_KINDS` in diorama_gl.c); `terrain_kind()` picks
     one only when every constant holds for the map. **A new uniform or map rule in terrain_fs has to be looked at there**: a kind
     that folds it away draws the map wrong. `DWM_TERRAIN_KINDS=0` draws all with the whole shader, `DWM_SHADER_TRACE=1` names the kind.
   - An island's sky and clouds (02, 04) are drawn after the ground, where it is empty; the sun's glare in a pass of its own.
-  - Every HD-2D program is built at launch (`hd2d_gl_ready` before the main loop): about half a second the first time after an
+  - Every Diorama program is built at launch (`diorama_gl_ready` before the main loop): about half a second the first time after an
     install, 15 ms later. A program made at its first use is a hitch in play.
   - `tex_put` (app.c) sends a texture only when its pixels changed (all again each 60 pictures and after a reset): a texture it
     serves is never also written with SDL_UpdateTexture. `env_once.h`: getenv is asked once.
+- Diorama's own settings (12-30; SETTINGS under DISPLAY, `ONLY_DIORAMA`: grey in the other displays; `diorama_look` in diorama.h, set
+  before each `diorama_gl_draw`). Detail (`diorama_detail`): Light draws the 3D picture at 3/4 of the size each way (`w`, `h` in
+  diorama_gl_draw are its own size, `out_w`, `out_h` the display's), nothing mirrored in water, no sun shafts and ghosts. Full has to stay
+  the picture it was, pixel for pixel: compare with `--pace 60 --shot` (without `--pace` the clock is the real one and two runs of one program
+  differ; the party cards' small pictures always go by it). `DWM_GPU_TIME=1` prints the graphics chip's ms a pass every 300 pictures: at
+  1080p a big chip idles at a low clock and the numbers jump, so compare at 3840x2160, in turns, the lowest of three. RTX 3070 at 4K, Full to Light:
+  04 1.01 to 0.70 ms, 46 (water) 1.85 to 1.02, a battle 1.19 to 0.76. Not measured on a slow device.
+  Miniature blur (`diorama_blur`): Soft takes half of the blurred copy (`u_most`), Off makes none: what the bloom is made from is
+  blurred at the bloom's own size then, so the light stays the same (made from the sharp picture it all got lighter).
+  Camera distance (`diorama_distance`): Near 0.8, Far 1.3 times as much of the map across. Battles stay at Standard (from nearer the
+  party's boxes come over the monsters and the command window), Near steps back to Standard while a scene is played (`v->staged`), and
+  whether a tall prop's map gets the long lens goes by Standard's view.
+  `slow_note` says Light first, then HD Enhanced (`slow_told` bits: 1 the note up to 0.3.1, 2, 4).
+- Shimmers (12-30, battle_fx.c, drawings $36-$3c, `fx_shimmer`): the moves that strengthen or weaken and had no drawing (the original shows
+  none on either side). Rising, on whoever it helps: ChargeUP 41, SuckAir 43, Focus 54 (orange); Ironize 2a, Cover 88, Guardian 89,
+  Defence 8d, StrongD 8e, SuckAll 8f, BladeD 90 (blue); SideStep 77, Imitate 7f, TailWind 8a, StormWind 8b, Dodge 8c (green). Falling,
+  on whoever it hit, only when it worked: Radiant 73 (white and grey), EerieLite 74 (violet), UltraDown 82 (Sap's cyan), WarCry 7d (red). Arrows over the head say which way it
+  goes (up / down, as Upper and Sap); falling ones have a broken ring that closes in. PsycheUp 56 is an attack (1.5 times, last in the turn): none. `soft_step`
+  starts them from the battle's own marks ($db02 + 8 * slot), not from the messages: the ones on oneself say nothing after their name.
+  Still without: LifeSong, Surge, ThickFog, Whistle, Chance, the calls and summons, Run and plain hits (not buffs or debuffs).
 - Touch controls (12-27, Android; issue 1): `touch.h` (settings, the layout in millimetres, `tl`: where every button and the game's windows
   go), `touch_input.h` (fingers, drawing), `touch_edit.h` (the layout editor: SETTINGS, Touch controls, Edit layout; saved as `touch_layout=1` and
   a line a button: corner, mm, mm, size, shown). Auto: a touch brings them, a controller's button or a key sends them away; with them away the
@@ -730,6 +750,6 @@
   the usual renderer runs a few pictures a second and check_pc.py runs out of time.
 - 12-27 (for v0.3.1): the game's own effect sprites (`fx_rgba`) are placed by `battle_effect` (app.c), both HD displays: the Game Boy's row 96
   is the enemies' feet, and the effect's place (wBattleEffectPosition $db54, how many $db75) its monster; $2c, and $15 for skill $c5, one on each.
-  The original never draws an effect on the party's side (PickBattleEffectForAction), whoever acts. `DWM_FX_TRACE=1` prints each. HD-2D has its
+  The original never draws an effect on the party's side (PickBattleEffectForAction), whoever acts. `DWM_FX_TRACE=1` prints each. Diorama has its
   own effect for every action that has one, so there it is only a fallback. Figures behind a bank of the gate floors 0d / 0e (the first gate's)
   are mirrored in the water again: v0.1.7 had taken it out on a review, the user wants it.

@@ -1,5 +1,5 @@
 #pragma once
-// The continuous world (HD Enhanced and HD-2D): every screen of the map keeps its people.
+// The continuous world (HD Enhanced and Diorama): every screen of the map keeps its people.
 //
 // DWM holds only the screen you're on: its map objects (wMapObjects, 8 records of 32 bytes) are
 // built from the screen's list each time you walk onto it (LoadMapObjects), so the people of the
@@ -13,7 +13,7 @@
 // replaced by its ghost's (its people are where they had walked to).
 //
 // That last part changes the game, so it runs only while world_step is called every frame
-// (the app in HD Enhanced and HD-2D; recordings mark those frames REC_WORLD) and is part of what a
+// (the app in HD Enhanced and Diorama; recordings mark those frames REC_WORLD) and is part of what a
 // replay must repeat. Generated floors keep their objects across screens already: no ghosts there.
 #include "core/gb.h"
 #include <stdbool.h>
@@ -42,7 +42,7 @@ void world_reset(void);
 void world_step(GB *gb);
 // The ghosts drawn by the last step, for the view: how many, into *out.
 int world_ghosts(const WorldGhost **out);
-// A scene's actor isn't drawn again on the screens ahead (HD-2D; HD Enhanced stays as it was).
+// A scene's actor isn't drawn again on the screens ahead (Diorama; HD Enhanced stays as it was).
 extern bool world_actors_once;
 // The first sprite tile of the machine's warp swirls (object sprite $4d: the game spins a warp's swirl by
 // drawing its other frames over the floor's), -1 where its objects have none (12-23, round 23).

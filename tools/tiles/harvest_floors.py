@@ -29,7 +29,7 @@ for n in range(16):
         if os.path.exists(out): os.remove(out)
         env = dict(os.environ, HEADLESS_TILES=out)
         subprocess.run(["./build-win/dwm-headless.exe", "local/tiles/patched.gbc", "--state-in", "local/tiles/warp.state",
-                        "--frames", "400", "--hd2d-dump", "390:local/tiles/last"], env=env,
+                        "--frames", "400", "--diorama-dump", "390:local/tiles/last"], env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         t = Dump(out) if os.path.exists(out) else None
         print("floor %02x%s: %s" % (n, "b" if k else " ", "%s map %02x floor %d" % (t.tileset, t.map, t.floor) if t else "none"), flush=True)

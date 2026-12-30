@@ -25,7 +25,7 @@ if a.app:
     state = [f for f in a.files if not f.endswith('.inputs')][0]
     def play(j):
         name, args = j; d = os.path.abspath(f'{a.out}/{name}'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
-        open(d + '/settings.ini', 'w').write('start_screen=0\nresume=0\nhd2d=0\n')
+        open(d + '/settings.ini', 'w').write('start_screen=0\nresume=0\ndiorama=0\n')
         r = subprocess.run([a.app, a.rom, '--data', d, '--size', '480x432', '--pace', '60', '--state', state] + args + ['--shot', '900:' + d + '/end.png'], timeout=120, capture_output=True,
                            env=dict(os.environ, SDL_AUDIO_DRIVER='dummy', DWM_SOUND_OUT=d + '/sound.pcm', USERPROFILE=d, APPDATA=d))
         m = np.fromfile(d + '/sound.pcm', np.int16).reshape(-1, 2).mean(1); m = m[:len(m) // 1600 * 1600].reshape(-1, 1600)

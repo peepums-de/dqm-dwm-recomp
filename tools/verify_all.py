@@ -6,7 +6,7 @@
 
 The plays (each one tools/verify_hooks.py run, independent of the others):
   seed7, seed11, seed2   random input from the start (with --sav, the battery save)
-  battle1, enc_6740      random input from local/hd2d/battle1.state and enc_6740.state
+  battle1, enc_6740      random input from local/diorama/battle1.state and enc_6740.state
   the debug plays        tools/debug_plays.py's states and recordings (local/debug/)
 Each writes local/verify/NAME.log and NAME.json ({ok, bad}). Afterwards the list is every routine
 some play found safe, minus every routine any play found wrong (wrong in one play is enough to keep
@@ -41,7 +41,7 @@ def plays(a):
     for seed in (7, 11, 2):
         p["seed%d" % seed] = frames + ["--seed", str(seed)] + sav
     for st in ("battle1", "enc_6740"):
-        p[st] = frames + ["--state", os.path.join(ROOT, "local", "hd2d", st + ".state")]
+        p[st] = frames + ["--state", os.path.join(ROOT, "local", "diorama", st + ".state")]
     for n in debug_plays.PLAYS:
         if n in debug_plays.RECORDINGS:
             p[n] = ["--replay", os.path.join(debug_plays.OUT, n)]

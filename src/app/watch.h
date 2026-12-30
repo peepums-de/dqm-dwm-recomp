@@ -7,7 +7,7 @@
 // LOG gets a line for each thing that changes: the script's word (its address, for how much of the scene
 // ran), the game mode, whether the picture is 3D; and for every person the Game Boy shows and the 3D
 // picture doesn't: no card there, or a card outside the picture.
-#include "hd2d/hd2d.h"
+#include "diorama/diorama.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,7 +128,7 @@ static uint8_t watch_joy(GB *gb, const uint8_t *rom) {
 }
 
 // after the picture: the log. True when the run is over
-static bool watch_look(GB *gb, const uint8_t *rom, const Hd2dScene *v, bool shown) {
+static bool watch_look(GB *gb, const uint8_t *rom, const DioramaScene *v, bool shown) {
   unsigned cmd = 0, word = watch_word(gb, rom, &cmd), mode = W_(0xc88a), map = W_(0xc968) | (W_(0xc969) ? 0x100u : 0);
   bool running = mode == 1 && W_(0xd8d7);
   long f = watch.frame;
@@ -152,16 +152,16 @@ static bool watch_look(GB *gb, const uint8_t *rom, const Hd2dScene *v, bool show
       n++;
       int mx = sx + x, my = sy + y + h, best = 1 << 20, at = -1;
       for (int k = 0; k < v->sprites; k++) {
-        const Hd2dSprite *s = &v->sprite[k];
+        const DioramaSprite *s = &v->sprite[k];
         float dy = (s->flat > 0 ? s->z : s->z - s->lift - (v->oblique ? s->rise : 0)) - (float)my, dx = s->x - (float)mx;
         // (one on a throne or a wall's step is stood further back or forward than it is drawn)
         int d = (int)((dx < 0 ? -dx : dx) * 4 + (dy < 0 ? -dy : dy));
         if (d < best) best = d, at = k;
       }
       if (at < 0 || best > 24) { gone++, gx = mx, gy = my; continue; }
-      const Hd2dSprite *s = &v->sprite[at];
+      const DioramaSprite *s = &v->sprite[at];
       float u, w;
-      if (!hd2d_gl_project(s->x + s->w / 2, s->rise + s->lift + s->h / 2, s->z, &u, &w) || u < 0 || u > 1 || w < 0 || w > 1) off++, ox = mx, oy = my;
+      if (!diorama_gl_project(s->x + s->w / 2, s->rise + s->lift + s->h / 2, s->z, &u, &w) || u < 0 || u > 1 || w < 0 || w > 1) off++, ox = mx, oy = my;
     }
     static int was_gone, was_off;
     if (gone != was_gone) fprintf(watch.log, "%ld missing %d of %d at %d,%d\n", f, gone, n, gx, gy), was_gone = gone;

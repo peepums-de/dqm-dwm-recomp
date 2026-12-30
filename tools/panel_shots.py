@@ -10,7 +10,7 @@ sys.stdout.reconfigure(encoding='utf8')
 from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); SRC = ROOT + '/android/app/src/main/java/org/dwmthor/'
 rom, out, script = (os.path.abspath(a) for a in sys.argv[1:4])
-STATES = os.environ.get('DWM_STATES', os.path.dirname(rom))          # where hd2d/ and debug/ are
+STATES = os.environ.get('DWM_STATES', os.path.dirname(rom))          # where diorama/ and debug/ are
 EXE = ROOT + '/build/'
 work = out + '/data'; os.makedirs(work + '/src', exist_ok=True); os.makedirs(work + '/files', exist_ok=True)
 def put(name, text):

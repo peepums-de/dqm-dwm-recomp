@@ -1,6 +1,6 @@
 # Far scenery (12-23, round 23): what the picture shows behind and below a high place (a mountain's plain and its
 # far mountains, a tower's clouds and trees), which the place itself covers most of. A strip of the tileset's own
-# tiles, over and over to both sides, upright behind everything (hd2d_gl.c far_fs); its tiles on the map are sky.
+# tiles, over and over to both sides, upright behind everything (diorama_gl.c far_fs); its tiles on the map are sky.
 #
 #   far BANK:ENTRY top=N [tone=T] [loop=N]     top: the map's tile row the strip's first row stands at; tone: its
 #                                              colours times this; loop: how many of its last rows go on below it

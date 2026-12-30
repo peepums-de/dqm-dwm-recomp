@@ -21,7 +21,7 @@ def run(name, files, keys, looks=0, end=700, display=None, more=()):
     shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
     if os.path.exists(a.logo): shutil.copy(a.logo, d)
     for f, b in files.items(): open(f'{d}/{f}', 'wb').write(b)
-    if display is not None: open(f'{d}/settings.ini', 'w').write(f'hd2d={display}\n')
+    if display is not None: open(f'{d}/settings.ini', 'w').write(f'diorama={display}\n')
     return again(name, keys, end, more)
 def again(name, keys, end=700, more=()):
     d = f'{W}/{name}'; c = [a.exe, 'local/dwm.gbc', '--data', d, '--start-screen', '--size', '1280x720']

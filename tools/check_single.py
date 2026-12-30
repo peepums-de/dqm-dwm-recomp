@@ -9,7 +9,7 @@ from PIL import Image, ImageChops
 a = argparse.ArgumentParser(); a.add_argument('--exe', default='build-win/dwm-thor.exe'); a.add_argument('--out', default='local/check_single'); a.add_argument('--only', default=''); a = a.parse_args()
 EXE = os.path.abspath(a.exe); W = os.path.abspath(a.out).replace('\\', '/')
 if b'--hidden' not in open(EXE, 'rb').read(): sys.exit('this program does not know --hidden: a window would open on the desktop')
-FLOOR, BATTLE, ROOM = 'local/hd2d/enc_6700.state', 'local/hd2d/battle1.state', 'local/hd2d/throne.state'
+FLOOR, BATTLE, ROOM = 'local/diorama/enc_6700.state', 'local/diorama/battle1.state', 'local/diorama/throne.state'
 shutil.rmtree(W, ignore_errors=True); os.makedirs(W)
 rd = lambda p: open(p, 'rb').read()
 res = []
@@ -40,17 +40,17 @@ def t_ff():
     _, s = go('ff_hover', FLOOR, PAD + hover, end=200); ok('fast forward', 'a trigger trembling at its edge flips once', flips(s, 1) == 1)
     _, s = go('ff_key', FLOOR, keys('Tab')); ok('fast forward', 'Tab turns it on', last(s, 1) == 3)
     d, s = go('ff_own', BATTLE, keys('Tab'), 'ff_speed=3\n'); ok('fast forward', 'a battle has the speed of the setting', last(s, 1) == 6)
-    d, s = go('ff_into', 'local/hd2d/enc_6740.state', keys('Tab') + keys('Tab', at=400) + keys('Tab', at=430), end=500); ok('fast forward', "the field's speed stays out of a battle, a press there turns the battles' own on and off", [x[1] for x in s] == [0, 3, 0, 8, 0] or print(s))
+    d, s = go('ff_into', 'local/diorama/enc_6740.state', keys('Tab') + keys('Tab', at=400) + keys('Tab', at=430), end=500); ok('fast forward', "the field's speed stays out of a battle, a press there turns the battles' own on and off", [x[1] for x in s] == [0, 3, 0, 8, 0] or print(s))
     _, s = go('ff_start', FLOOR); ok('fast forward', 'off when the game opens', last(s, 1) == 0 and last(s, 2) == 0)
     # the card: while it runs, x1 for a second when it goes off (at 60 pictures a second), then gone
     for hd in (0, 1, 2):
-        ini = f'hd2d={hd}\nminimap=0\nparty_cards=0\n'; box = (1040, 0, 1280, 110)
+        ini = f'diorama={hd}\nminimap=0\nparty_cards=0\n'; box = (1040, 0, 1280, 110)
         shots = [go(f'ff_card{hd}_{n}_{e}', FLOOR, ['--pace', 60] + [y for i in range(n) for y in ('--key', f'{20 + 8 * i}:Tab')], ini, e)[0] for n, e in ((0, 60), (1, 60), (4, 70), (4, 130), (0, 130))]
         ok('fast forward', f'display {hd}: the card is there at x1.5', diff(shots[0], shots[1], box) > 0.05); ok('fast forward', f'display {hd}: x1 just after it goes off', diff(shots[0], shots[2], box) > 0.05); ok('fast forward', f'display {hd}: gone a second later', diff(shots[3], shots[4], box) < 0.02)
     _, s = go('ff_moved', FLOOR, PAD + press(20, 'lefttrigger') + press(60, 'leftstick', 40), 'pad_ff=7,-1\npad_auto=101,-1\n', end=140); ok('fast forward', 'on another button', flips(s, 1) == 1 and s[-1][0] >= 55)
 def t_two():
     # two switches (12-24, the user): what counts is the one of where you are, each stays as it was left; frame by frame, x8 = 16 halves
-    ENC = 'local/hd2d/enc_6740.state'
+    ENC = 'local/diorama/enc_6740.state'
     right = lambda s, speed=4: all(x[1] == (speed * 2 * x[5] if x[6] else x[4]) for x in s)
     seq = lambda s: [(x[6], x[1]) for x in s]
     def two(name, state, args, want, ini='', end=400, slots=False):
@@ -83,7 +83,7 @@ def t_two():
         if l.startswith('pace ') and x[2] == 'ran': runs.append((int(x[5]), int(x[3])))
     for halves in (4, 0, 8): n = [r for h, r in runs if h == halves]; ok('two switches', f'at x{halves / 2 or 1:g} a picture has {halves // 2 or 1} game frames', len(n) > 20 and abs(sum(n) / len(n) - (halves / 2 or 1)) < 0.06 or print(halves, len(n), sum(n) / max(1, len(n))))
     # the card and the icon say what runs now: a battle entered with the field's on has no card and an empty icon
-    ini = 'hd2d=0\nminimap=0\nparty_cards=0\n'; card, icon = (1040, 0, 1280, 110), (1130, 540, 1280, 720)
+    ini = 'diorama=0\nminimap=0\nparty_cards=0\n'; card, icon = (1040, 0, 1280, 110), (1130, 540, 1280, 720)
     for nm, a, want in (('field_on', keys('Tab', at=10), False), ('battle_on', keys('Tab', at=300), True)):
         p, q = (go(f'two_pic_{nm}_{i}', ENC, ['--pace', 60] + (a if i else []), ini, 420)[0] for i in (0, 1))
         for what, box in (('card', card), ('icon', icon)): v = diff(p, q, box); ok('two switches', f'in a battle, {nm.replace("_", " ")}: the {what} says ' + ('on' if want else 'off'), (v > 0.03) == want or print(nm, what, v))
@@ -104,7 +104,7 @@ def t_old():
              ('key_a=27,-1\nkey_rewind=21,-1\n', 'keyboard: R goes to auto battle', {'key_rewind': '-1,-1', 'key_auto': '21,-1'}, 0),
              ('key_a=27,-1\nkey_rewind=10,-1\nkey_ff=21,-1\n', 'keyboard: R in use stays, rewind on G stays', {'key_rewind': '10,-1', 'key_ff': '21,-1', 'key_auto': '-1,-1'}, 1)]
     for i, (text, what, want, hist) in enumerate(cases):
-        d, s = go(f'old_{i}', FLOOR, PAD, text + 'hd2d=2\nmenus=2\n'); go(f'old_{i}', FLOOR, ['--hidden'], keep=True); b = binds(d)     # --hidden: as a player's launch, the settings are written
+        d, s = go(f'old_{i}', FLOOR, PAD, text + 'diorama=2\nmenus=2\n'); go(f'old_{i}', FLOOR, ['--hidden'], keep=True); b = binds(d)     # --hidden: as a player's launch, the settings are written
         ok('older settings', what, all(b.get(k) == v for k, v in want.items()) and last(s, 3) == hist or print(what, b, s))
         _, s2 = go(f'old_{i}', FLOOR, PAD, keep=True); ok('older settings', what + ', and again at the next start', binds(d) == b and last(s2, 3) == hist)
         used = [c for k, v in b.items() if k[:4] == 'pad_' and k not in ('pad_menu', 'pad_b', 'pad_start') for c in v.split(',') if c != '-1']; ok('older settings', what + ': no button does two things', len(used) == len(set(used)))
@@ -117,7 +117,7 @@ def t_map():
     menu = PAD + press(60, 'x', 8)
     for hd in (0, 1, 2):
         for nm, st, args, end, shown in (('floor', FLOOR, [], 60, 1), ('menu', FLOOR, menu, 200, 0), ('battle', BATTLE, [], 60, 0), ('castle', ROOM, [], 60, 0)):
-            on, off = (go(f'map{hd}_{nm}_{v}', st, args, f'hd2d={hd}\nminimap={v}\n', end)[0] for v in (1, 0))
+            on, off = (go(f'map{hd}_{nm}_{v}', st, args, f'diorama={hd}\nminimap={v}\n', end)[0] for v in (1, 0))
             x = diff(on, off, corner); ok('minimap', f'display {hd}, {nm}: ' + ('shown' if shown else 'hidden'), (x > 0.05) == bool(shown) or print(hd, nm, x))
 def t_states():
     d, _ = go('st_keys', FLOOR, keys('F8', 'Return', at=30), 'key_states=65,-1\n', 60); ok('save states', 'a key of their own opens it, Save in an empty slot', os.path.exists(d + '/state1.state') and os.path.exists(d + '/state1.thumb'))

@@ -7,7 +7,7 @@
 saved, to check by eye). --verify runs tools/verify_hooks.py --state on each with --write --merge,
 so the routines they reach join src/hooks/verified.txt (src/hooks/excluded.txt still applies).
 
-Every play starts from local/hd2d/throne.state and opens DEBUG MODE with dwm-headless's
+Every play starts from local/diorama/throne.state and opens DEBUG MODE with dwm-headless's
 --debug-shortcut (test runs only; see AGENTS.md). The edit screens' eight fields are bytes from
 $c0a0 (ref/dwm-decomp c/bank55/debug_edit_frames.c); --poke sets them, Start applies them.
 
@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 EXE = os.path.join(ROOT, "build-win", "dwm-headless.exe" if os.name == "nt" else "dwm-headless")
 OUT = os.path.join(ROOT, "local", "debug")
-START = os.path.join(ROOT, "local", "hd2d", "throne.state")
+START = os.path.join(ROOT, "local", "diorama", "throne.state")
 
 OPEN = ["--debug-shortcut", "--press", "10:a+b:120", "--press", "40:select:6", "--press", "80:select:6"]
 

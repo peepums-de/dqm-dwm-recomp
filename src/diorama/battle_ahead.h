@@ -1,5 +1,5 @@
 // What a battle effect is about to do (battle_ahead.c): the original takes the HP off, target by
-// target, two to four seconds after an effect starts; HD-2D shows every number as the effect hits.
+// target, two to four seconds after an effect starts; Diorama shows every number as the effect hits.
 #ifndef DWM_BATTLE_AHEAD_H
 #define DWM_BATTLE_AHEAD_H
 #include "core/gb.h"

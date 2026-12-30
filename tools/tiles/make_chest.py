@@ -1,13 +1,13 @@
-# Writes the treasure chest (12-24): Dragon Quest's red one, our own model, shut and open, for HD-2D, and the same chest as 16 x 16 pixel art for HD Enhanced.
+# Writes the treasure chest (12-24): Dragon Quest's red one, our own model, shut and open, for Diorama, and the same chest as 16 x 16 pixel art for HD Enhanced.
 #   python tools/tiles/make_chest.py      then tiles.py header
 # tools/tiles/models/chest_*.dwm.json: chest_shut and chest_open stand where the game's treasure list has a
-# box (hd2d_scene.c floor_chests); one more for each tileset that has a chest among its tiles.
-# src/hd2d/chest_art.h: its colours (Game Boy Color ones, so a colour filter takes them too), the pictures
+# box (diorama_scene.c floor_chests); one more for each tileset that has a chest among its tiles.
+# src/diorama/chest_art.h: its colours (Game Boy Color ones, so a colour filter takes them too), the pictures
 # and the tiles. No picture of any game is read: the shapes are the ones below.
 import json, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MARK = 0x1000000      # a vertex colour that is a number of COLOURS (hd2d_gl.c build_props)
+MARK = 0x1000000      # a vertex colour that is a number of COLOURS (diorama_gl.c build_props)
 
 # name: 5 bits each of red, green, blue: a red ramp and a gold one, and the dark
 COLOURS = {
@@ -196,7 +196,7 @@ def main():
         assert len(lines) == 16 and all(len(r) == 16 for r in lines), [len(r) for r in lines]
         out.append("  {" + ",\n   ".join("{" + ", ".join(str(INDEX[c] + 1 if c != "." else 0) for c in r) + "}" for r in lines) + "},")
     out += ["};", "static const struct { uint8_t bank, entry; uint16_t key[4]; uint8_t open; } chest_tiles[] = {"] + rows + ["};", "#endif", ""]
-    open(os.path.join(HERE, "../../src/hd2d/chest_art.h"), "w", newline="\n").write("\n".join(out))
+    open(os.path.join(HERE, "../../src/diorama/chest_art.h"), "w", newline="\n").write("\n".join(out))
     print("shut %d triangles, open %d" % (len(a) // 3, len(b) // 3))
 
 

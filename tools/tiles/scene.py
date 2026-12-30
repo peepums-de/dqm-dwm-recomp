@@ -9,7 +9,7 @@
 #   MM can be a version (02_2_0_v1) for at, overlay, check and proof (state local/cov/MM_X_Y_vN.state).
 #   python tools/tiles/scene.py at MM C R       one tile: key, palette, role, level, and the line that decided it
 #   python tools/tiles/scene.py overlay MM      local/scenes/MM_overlay.png: tinted by level, roles marked
-#   python tools/tiles/scene.py check MM        the port's own build (DWM_HD2D_SCENE_DUMP) against the scene:
+#   python tools/tiles/scene.py check MM        the port's own build (DWM_DIORAMA_SCENE_DUMP) against the scene:
 #                                               S1 walkable flat, S2 ground never a face, S5/R3 one object
 #                                               one piece, R2 nothing far above the map's top level, S9
 #                                               every tile labelled, W3 (tilesets with place=sky in
@@ -38,7 +38,7 @@ EXE = os.environ.get("DWM_THOR_EXE") or os.path.join(ROOT, "build-win", "dwm-tho
 ROM = os.path.join(ROOT, "local", "dwm.gbc")
 K_VOID, K_FLOOR, K_WALL, K_WATER, K_LEAVES, K_BANK, K_BUSH, K_SKY = range(8)
 WALK = (K_FLOOR, K_BANK, K_BUSH, K_WATER)
-# a tile's role as the port reads it (Hd2dLevels.roles)
+# a tile's role as the port reads it (DioramaLevels.roles)
 ROLE_CHARS = {"ground": "g", "face": "f", "top": "t", "void": "v", "liquid": "q", "edge": "e", "canopy": "c", "backdrop": "b", "backwall": "w",
               "fringe": "r", "shore": "y", "box": "x",
               "bush": "c", "stairs": "g", "object": "f", "slope": "s"}
@@ -131,7 +131,7 @@ def versions(m):
 
 
 def screen_sig(s):
-    """what tells a screen's versions apart (hd2d_scene.c block_sig): 16 bits of an FNV-1a hash for each
+    """what tells a screen's versions apart (diorama_scene.c block_sig): 16 bits of an FNV-1a hash for each
     16 x 16 block (its four tiles, then their attributes), in hex"""
     out = ""
     for b in range(80):
@@ -536,7 +536,7 @@ def states(m):
     return sorted(p for p in glob.glob(os.path.join(OUT, "states", "map_%02x_*.state" % m)) if not p.endswith("_w.state"))
 
 
-def make_states(m, base=os.path.join(ROOT, "local", "hd2d", "throne.state")):
+def make_states(m, base=os.path.join(ROOT, "local", "diorama", "throne.state")):
     """a state per screen with the party warped onto the walkable block nearest the screen's middle
     (the game's 16 x 16 blocks: all four tiles walkable ground), 300 frames on"""
     s = load_scene(m)
@@ -569,7 +569,7 @@ def make_states(m, base=os.path.join(ROOT, "local", "hd2d", "throne.state")):
             _, bx, by = min(cand)
             w = os.path.join(OUT, "states", "map_%02x_%d_%d_w.state" % (m, sx, sy))
             st = os.path.join(OUT, "states", "map_%02x_%d_%d.state" % (m, sx, sy))
-            subprocess.run([sys.executable, os.path.join(ROOT, "local", "hd2d", "warp.py"), base, w, str(m), "0", str(bx * 16 + 8), str(by * 16 + 8)], check=True)
+            subprocess.run([sys.executable, os.path.join(ROOT, "local", "diorama", "warp.py"), base, w, str(m), "0", str(bx * 16 + 8), str(by * 16 + 8)], check=True)
             jobs.append(subprocess.Popen([os.path.join(ROOT, "build-win", "dwm-headless.exe"), ROM, "--state-in", w, "--frames", "300", "--state-out", st],
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
             print("screen %d,%d: party at block %d,%d (tiles c%d r%d)" % (sx, sy, bx, by, bx * 2, by * 2))
@@ -579,12 +579,12 @@ def make_states(m, base=os.path.join(ROOT, "local", "hd2d", "throne.state")):
 
 def render(state, out, view=None, data=None, size="1280x720", env_extra=None, frame=60):
     env = dict(os.environ)
-    env.pop("DWM_HD2D_VIEW", None)
-    if view: env["DWM_HD2D_VIEW"] = view
+    env.pop("DWM_DIORAMA_VIEW", None)
+    if view: env["DWM_DIORAMA_VIEW"] = view
     if env_extra: env.update(env_extra)
     data = data or os.path.join(OUT, "data", os.path.basename(out).replace(".png", ""))
     os.makedirs(data, exist_ok=True)
-    return subprocess.Popen([EXE, ROM, "--no-resume", "--data", data, "--state", state, "--hd2d", "--size", size,
+    return subprocess.Popen([EXE, ROM, "--no-resume", "--data", data, "--state", state, "--diorama", "--size", size,
                              "--shot", "%d:%s" % (frame, out)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -593,7 +593,7 @@ def scene_dump(m):
     if not st: sys.exit("no states in local/scenes/states for map %02x" % m)
     path = os.path.join(OUT, tag(m) + ".scn")
     if os.path.exists(path): os.remove(path)
-    p = render(st[0], os.path.join(OUT, "dump_%s.png" % tag(m)), size="320x180", env_extra={"DWM_HD2D_SCENE_DUMP": path}, frame=3)
+    p = render(st[0], os.path.join(OUT, "dump_%s.png" % tag(m)), size="320x180", env_extra={"DWM_DIORAMA_SCENE_DUMP": path}, frame=3)
     p.wait(timeout=180)
     b = open(path, "rb").read()
     assert b[:7] == b"DWMSCN1"
@@ -625,7 +625,7 @@ def sky_fails(m):
     if mats.get(-5) != "sky": return None
     fails, tw, th = [], d.w // 8, d.h // 8
     for k in sorted(k for k, v in mats.items() if k >= 0 and v == "water"): fails.append(("W3", 0, 0, "tile %03x is labelled water in a place in the sky" % k))
-    b = dump_file(m, "DWM_HD2D_HEIGHT_DUMP", "hgt")
+    b = dump_file(m, "DWM_DIORAMA_HEIGHT_DUMP", "hgt")
     W, H = struct.unpack("<2H", b[:4])
     kinds = b[4 + 3 * W * H:4 + 3 * W * H + tw * th]
     for i, k in enumerate(kinds):
@@ -776,7 +776,7 @@ def proof(m, user=False, notes=()):
         orig = pic.crop(box)
         panels = [("Game Boy", orig)]
         if not user: panels.append(("scene: levels, roles, objects, failures", ov.crop(box)))
-        panels.append(("HD-2D", Image.open(outs["game"]).convert("RGB")))
+        panels.append(("Diorama", Image.open(outs["game"]).convert("RGB")))
         panels.append(("side view", Image.open(outs["side"]).convert("RGB")))
         if not user: panels.append(("from above", Image.open(outs["top"]).convert("RGB")))
         PW, PH = 640, 400

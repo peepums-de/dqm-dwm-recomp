@@ -8,15 +8,15 @@ Open an [issue](https://github.com/peepums-de/dqm-dwm-recomp/issues) and include
 
 - the app version (on the lower screen's Menu tab under UPDATES, or in SETTINGS)
 - your device and Android version
-- the display you were using (Original Gameboy, HD Enhanced or HD-2D)
+- the display you were using (Original Gameboy, HD Enhanced or Diorama)
 - what you did, what you expected and what happened instead
 - a screenshot or a short video, if you can take one
 
 Never attach a ROM, a save file or a save state. They contain game data, and issues that include them will be removed.
 
-### Spots that look wrong in HD-2D
+### Spots that look wrong in Diorama
 
-HD-2D has a built-in way to report a spot that renders badly:
+Diorama has a built-in way to report a spot that renders badly:
 
 1. Flag it: press R3, or tap FLAG on the lower screen on dual screen Android. Then pick the block that looks wrong.
 2. Open SETTINGS → Flag reports → Export, or EXPORT FLAGS on the lower screen on dual screen Android. This copies your reports to the clipboard as plain text.

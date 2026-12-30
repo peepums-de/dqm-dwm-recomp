@@ -11,8 +11,8 @@
 //   Opened by a double click it asks for the ROM the first time (desktop_pages.h) and keeps where it is.
 //   keys (SETTINGS, Buttons changes them): arrows, Z = B, X = A, Enter = Start, Backspace = Select, C = menu,
 //         Tab = fast forward on or off, R = auto battle on or off (in a battle), F2 = save state, F4 = load state, F3 = SGB border,
-//         F5 = hooks report, F6 = screen filter, F7 = HD-2D, F11 = full screen, Esc = SETTINGS, or back
-//   tests: --state FILE (start there), --hd2d, --size WxH, --shot N:PNG (save the picture after N
+//         F5 = hooks report, F6 = screen filter, F7 = Diorama, F11 = full screen, Esc = SETTINGS, or back
+//   tests: --state FILE (start there), --diorama, --size WxH, --shot N:PNG (save the picture after N
 //          frames shown, then quit)
 #include "core/gb.h"
 #include "hooks/hooks.h"
@@ -23,10 +23,10 @@
 #include "app/panel_data.h"
 #include "app/assist.h"
 #include "ra/ra.h"
-#include "hd2d/hd2d.h"
-#include "hd2d/battle_fx.h"
-#include "hd2d/battle_ahead.h"
-#include "hd2d/world.h"
+#include "diorama/diorama.h"
+#include "diorama/battle_fx.h"
+#include "diorama/battle_ahead.h"
+#include "diorama/world.h"
 #include "app/png.h"
 #include "app/update.h"
 #include <SDL3/SDL.h>
@@ -53,8 +53,11 @@ typedef struct {
   int filter;                // FILTER_*
   bool instant_text;         // always, not only while L1 is held
   bool record_play;          // keep recordings of play for tests (app/assist.h)
-  int hd2d;                  // the display: DISPLAY_ORIGINAL, DISPLAY_HD2D (the field in 3D, hd2d/hd2d.h; needs the GL renderer,
+  int diorama;                  // the display: DISPLAY_ORIGINAL, DISPLAY_DIORAMA (the field in 3D, diorama/diorama.h; needs the GL renderer,
                              // chosen at launch) or DISPLAY_ENHANCED
+  int detail;                // Diorama's: DIORAMA_FULL, DIORAMA_LIGHT (diorama/diorama.h)
+  int blur;                  // and its Miniature blur: DIORAMA_BLUR_*
+  int distance;              // and its Camera distance: DIORAMA_NEAR, _STANDARD, _FAR
   bool party_cards;          // HD displays' Status: party cards on the right (1) or the classic bar (0)
   // the port's changes to the game, each with an off (the in-game SETTINGS page, settings_page)
   int menus;                 // the HD displays' menus: MENUS_GAME (the game's own cream windows),
@@ -74,19 +77,20 @@ typedef struct {
   bool full_screen;
   int volume;                // 0 off, 1 low, 2 medium, 3 full
   int win_w, win_h, win_x, win_y;   // 0 x 0: never opened yet
-  bool slow_told;            // HD-2D ran slow here and that was said, once (slow_note)
+  int slow_told;             // Diorama ran slow here and that was said, once each (slow_note): SLOW_*, 1 the note of 0.3.1 and before
 } Settings;
 enum { WIN_NOWHERE = -100000 };
 
 enum { MENUS_GAME, MENUS_PANELS, MENUS_COMPACT };
-static Settings settings = {true, false, true, false, true, HOOK_ON, 4, FILTER_OFF, false, true, false, true,
+enum { SLOW_LIGHT = 2, SLOW_ENHANCED = 4 };
+static Settings settings = {true, false, true, false, true, HOOK_ON, 4, FILTER_OFF, false, true, false, DIORAMA_FULL, DIORAMA_BLUR_FULL, DIORAMA_STANDARD, true,
                             MENUS_COMPACT, false, true, true, true, true, false, 0, 1, 1, 1, false, -1, false, 3, 0, 0, WIN_NOWHERE, WIN_NOWHERE};
-static SDL_GLContext gl_context;  // the renderer's context when it is SDL's OpenGL (ES) one: HD-2D draws in it
-enum { DISPLAY_ORIGINAL = 0, DISPLAY_HD2D = 1, DISPLAY_ENHANCED = 2 };   // settings.hd2d
+static SDL_GLContext gl_context;  // the renderer's context when it is SDL's OpenGL (ES) one: Diorama draws in it
+enum { DISPLAY_ORIGINAL = 0, DISPLAY_DIORAMA = 1, DISPLAY_ENHANCED = 2 };   // settings.diorama
 static float picture_lag;          // how far the picture's moment is behind the last game frame, 0..1 of a frame (HD Enhanced)
 static float shown_x, shown_y;     // where the last picture's camera was, on the map (DWM_PACE_TRACE)
-static float fast_lag;             // the same while fast forwarding, else 0 (HD-2D)
-static bool hd2d_failed;
+static float fast_lag;             // the same while fast forwarding, else 0 (Diorama)
+static bool diorama_failed;
 static struct { long frame, hold; uint8_t buttons; } test_press[64];   // --press (test runs)
 static int test_presses;
 static struct { long frame; int cmd; } test_cmd[16];   // --command FRAME:N (test runs): what the panel sends, CMD_*
@@ -156,6 +160,14 @@ static SDL_FRect game_rect;                   // where the Game Boy's own pictur
 static bool test_run;      // (desktop.h: a test run's command line)
 #include "app/touch.h"
 
+// The flag reports' folder had another name up to 0.3.1: what is in it moves along, once.
+static void keep_old_reports(void) {
+  char from[1100], to[1100];
+  path_in_data(from, sizeof from, "hd2d-reports");
+  path_in_data(to, sizeof to, "diorama-reports");
+  if (SDL_GetPathInfo(from, NULL) && !SDL_GetPathInfo(to, NULL)) SDL_RenamePath(from, to);
+}
+
 static void load_settings(void) {
   char path[1100];
   path_in_data(path, sizeof path, "settings.ini");
@@ -177,7 +189,10 @@ static void load_settings(void) {
     else if (!strcmp(key, "ff_speed")) settings.ff_speed = v < 2 ? 2 : v > 16 ? 16 : v;
     else if (!strcmp(key, "instant_text")) settings.instant_text = v;
     else if (!strcmp(key, "record_play")) settings.record_play = v;
-    else if (!strcmp(key, "hd2d")) settings.hd2d = v;
+    else if (!strcmp(key, "diorama") || !strcmp(key, "hd2d")) settings.diorama = v;   // (hd2d: its name up to 0.3.1)
+    else if (!strcmp(key, "diorama_detail")) settings.detail = v == DIORAMA_LIGHT ? DIORAMA_LIGHT : DIORAMA_FULL;
+    else if (!strcmp(key, "diorama_blur")) settings.blur = v < DIORAMA_BLUR_OFF || v > DIORAMA_BLUR_FULL ? DIORAMA_BLUR_FULL : v;
+    else if (!strcmp(key, "diorama_distance")) settings.distance = v < DIORAMA_NEAR || v > DIORAMA_FAR ? DIORAMA_STANDARD : v;
     else if (!strcmp(key, "party_cards")) settings.party_cards = v;
     else if (!strcmp(key, "menus")) settings.menus = v < MENUS_GAME || v > MENUS_COMPACT ? MENUS_COMPACT : v;
     else if (!strcmp(key, "menu_party")) settings.menu_party = v;
@@ -211,13 +226,13 @@ static void save_settings(void) {
   path_in_data(path, sizeof path, "settings.ini");
   int n = snprintf(text, sizeof text,
                    "integer_scale=%d\nsmooth=%d\nresume=%d\nshow_fps=%d\nsgb_border=%d\nhooks=%d\nff_speed=%d\nfilter=%d\n"
-                   "instant_text=%d\nrecord_play=%d\nhd2d=%d\nparty_cards=%d\nmenus=%d\nmenu_party=%d\nitem_list=%d\n"
-                   "run=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\nminimap=%d\nslow_told=%d\n",
+                   "instant_text=%d\nrecord_play=%d\ndiorama=%d\nparty_cards=%d\nmenus=%d\nmenu_party=%d\nitem_list=%d\n"
+                   "run=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\nminimap=%d\nslow_told=%d\ndiorama_detail=%d\ndiorama_blur=%d\ndiorama_distance=%d\n",
                    settings.integer_scale, settings.smooth, settings.resume, settings.show_fps, settings.sgb_border, settings.hooks,
                    settings.ff_speed, settings.filter, settings.instant_text,
-                   settings.record_play, settings.hd2d, settings.party_cards, settings.menus, settings.menu_party,
+                   settings.record_play, settings.diorama, settings.party_cards, settings.menus, settings.menu_party,
                    settings.item_list, settings.run, settings.seamless, settings.start_screen,
-                   settings.night_menus, settings.minimap, settings.slow_told);
+                   settings.night_menus, settings.minimap, settings.slow_told, settings.detail, settings.blur, settings.distance);
 #ifndef __ANDROID__
   n += snprintf(text + n, sizeof text - (size_t)n, "full_screen=%d\nvolume=%d\nwin_w=%d\nwin_h=%d\nwin_x=%d\nwin_y=%d\n", settings.full_screen,
                 settings.volume, settings.win_w, settings.win_h, settings.win_x, settings.win_y);
@@ -480,17 +495,17 @@ enum {
   // The activity was paused (Home, the app switcher): save and hold the game until it resumes. With
   // the panel showing on the lower screen the activity stays visible, so SDL never sends its own
   // background event; DwmActivity sends these instead.
-  CMD_SUSPEND, CMD_RESUME, CMD_RECORD_TOGGLE, CMD_HD2D_TOGGLE, CMD_FLAG, CMD_CONTROLS, CMD_TOUCH, CMD_TITLE_TAP,
+  CMD_SUSPEND, CMD_RESUME, CMD_RECORD_TOGGLE, CMD_DIORAMA_TOGGLE, CMD_FLAG, CMD_CONTROLS, CMD_TOUCH, CMD_TITLE_TAP,
 };
 static bool suspended, resync;
-static bool flag_asked;          // HD-2D's flag mode in or out (F9, R3, the panel), done by the main loop
+static bool flag_asked;          // Diorama's flag mode in or out (F9, R3, the panel), done by the main loop
 
 // The panel's menu sets a value directly: CMD_SET + key * 100 + value (the keys below). Its current
 // values come from nativeSettings.
 enum { CMD_SET = 1000 };
 enum { SET_FF, SET_FF_SPEED, SET_FILTER, SET_SCALE, SET_SMOOTH, SET_BORDER, SET_FPS, SET_INSTANT, SET_RECORD,
-       SET_HOOKS, SET_HD2D, SET_CARDS, SET_MENUS, SET_MENU_PARTY, SET_ITEM_LIST, SET_START_MENU_GONE, SET_RUN,
-       SET_SEAMLESS, SET_START_SCREEN, SET_NIGHT_MENUS, SET_MINIMAP, SET_FF_BATTLE, SET_KEYS };
+       SET_HOOKS, SET_DIORAMA, SET_CARDS, SET_MENUS, SET_MENU_PARTY, SET_ITEM_LIST, SET_START_MENU_GONE, SET_RUN,
+       SET_SEAMLESS, SET_START_SCREEN, SET_NIGHT_MENUS, SET_MINIMAP, SET_FF_BATTLE, SET_DETAIL, SET_BLUR, SET_DISTANCE, SET_KEYS };
 static void set_setting(int key, int value);
 static bool minimap_on(void);
 static bool start_active(void);   // the start screen is up (its machine is the pictures', not a place to keep)
@@ -531,17 +546,17 @@ static void hooks_start(void) {
   }
 }
 
-// the display: the Game Boy's own picture, HD Enhanced (the map flat and whole, hd2d/world.h's
-// people on every screen), or HD-2D
+// the display: the Game Boy's own picture, HD Enhanced (the map flat and whole, diorama/world.h's
+// people on every screen), or Diorama
 static void set_display(int d) {
-  settings.hd2d = d;
+  settings.diorama = d;
   save_settings();
   world_reset();
   if (d == DISPLAY_ORIGINAL) note("Original Game Boy", NULL);
   else if (d == DISPLAY_ENHANCED) note("HD Enhanced", NULL);
-  else if (!gl_context) note("HD-2D: restart the app", "to start it");
-  else if (hd2d_failed) note("HD-2D needs OpenGL ES 3", NULL);
-  else note("HD-2D (work in progress)", NULL);
+  else if (!gl_context) note("Diorama: restart the app", "to start it");
+  else if (diorama_failed) note("Diorama needs OpenGL ES 3", NULL);
+  else note("Diorama", NULL);
 }
 
 // Loading a state from the panel while the start screen is up leaves that screen, once the state is known
@@ -658,9 +673,9 @@ static void run_command(int cmd) {
     save_settings();
     note(settings.record_play ? "Recording play for tests" : "Not recording play", NULL);
     break;
-  case CMD_HD2D_TOGGLE:
-    // Original Game Boy, then HD Enhanced, then HD-2D
-    set_display(settings.hd2d == DISPLAY_ORIGINAL ? DISPLAY_ENHANCED : settings.hd2d == DISPLAY_ENHANCED ? DISPLAY_HD2D : DISPLAY_ORIGINAL);
+  case CMD_DIORAMA_TOGGLE:
+    // Original Game Boy, then HD Enhanced, then Diorama
+    set_display(settings.diorama == DISPLAY_ORIGINAL ? DISPLAY_ENHANCED : settings.diorama == DISPLAY_ENHANCED ? DISPLAY_DIORAMA : DISPLAY_ORIGINAL);
     break;
   case CMD_FLAG: flag_asked = true; break;
   case CMD_CONTROLS: controls_open(); break;
@@ -717,7 +732,25 @@ static void set_setting(int key, int value) {
     hooks_start();
     note(settings.hooks == HOOKS_ALL_C ? "Every converted C routine on" : on ? "Verified C routines on" : "Original code only", NULL);
     break;
-  case SET_HD2D: if (settings.hd2d != value && value >= 0 && value <= 2) set_display(value); break;
+  case SET_DIORAMA: if (settings.diorama != value && value >= 0 && value <= 2) set_display(value); break;
+  case SET_DETAIL:
+    if (settings.detail == value || value < DIORAMA_FULL || value > DIORAMA_LIGHT) break;
+    settings.detail = value;
+    save_settings();
+    note(value == DIORAMA_LIGHT ? "Diorama detail: light" : "Diorama detail: full", NULL);
+    break;
+  case SET_BLUR:
+    if (settings.blur == value || value < DIORAMA_BLUR_OFF || value > DIORAMA_BLUR_FULL) break;
+    settings.blur = value;
+    save_settings();
+    note(value == DIORAMA_BLUR_OFF ? "Miniature blur off" : value == DIORAMA_BLUR_SOFT ? "Miniature blur: soft" : "Miniature blur: full", NULL);
+    break;
+  case SET_DISTANCE:
+    if (settings.distance == value || value < DIORAMA_NEAR || value > DIORAMA_FAR) break;
+    settings.distance = value;
+    save_settings();
+    note(value == DIORAMA_NEAR ? "Camera distance: near" : value == DIORAMA_FAR ? "Camera distance: far" : "Camera distance: standard", NULL);
+    break;
   case SET_CARDS:
     if (settings.party_cards == on) break;
     settings.party_cards = on;
@@ -879,17 +912,26 @@ static void build_ra_text(void) {
 
 // --- drawing ---------------------------------------------------------------------------------------
 
+static SDL_FRect cards_at;         // the party cards on this picture, all together (no width: none)
+
 static void draw_text_box(SDL_Renderer *ren, int w, int h, const char *a, const char *b) {
   float scale = h >= 900 ? 3.0f : h >= 500 ? 2.0f : 1.0f;
+  size_t most = SDL_strlen(a) > SDL_strlen(b) ? SDL_strlen(a) : SDL_strlen(b);
+  while (scale > 1 && (most * 8 + 16) * scale > w) scale -= 1;    // (a narrow window: nothing past its sides)
   SDL_SetRenderScale(ren, scale, scale);
-  float bw = (float)w / scale, len = (float)(SDL_strlen(a) > SDL_strlen(b) ? SDL_strlen(a) : SDL_strlen(b)) * 8 + 16;
+  float bw = (float)w / scale, len = (float)most * 8 + 16;
   // below whatever the system draws over the top of the window (the Thor keeps a strip there even
   // in fullscreen): SDL's safe area, and never closer than 64 pixels to the edge
   SDL_Rect safe = {0, 0, w, h};
   SDL_GetRenderSafeArea(ren, &safe);
   float top = (float)(safe.y > 64 ? safe.y : 64) / scale + 6;
   (void)h;
-  SDL_FRect box = {(bw - len) / 2, top, len, b[0] ? 30.0f : 18.0f};
+  SDL_FRect box = {(bw - len) / 2, top, len, b[0] ? 30.0f : 18.0f}, c = {cards_at.x / scale, cards_at.y / scale, cards_at.w / scale, cards_at.h / scale};
+  // beside the party's cards, or under them where that leaves no room (4:3)
+  if (c.w > 0 && box.x + box.w + 4 > c.x && box.x < c.x + c.w + 4 && box.y < c.y + c.h + 4 && box.y + box.h + 4 > c.y) {
+    if (c.x - 8 - len >= 4) box.x = c.x - 8 - len;
+    else box.y = c.y + c.h + 6;
+  }
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
   SDL_SetRenderDrawColor(ren, 16, 16, 40, 220);
   SDL_RenderFillRect(ren, &box);
@@ -1169,16 +1211,16 @@ static bool draw_lcd_real(SDL_Renderer *ren, SDL_Texture *tex, const SDL_FRect *
   return true;
 }
 
-// --- HD-2D ------------------------------------------------------------------------------------------
+// --- Diorama ------------------------------------------------------------------------------------------
 
 #include "watch.h"
-static Hd2dScene *hd2d_scene;
-static SDL_Texture *hd2d_ui_tex, *hd2d_fx_tex;
+static DioramaScene *diorama_scene;
+static SDL_Texture *diorama_ui_tex, *diorama_fx_tex;
 enum { BATTLE_UI_ALPHA = 175 };   // how solid a battle's windows are over the 3D picture
 
 // A battle's windows over the 3D picture, a little smaller than the game draws them (pixels of the
 // screen per Game Boy pixel, eased in as the camera comes down).
-static float battle_ui_scale_of(const Hd2dScene *v, int h) {
+static float battle_ui_scale_of(const DioramaScene *v, int h) {
   float bt = v->battle;
   return (float)h / FB_H * (1 - 0.28f * (bt * bt * (3 - 2 * bt)));
 }
@@ -1215,19 +1257,19 @@ static void win_report(int w, int h) {
 // tiles, to (x, y) on the screen at s
 static void ui_piece(SDL_Renderer *ren, int tx, int ty, int cols, int rows, float x, float y, float s) {
   SDL_FRect src = {tx * 8.0f, ty * 8.0f, cols * 8.0f, rows * 8.0f}, dst = {x, y, cols * 8 * s, rows * 8 * s};
-  SDL_RenderTexture(ren, hd2d_ui_tex, &src, &dst);
+  SDL_RenderTexture(ren, diorama_ui_tex, &src, &dst);
 }
 
 // The battle's windows, each where it suits the 3D battle: the party's status window (the one
 // across the top, a column per monster) split into a small box under each monster; the command and
 // message windows (those reaching the bottom) against the bottom left corner; other windows near
 // the top against the top left, the rest as the game places them, around the middle.
-// (v the scene, project where a map point is on the screen, 0..1: HD-2D's camera or HD Enhanced's;
+// (v the scene, project where a map point is on the screen, 0..1: Diorama's camera or HD Enhanced's;
 // no_message: the whole-width message window left out, HD Enhanced draws it as the field's)
 static SDL_FRect talk_small;                  // the bag's description, with touch controls: big letters over the buttons' places (message_box_rect)
 static SDL_FRect picture_rect;                // the Original display's picture with its border (draw_game)
 static bool is_battle_message(int x0, int y0, int x1, int y1);
-static SDL_FRect battle_window_at(const Hd2dScene *v, int r, float s, float m, int w, int h) {
+static SDL_FRect battle_window_at(const DioramaScene *v, int r, float s, float m, int w, int h) {
   int x0 = v->ui_rect[r].x0, y0 = v->ui_rect[r].y0, x1 = v->ui_rect[r].x1, y1 = v->ui_rect[r].y1;
   SDL_FRect src = {x0 * 8.0f, y0 * 8.0f, (x1 - x0 + 1) * 8.0f, (y1 - y0 + 1) * 8.0f}, dst = {0, 0, src.w * s, src.h * s};
   if (y1 >= 12 && touch_ui) {
@@ -1243,7 +1285,7 @@ static SDL_FRect battle_window_at(const Hd2dScene *v, int r, float s, float m, i
 // The party's boxes clear of the windows at the bottom, which hid their HP (12-24): all of them up over the
 // message; one at a narrower window (the commands, the items) a little to its right where that does, else up.
 // Returns how much of them shows: they are away while the camera is so close that they would be up on their monsters.
-static float battle_boxes_clear(const Hd2dScene *v, SDL_FRect box[3], const bool on[3], float s, float m, int w, int h, bool no_message) {
+static float battle_boxes_clear(const DioramaScene *v, SDL_FRect box[3], const bool on[3], float s, float m, int w, int h, bool no_message) {
   float gap = 2 * s, up = 0;
   for (int r = 0; r < v->ui_rects; r++) {
     int x0 = v->ui_rect[r].x0, y0 = v->ui_rect[r].y0, x1 = v->ui_rect[r].x1, y1 = v->ui_rect[r].y1;
@@ -1266,7 +1308,7 @@ static float battle_boxes_clear(const Hd2dScene *v, SDL_FRect box[3], const bool
   return fminf(1, fmaxf(0, 1 - (up - h * 0.1f) / (h * 0.05f)));
 }
 static uint8_t ram1(uint16_t a);
-static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*project)(float, float, float, float *, float *),
+static void battle_windows_of(SDL_Renderer *ren, const DioramaScene *v, bool (*project)(float, float, float, float *, float *),
                               int w, int h, bool no_message) {
   float s = battle_ui_scale_of(v, h), m = h * 0.02f;
   for (int r = 0; r < v->ui_rects; r++) {
@@ -1279,7 +1321,7 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
       for (int k = 0; k < 3; k++) {
         float u, vv;
         // under the monster: just in front of its feet, on the ground
-        on[k] = v->ally_on[k] && project(v->ally_x[k], v->battle_y + (v->flat ? 0 : hd2d_floor_at(v, v->ally_x[k], v->ally_z[k])), v->ally_z[k] + 2, &u, &vv);
+        on[k] = v->ally_on[k] && project(v->ally_x[k], v->battle_y + (v->flat ? 0 : diorama_floor_at(v, v->ally_x[k], v->ally_z[k])), v->ally_z[k] + 2, &u, &vv);
         if (on[k]) box[k] = (SDL_FRect){u * w - 7 * 8 * b / 2, vv * h + 2 * b, 7 * 8 * b, 5 * 8 * b};
       }
       int n = on[0] + on[1] + on[2];
@@ -1301,8 +1343,8 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
       if (!row) show *= battle_boxes_clear(v, box, on, s, m, w, h, no_message);
       if (show < 0.05f) continue;
       Uint8 solid;
-      SDL_GetTextureAlphaMod(hd2d_ui_tex, &solid);
-      SDL_SetTextureAlphaMod(hd2d_ui_tex, (Uint8)(solid * show));
+      SDL_GetTextureAlphaMod(diorama_ui_tex, &solid);
+      SDL_SetTextureAlphaMod(diorama_ui_tex, (Uint8)(solid * show));
       for (int k = 0; k < 3; k++) {
         if (!on[k]) continue;
         float bx = box[k].x, by = box[k].y;
@@ -1323,7 +1365,7 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
         ui_piece(ren, c, 1, 5, 1, bx + 8 * b, by + 8 * b, b);       // the name
         ui_piece(ren, c, 3, 5, 2, bx + 8 * b, by + 2 * 8 * b, b);   // HP and MP
       }
-      SDL_SetTextureAlphaMod(hd2d_ui_tex, solid);
+      SDL_SetTextureAlphaMod(diorama_ui_tex, solid);
       continue;
     }
     if (no_message && is_battle_message(x0, y0, x1, y1)) continue;
@@ -1332,11 +1374,11 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
     int k = gb.mem[W_MENU_CURSORS + 3] & 3;
     float u, vv;
     if (y0 > 5 && y1 < 12 && y1 - y0 == 2 && x1 - x0 < 8 && k < 3 && v->ally_on[k] && ram1(W_BATTLE_STATE) == 4) {
-      float up = v->battle_y + (v->flat ? 0 : hd2d_floor_at(v, v->ally_x[k], v->ally_z[k])) + v->ally_top[k] + 3;
+      float up = v->battle_y + (v->flat ? 0 : diorama_floor_at(v, v->ally_x[k], v->ally_z[k])) + v->ally_top[k] + 3;
       if (project(v->ally_x[k], up, v->ally_z[k], &u, &vv)) dst.x = roundf(u * w - dst.w / 2), dst.y = roundf(fmaxf(m, vv * h - dst.h));
     }
     win_note(is_battle_message(x0, y0, x1, y1) ? 'M' : 'V', dst);
-    SDL_RenderTexture(ren, hd2d_ui_tex, &src, &dst);
+    SDL_RenderTexture(ren, diorama_ui_tex, &src, &dst);
   }
 }
 
@@ -1344,15 +1386,15 @@ static void battle_windows_of(SDL_Renderer *ren, const Hd2dScene *v, bool (*proj
 // enemies alone, their feet on row 96, and never draws an effect on the party's side, whoever acts
 // (PickBattleEffectForAction): so that row goes to their feet here, and the place the effect is for to its monster.
 // (12-27: the picture's middle was on the display's, and an effect on the enemies burnt on the party's row)
-static void battle_effect(SDL_Renderer *ren, const Hd2dScene *v, bool (*project)(float, float, float, float *, float *), int w, int h, bool smooth) {
+static void battle_effect(SDL_Renderer *ren, const DioramaScene *v, bool (*project)(float, float, float, float *, float *), int w, int h, bool smooth) {
   enum { FEET = 96, W_EFFECT = 0xda81, W_POSITION = 0xdb54, W_ENEMIES = 0xdb75, W_SKILL = 0xdb8a, W_SPRITE_ON = 0xdd60, W_MODE = 0xdd68 };
-  if (!hd2d_fx_tex) {
-    hd2d_fx_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
-    if (hd2d_fx_tex) SDL_SetTextureBlendMode(hd2d_fx_tex, SDL_BLENDMODE_BLEND);
+  if (!diorama_fx_tex) {
+    diorama_fx_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
+    if (diorama_fx_tex) SDL_SetTextureBlendMode(diorama_fx_tex, SDL_BLENDMODE_BLEND);
   }
-  if (!hd2d_fx_tex) return;
-  tex_put(hd2d_fx_tex, NULL, v->fx_rgba, FB_W * 4);
-  SDL_SetTextureScaleMode(hd2d_fx_tex, smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+  if (!diorama_fx_tex) return;
+  tex_put(diorama_fx_tex, NULL, v->fx_rgba, FB_W * 4);
+  SDL_SetTextureScaleMode(diorama_fx_tex, smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
   // each enemy's feet on the display, and the middle of their row
   float s = battle_ui_scale_of(v, h), at[3][2], mx = 0, my = 0;
   bool on[3];
@@ -1377,23 +1419,23 @@ static void battle_effect(SDL_Renderer *ren, const Hd2dScene *v, bool (*project)
     if (ram1(W_MODE)) k = code == 1 ? (all == 1 ? 0 : all == 3 ? 1 : -1) : code == 2 || code == 3 ? code - 2 : code == 4 ? 0 : code == 6 ? 2 : -1;
     bool one = k >= 0 && k < all && on[k];
     // (on the one acting itself, MP drained to it: it has stepped forward)
-    const Hd2dSprite *o = one && ram1(0xdb88) == 4 + k ? &v->sprite[v->card_sprite[4 + k]] : NULL;
+    const DioramaSprite *o = one && ram1(0xdb88) == 4 + k ? &v->sprite[v->card_sprite[4 + k]] : NULL;
     float u, vv;
     if (o && project(o->x + o->w / 2, v->flat ? 0 : o->rise, o->z + 0.5f, &u, &vv)) at[k][0] = u * w, at[k][1] = vv * h;
     float x = one ? at[k][0] : mx, y = one ? at[k][1] : my, g = one ? middle[all - 1][k] : FB_W / 2.0f;
-    SDL_RenderTexture(ren, hd2d_fx_tex, NULL, &(SDL_FRect){x - g * s, y - FEET * s, FB_W * s, FB_H * s});
+    SDL_RenderTexture(ren, diorama_fx_tex, NULL, &(SDL_FRect){x - g * s, y - FEET * s, FB_W * s, FB_H * s});
     return;
   }
   // one on each enemy: the picture in as many parts, each over its own
   for (k = 0; k < all; k++) {
     float g = middle[all - 1][k], a = k ? (middle[all - 1][k - 1] + g) / 2 : 0, b = k + 1 < all ? (g + middle[all - 1][k + 1]) / 2 : FB_W;
     float x = on[k] ? at[k][0] : mx + (g - FB_W / 2.0f) * s, y = on[k] ? at[k][1] : my;
-    SDL_RenderTexture(ren, hd2d_fx_tex, &(SDL_FRect){a, 0, b - a, FB_H}, &(SDL_FRect){x + (a - g) * s, y - FEET * s, (b - a) * s, FB_H * s});
+    SDL_RenderTexture(ren, diorama_fx_tex, &(SDL_FRect){a, 0, b - a, FB_H}, &(SDL_FRect){x + (a - g) * s, y - FEET * s, (b - a) * s, FB_H * s});
   }
 }
-static void battle_windows(SDL_Renderer *ren, int w, int h) { battle_windows_of(ren, hd2d_scene, hd2d_gl_project, w, h, false); }
+static void battle_windows(SDL_Renderer *ren, int w, int h) { battle_windows_of(ren, diorama_scene, diorama_gl_project, w, h, false); }
 
-// --- party cards: HD-2D's field shows the party on the right, a rounded see-through card for each
+// --- party cards: Diorama's field shows the party on the right, a rounded see-through card for each
 // monster (its picture, name, level, HP and MP), instead of the game's status bar under the field
 
 enum { W_PARTY_ORDER = 0xca8e, W_RECORDS = 0xcac1, RECORD_SIZE = 0x95,
@@ -1426,8 +1468,8 @@ static void round_rect(SDL_Renderer *ren, SDL_FRect r, float rad, SDL_FColor c) 
 }
 
 // HD menus: the game's windows and loose text as the party cards' panels, at the display's own
-// resolution (hd2d_scene.c style_ui); their letters and pictures (ui_rgba) go on top
-typedef typeof(((Hd2dScene *)0)->ui_panel[0]) UiPanel;
+// resolution (diorama_scene.c style_ui); their letters and pictures (ui_rgba) go on top
+typedef typeof(((DioramaScene *)0)->ui_panel[0]) UiPanel;
 // The panels' colours. GAME is the game's own windows: the cream paper (#ffffd6) inside a black line,
 // a line of paper and a black line twice as heavy, dark letters, the gold of its pictures (#bd9431)
 // to light a choice and its brown (#7b4a10) for what is quieter. NIGHT is dark glass, light letters.
@@ -1553,7 +1595,7 @@ static int bag_sort_due = -1, bag_sort_shown = -1, bag_sort_next;   // BAG_SORT_
 
 // a choice on the SETTINGS page: its set_setting key and values. The lower screen's list (PanelPresentation.java
 // CHOICES) has the same groups, names, order and sentences: change both.
-enum { ONLY_HD = 1, ONLY_ORIGINAL };          // does something in those displays only: said in the foot, grey in the others
+enum { ONLY_HD = 1, ONLY_ORIGINAL, ONLY_DIORAMA };   // does something in those displays only: said in the foot, grey in the others
 typedef struct {
   const char *label;
   int key, n;
@@ -1569,8 +1611,14 @@ enum { PAGE_FULL = -200, PAGE_WINDOW = -201, PAGE_SOUND = -202 };   // a PC's ow
 enum { TOUCH_SHOW = -300, TOUCH_SIZE = -301, TOUCH_OPACITY = -302, TOUCH_BUZZ = -303, TOUCH_HAND = -304 };   // the touch controls' page
 
 static const PageOpt page_opts[] = {
-  {"Display", SET_HD2D, 3, {"Original", "HD Enhanced", "HD-2D"}, {DISPLAY_ORIGINAL, DISPLAY_ENHANCED, DISPLAY_HD2D},
-   {"The Game Boy's own picture.", "The whole map, wide, no pause between screens.", "The field in 3D. Still in progress."}, .group = "DISPLAY"},
+  {"Display", SET_DIORAMA, 3, {"Original", "HD Enhanced", "Diorama"}, {DISPLAY_ORIGINAL, DISPLAY_ENHANCED, DISPLAY_DIORAMA},
+   {"The Game Boy's own picture.", "The whole map, wide, no pause between screens.", "The world as a 3D model."}, .group = "DISPLAY"},
+  {"Diorama detail", SET_DETAIL, 2, {"Full", "Light"}, {DIORAMA_FULL, DIORAMA_LIGHT},
+   {"Everything drawn.", "Less to draw: a softer picture, no reflections in water, no sun rays."}, ONLY_DIORAMA},
+  {"Camera distance", SET_DISTANCE, 3, {"Near", "Standard", "Far"}, {DIORAMA_NEAR, DIORAMA_STANDARD, DIORAMA_FAR},
+   {"Closer to you. Battles stay as they are.", "As the scenes were made for.", "More of the map. Battles stay as they are."}, ONLY_DIORAMA},
+  {"Miniature blur", SET_BLUR, 3, {"Off", "Soft", "Full"}, {DIORAMA_BLUR_OFF, DIORAMA_BLUR_SOFT, DIORAMA_BLUR_FULL},
+   {"Sharp all over.", "A little soft far from you.", "Soft in front of you and behind, as in a photo of a model."}, ONLY_DIORAMA},
   {"Size", SET_SCALE, 2, {"Fill", "Pixel-perfect"}, {0, 1}, {"The picture as big as the screen allows.", "Every Game Boy pixel the same size, so a little smaller."}},
   {"Pixels", SET_SMOOTH, 2, {"Sharp", "Smooth"}, {0, 1}, {"Hard edges, as drawn.", "Soft edges."}},
   {"Screen filter", SET_FILTER, 4, {"Off", "GBC", "Grid", "Screen"}, {FILTER_OFF, FILTER_COLOUR, FILTER_LCD, FILTER_GBC_SCREEN},
@@ -1612,9 +1660,9 @@ static const PageOpt page_opts[] = {
   {"Frame rate", SET_FPS, 2, {"Hidden", "Shown"}, {0, 1}, {"Pictures a second, in the corner."}, .group = "FOR TESTERS"},
   {"Test recording", SET_RECORD, 2, {"Off", "On"}, {0, 1}, {"Nothing is recorded.", "Keeps your last 40 play recordings on this device to help find bugs. Nothing is sent."}},
 #ifdef DESKTOP
-  {"Flag reports", PAGE_FLAGS, 1, {"Open folder"}, {0}, {"The HD-2D pictures you flagged."}},
+  {"Flag reports", PAGE_FLAGS, 1, {"Open folder"}, {0}, {"The Diorama pictures you flagged."}},
 #else
-  {"Flag reports", PAGE_FLAGS, 1, {"Export"}, {0}, {"Copies your HD-2D flag reports, to paste to the developer."}},
+  {"Flag reports", PAGE_FLAGS, 1, {"Export"}, {0}, {"Copies your Diorama flag reports, to paste to the developer."}},
 #endif
 };
 static const PageOpt touch_opts[] = {
@@ -1647,12 +1695,17 @@ static const PageOpt *page_at(int i) {
   for (int k = 0; k <= i && !touch_there; k++) if (page_opts[k].key == PAGE_TOUCH) i++;
   return &page_opts[i];
 }
-static bool page_grey(const PageOpt *o) { return o->only && (o->only == ONLY_ORIGINAL) != (settings.hd2d == DISPLAY_ORIGINAL); }
+static bool page_grey(const PageOpt *o) {
+  return o->only == ONLY_DIORAMA ? settings.diorama != DISPLAY_DIORAMA : o->only && (o->only == ONLY_ORIGINAL) != (settings.diorama == DISPLAY_ORIGINAL);
+}
 
 static int page_value(int key) {
   switch (key) {
-  case SET_HD2D: return settings.hd2d;
+  case SET_DIORAMA: return settings.diorama;
   case SET_HOOKS: return settings.hooks == HOOKS_ALL_C ? HOOKS_ALL_C : settings.hooks == HOOK_ON;
+  case SET_DETAIL: return settings.detail;
+  case SET_BLUR: return settings.blur;
+  case SET_DISTANCE: return settings.distance;
   case SET_MENUS: return settings.menus;
   case SET_MENU_PARTY: return settings.menu_party;
   case SET_ITEM_LIST: return settings.item_list;
@@ -1688,7 +1741,7 @@ static int page_value(int key) {
 
 // The Settings page's rows, so that the lower screen's list is the same one: "key label group only value names values
 // sentences", the last three with '|' between (group: the heading over it, only on its first row; only: 1 the HD
-// displays, 2 the original one). DWM_PAGE_LIST=FILE writes it (tools/panel_shots.py)
+// displays, 2 the original one, 3 Diorama). DWM_PAGE_LIST=FILE writes it (tools/panel_shots.py)
 static void page_list(char *t, size_t size) {
   size_t n = 0;
   t[0] = 0;
@@ -1703,7 +1756,7 @@ static void page_list(char *t, size_t size) {
       snprintf(help + c, sizeof help - c, "%s%s", k ? "|" : "", o->help[k] ? o->help[k] : o->help[0]);
     }
     int w = snprintf(t + n, size - n, "%d\t%s\t%s\t%d\t%d\t%s\t%s\t%s\n", o->key, o->label, o->group ? o->group : "",
-                     o->only == ONLY_HD ? 1 : o->only == ONLY_ORIGINAL ? 2 : 0, page_value(o->key), names, values, help);
+                     o->only, page_value(o->key), names, values, help);
     if (w < 0 || (size_t)w >= size - n) break;
     n += (size_t)w;
   }
@@ -1748,14 +1801,14 @@ static void check_updates_now(void) {
 #endif
 }
 
-// The Flag reports row: the HD-2D flag reports onto the clipboard to paste to the developer
+// The Flag reports row: the Diorama flag reports onto the clipboard to paste to the developer
 // (FlagExport.java, through DwmActivity.exportFlagsNow); on Windows they are in the data folder
 static void export_flags_now(void) {
 #ifdef __ANDROID__
   call_activity_static("exportFlagsNow");
 #else
   char p[1100], url[1200];
-  path_in_data(p, sizeof p, "hd2d-reports");
+  path_in_data(p, sizeof p, "diorama-reports");
   SDL_CreateDirectory(p);
   snprintf(url, sizeof url, "file:///%s", p);
   for (char *q = url; *q; q++) if (*q == '\\') *q = '/';
@@ -1931,7 +1984,7 @@ static void settings_page_draw(SDL_Renderer *ren, int w, int h) {
     if (i == spage.sel) sel_y = all, sel_h = head + pitch;
     all += head + pitch;
   }
-  float fg = g * 0.72f, fp = fg * 1.4f, top = 2.6f * g, foot = 2 * fp + 0.9f * g + (finger ? 0 : 1.7f * g);
+  float fg = g * 0.72f, fp = fg * 1.4f, top = 2.6f * g, foot = 2 * fp + 0.9f * g + (finger ? 0.5f : 1.7f) * g;
   float pw = COLS * g, ph = fminf(top + all + foot, safe.h - 2 * m);
   SDL_FRect r = {roundf(device ? safe.x + (safe.w - pw) / 2 : m), roundf(device ? safe.y + (safe.h - ph) / 2 : m), pw, ph};
   if (finger && r.x < tl.back.x + tl.back.w + m && tl.back.x < w / 2.0f) r.x = fminf(tl.back.x + tl.back.w + m, w - pw - m);
@@ -1981,7 +2034,7 @@ static void settings_page_draw(SDL_Renderer *ren, int w, int h) {
   int at = page_index(o);
   const char *what = o->help[at] ? o->help[at] : o->help[0];
   char line[160];
-  snprintf(line, sizeof line, "%s%s", o->only == ONLY_HD ? "HD displays only. " : o->only == ONLY_ORIGINAL ? "Original display only. " : "", what ? what : "");
+  snprintf(line, sizeof line, "%s%s", o->only == ONLY_HD ? "HD displays only. " : o->only == ONLY_ORIGINAL ? "Original display only. " : o->only == ONLY_DIORAMA ? "Diorama only. " : "", what ? what : "");
   y = r.y + r.h - foot + 0.45f * g;
   round_rect(ren, (SDL_FRect){r.x + g, y - 0.2f * g, r.w - 2 * g, fmaxf(1, u * 0.8f)}, 0.4f * u, TH.rule);
   ink(font_tex, TH.ink);
@@ -2447,19 +2500,19 @@ static float plate_height(float us) { return plate_glyph(us) + 13 * us; }
 
 // Where the message window goes: wide across the bottom of the display; *us the display pixels a
 // game pixel there (a whole number, a little under the field's)
-// HD-2D: at the top instead while the player would be under it and the game has its own window at the top
+// Diorama: at the top instead while the player would be under it and the game has its own window at the top
 // (it puts it there when the player is low on its screen: at a map's bottom edge, where the camera stops, the
 // box hid whoever was speaking: the minister at the castle's door, the old man at the tree's foot). Settled as the
 // window opens and kept until it has gone, so it never jumps in the middle of a talk. 12-23, round 23
 // How many pieces of the people round the player (who a scene or a service is about: within reach) a box on the
 // display covers, or comes within m pixels of covering.
-static int people_under(const Hd2dScene *v, const SDL_FRect *r, int w, int h, float reach, float m) {
+static int people_under(const DioramaScene *v, const SDL_FRect *r, int w, int h, float reach, float m) {
   int n = 0;
   for (int i = 0; i < v->sprites; i++) {
-    const Hd2dSprite *s = &v->sprite[i];
+    const DioramaSprite *s = &v->sprite[i];
     float x = s->x + s->w / 2, px, py;
     if (s->flat || fabsf(x - v->player_x) > reach || fabsf(s->z - v->player_z) > reach) continue;
-    if (!hd2d_gl_project(x, s->rise + s->lift + s->h / 2, s->z, &px, &py)) continue;
+    if (!diorama_gl_project(x, s->rise + s->lift + s->h / 2, s->z, &px, &py)) continue;
     n += px * w > r->x - m && px * w < r->x + r->w + m && py * h > r->y - m && py * h < r->y + r->h + m;
   }
   return n;
@@ -2490,7 +2543,7 @@ static bool message_on_top(const UiPanel *msg, int w, int h, SDL_FRect low, floa
   float box_top = low.y;
   static bool top;
   static uint64_t seen;
-  const Hd2dScene *v = hd2d_scene;
+  const DioramaScene *v = diorama_scene;
   if (message_company) {
     top = false, seen = gb.frame_count;
     return false;
@@ -2499,7 +2552,7 @@ static bool message_on_top(const UiPanel *msg, int w, int h, SDL_FRect low, floa
   else if (gb.frame_count - seen > 8) {
     float px, py;
     top = msg->y0 <= 10 && v && !v->flat && v->battle <= 0 &&
-          hd2d_gl_project(v->player_x, (float)hd2d_lift_at(v, v->player_x, v->player_z), v->player_z + (float)hd2d_lift_at(v, v->player_x, v->player_z), &px, &py) &&
+          diorama_gl_project(v->player_x, (float)diorama_lift_at(v, v->player_x, v->player_z), v->player_z + (float)diorama_lift_at(v, v->player_x, v->player_z), &px, &py) &&
           py * h > box_top - h * 0.03f;
     SDL_FRect high = {low.x, high_y, low.w, low.h};
     if (service_ahead()) top = false, v = NULL;
@@ -2554,7 +2607,7 @@ static SDL_FRect message_box_rect(const UiPanel *msg, int w, int h, float *us_ou
 
 // The message window (panel msg, and answer panels ans) drawn wide at the bottom of the display
 // (right: how far right the windows above it reach, which an answer window keeps clear of)
-static void message_box(SDL_Renderer *ren, const Hd2dScene *v, const UiPanel *msg, const UiPanel *ans, int nans, float right, int w, int h) {
+static void message_box(SDL_Renderer *ren, const DioramaScene *v, const UiPanel *msg, const UiPanel *ans, int nans, float right, int w, int h) {
   if (!msg_tex) {
     msg_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
     if (!msg_tex) return;
@@ -2692,7 +2745,7 @@ static bool full_strip(void) {
           uint8_t rgb[3];
           gbc_colour(c, rgb);
           if (settings.night_menus && !icon) {
-            // letters light on the dark panel, as hd2d_scene.c's style_ui makes them
+            // letters light on the dark panel, as diorama_scene.c's style_ui makes them
             int lum = (rgb[0] * 3 + rgb[1] * 6 + rgb[2]) / 10, l = 255 - lum * 2 / 3;
             rgb[0] = rgb[1] = (uint8_t)(l - 8), rgb[2] = (uint8_t)l;
           }
@@ -2785,7 +2838,7 @@ static bool cell_drawn(const uint32_t *layer, int cx, int cy) {
 // A small window the game opens over part of another one's line (the shop's how-many box over the
 // first letter of an item's name) goes beside that window instead: how far, in Game Boy pixels, 0 for
 // one that cuts no word. Whole words under a window stay under it, as in the game.
-static int beside(const Hd2dScene *v, const uint32_t *px, const UiPanel *pan, int k) {
+static int beside(const DioramaScene *v, const uint32_t *px, const UiPanel *pan, int k) {
   const UiPanel *b = &pan[k];
   if (b->rule || b->x0 % 8 != 2 || b->y0 % 8 != 2 || b->x1 - b->x0 >= 64) return 0;
   const uint32_t *below = (const uint32_t *)(const void *)v->ui_below;
@@ -2803,7 +2856,7 @@ static int beside(const Hd2dScene *v, const uint32_t *px, const UiPanel *pan, in
   return 0;
 }
 
-static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *game, int w, int h) {
+static void menu_layer(SDL_Renderer *ren, const DioramaScene *v, const SDL_FRect *game, int w, int h) {
   if (edit_up()) return;                      // (the layout editor: the map alone)
   static uint32_t px[FB_W * FB_H];
   UiPanel pan[48];
@@ -2950,8 +3003,8 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
       memcpy(px + y * FB_W + x0, &v->ui_below[(y * FB_W + x0) * 4], (size_t)n * 4);
     }
   }
-  tex_put(hd2d_ui_tex, NULL, px, FB_W * 4);
-  SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+  tex_put(diorama_ui_tex, NULL, px, FB_W * 4);
+  SDL_SetTextureScaleMode(diorama_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
   SDL_FRect r = ui_place(game, h, menu);
   if (touch_ui && styled) {
     if (menu && settings.menus == MENUS_COMPACT) r.x = tl.fit_l, r = touch_fit(r, 0.7f), r.y = tl.safe.y + h * 0.03f;
@@ -2977,7 +3030,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
         r.y = roundf(at - high * fit);
       }
     } else if (low >= 0 && over > 0) r.y -= roundf(over);
-    // HD-2D: at the display's left when they would stand over the people it is about (the farm's commands hid
+    // Diorama: at the display's left when they would stand over the people it is about (the farm's commands hid
     // Pulio and the first monster he hands over). Settled as they open, kept until they have gone. 12-23, round 23
     static bool aside_left;
     static uint64_t with_windows;
@@ -3014,7 +3067,7 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
     }
   }
   ui_panels(ren, pan, np, &r);
-  SDL_RenderTexture(ren, hd2d_ui_tex, NULL, &r);
+  SDL_RenderTexture(ren, diorama_ui_tex, NULL, &r);
   if (aside_dx && layer_copy(ren, &aside_tex, aside_px, FB_W, FB_H)) {
     float sc = r.w / FB_W;
     SDL_FRect f = window_frame(&aside), at = r;
@@ -3069,9 +3122,9 @@ static void menu_layer(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *g
 // The party cards (Status: Cards), when they show: on the field, not in a battle or its crumble, not
 // under a window (the compact field menu in the top left leaves them the room, unless it shows the
 // party itself: menu_party_view)
-static bool cards_shown(const Hd2dScene *v) {
+static bool cards_shown(const DioramaScene *v) {
   if (!settings.party_cards || v->battle > 0 || v->crumble > 0 || ((touch_shown() || edit_up()) && menus_up())) return false;
-  // (a scene running, HD-2D: the King walked out behind them, and they came and went between its messages. A script
+  // (a scene running, Diorama: the King walked out behind them, and they came and went between its messages. A script
   // of a few frames, as on entering a map, doesn't count; 12-23, round 23)
   static uint64_t since, last;
   uint64_t now = gb.frame_count;
@@ -3122,7 +3175,8 @@ static void party_cards(SDL_Renderer *ren, int w, int h) {
     }
     float x = w - m - cw, y = m + shown * (ch + 5 * u);
     if (touch_ui) x = slot.x + shown * (cw + 5 * u), y = slot.y;
-    shown++;
+    if (!shown++) cards_at = (SDL_FRect){x, y, cw, ch};
+    else cards_at.w = x + cw - cards_at.x, cards_at.h = y + ch - cards_at.y;
     bool down = hp == 0;
     win_note('C', (SDL_FRect){x, y, cw, ch});
     dq_window(ren, (SDL_FRect){x, y, cw, ch}, u * 0.9f, 7 * u);
@@ -3173,70 +3227,71 @@ static void plain_text(SDL_Renderer *ren, const char *t, float x, float y, float
 // The field in 3D over the whole screen, and what the game draws over the field (its windows, the
 // status bar) flat on top, where the flat picture would have it. False, and nothing drawn, outside
 // the field or without the GL it needs: the caller draws the flat picture.
-static int gl_box_x, gl_box_y, gl_out_h;   // HD-2D into a box of the start screen (0: the window)
+static int gl_box_x, gl_box_y, gl_out_h;   // Diorama into a box of the start screen (0: the window)
 
-static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h);
-static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game) {
-  if (settings.hd2d != DISPLAY_HD2D || !gl_context || hd2d_failed) return false;
-  if (!hd2d_scene && !(hd2d_scene = calloc(1, sizeof *hd2d_scene))) return false;
-  hd2d_scene->flat = false;
+static void enemy_names(SDL_Renderer *ren, const DioramaScene *v, int w, int h);
+static bool present_diorama(SDL_Renderer *ren, int w, int h, const SDL_FRect *game) {
+  if (settings.diorama != DISPLAY_DIORAMA || !gl_context || diorama_failed) return false;
+  if (!diorama_scene && !(diorama_scene = calloc(1, sizeof *diorama_scene))) return false;
+  diorama_scene->flat = false;
+  diorama_look.detail = settings.detail, diorama_look.blur = settings.blur, diorama_look.distance = settings.distance;
   // what it costs, in the log every 600 frames of 3D: frames a second, CPU per frame
   static Uint64 since, build_ns, draw_ns, frames;
   Uint64 t0 = SDL_GetTicksNS();
-  hd2d_scene->time = (float)((double)now_ns() / 1e9);
-  hd2d_scene->lag = fast_lag;
+  diorama_scene->time = (float)((double)now_ns() / 1e9);
+  diorama_scene->lag = fast_lag;
   // (the field menu draws its own party where the status bar was: not hidden then)
-  hd2d_scene->hide_status = settings.party_cards && !(rom && rom_is_usa && field_menu_up(&gb));
-  int built = hd2d_scene_build(hd2d_scene, &gb, gbc_colour);
+  diorama_scene->hide_status = settings.party_cards && !(rom && rom_is_usa && field_menu_up(&gb));
+  int built = diorama_scene_build(diorama_scene, &gb, gbc_colour);
   if (!built) return false;
-  battle_fx_update(hd2d_scene, &gb);
+  battle_fx_update(diorama_scene, &gb);
   Uint64 t1 = SDL_GetTicksNS();
   build_ns += t1 - t0;
   if (!since) since = t0;
   if (++frames == 600) {
     double secs = (t0 - since) / 1e9;
-    SDL_Log("hd2d: %.1f fps at %dx%d, CPU per frame: scene %.2f ms, draw %.2f ms", secs > 0 ? (frames - 1) / secs : 0, w, h,
+    SDL_Log("diorama: %.1f fps at %dx%d, CPU per frame: scene %.2f ms, draw %.2f ms", secs > 0 ? (frames - 1) / secs : 0, w, h,
             build_ns / 1e6 / frames, draw_ns / 1e6 / frames);
     since = build_ns = draw_ns = frames = 0;
   }
   if (!SDL_FlushRenderer(ren)) return false;
   if (SDL_GL_GetCurrentContext() != gl_context && !SDL_GL_MakeCurrent(SDL_GetRenderWindow(ren), gl_context)) return false;
-  if (!hd2d_gl_ready()) {
-    hd2d_failed = true;
-    note("HD-2D needs OpenGL ES 3", NULL);
+  if (!diorama_gl_ready()) {
+    diorama_failed = true;
+    note("Diorama needs OpenGL ES 3", NULL);
     return false;
   }
-  shown_x = hd2d_scene->focus_x, shown_y = hd2d_scene->focus_z;
-  bool drawn = hd2d_gl_draw(hd2d_scene, gl_box_x, gl_box_y, w, h, gl_out_h ? gl_out_h : h);
+  shown_x = diorama_scene->focus_x, shown_y = diorama_scene->focus_z;
+  bool drawn = diorama_gl_draw(diorama_scene, gl_box_x, gl_box_y, w, h, gl_out_h ? gl_out_h : h);
   Uint64 t2 = SDL_GetTicksNS();
   draw_ns += t2 - t1;
   // a frame that took long enough to be felt (a hitch), when it happens
   if (t2 - t0 > 25000000)
-    SDL_Log("hd2d: slow frame %llu: scene %.1f ms, draw %.1f ms (%s)", (unsigned long long)gb.frame_count,
-            (t1 - t0) / 1e6, (t2 - t1) / 1e6, built == HD2D_HELD ? "held" : "built");
+    SDL_Log("diorama: slow frame %llu: scene %.1f ms, draw %.1f ms (%s)", (unsigned long long)gb.frame_count,
+            (t1 - t0) / 1e6, (t2 - t1) / 1e6, built == DIORAMA_HELD ? "held" : "built");
   if (!drawn) return false;
-  if (built == HD2D_BUILT && cards_shown(hd2d_scene)) party_cards(ren, w, h), cards_drawn = true;
-  bool in_battle = hd2d_scene->battle > 0 && hd2d_scene->ui_rects > 0;
-  if (in_battle && built == HD2D_BUILT) enemy_names(ren, hd2d_scene, w, h);
-  if (hd2d_scene->ui_any) {
-    if (!hd2d_ui_tex) {
-      hd2d_ui_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
-      if (hd2d_ui_tex) SDL_SetTextureBlendMode(hd2d_ui_tex, SDL_BLENDMODE_BLEND);
+  if (built == DIORAMA_BUILT && cards_shown(diorama_scene)) party_cards(ren, w, h), cards_drawn = true;
+  bool in_battle = diorama_scene->battle > 0 && diorama_scene->ui_rects > 0;
+  if (in_battle && built == DIORAMA_BUILT) enemy_names(ren, diorama_scene, w, h);
+  if (diorama_scene->ui_any) {
+    if (!diorama_ui_tex) {
+      diorama_ui_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
+      if (diorama_ui_tex) SDL_SetTextureBlendMode(diorama_ui_tex, SDL_BLENDMODE_BLEND);
     }
-    if (hd2d_ui_tex) {
-      SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+    if (diorama_ui_tex) {
+      SDL_SetTextureScaleMode(diorama_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
       if (in_battle) {
         // a battle's windows see-through, all of each window evenly
         // (the layer as it is; menu_layer sends its own, with windows taken out of it)
-        tex_put(hd2d_ui_tex, NULL, hd2d_scene->ui_rgba, FB_W * 4);
-        SDL_SetTextureAlphaMod(hd2d_ui_tex, BATTLE_UI_ALPHA);
+        tex_put(diorama_ui_tex, NULL, diorama_scene->ui_rgba, FB_W * 4);
+        SDL_SetTextureAlphaMod(diorama_ui_tex, BATTLE_UI_ALPHA);
         battle_windows(ren, w, h);
-        SDL_SetTextureAlphaMod(hd2d_ui_tex, 255);
+        SDL_SetTextureAlphaMod(diorama_ui_tex, 255);
       }
-      else menu_layer(ren, hd2d_scene, game, w, h);
+      else menu_layer(ren, diorama_scene, game, w, h);
     }
   }
-  if (in_battle && hd2d_scene->fx_any) battle_effect(ren, hd2d_scene, hd2d_gl_project, w, h, settings.smooth);
+  if (in_battle && diorama_scene->fx_any) battle_effect(ren, diorama_scene, diorama_gl_project, w, h, settings.smooth);
   return true;
 }
 
@@ -3250,10 +3305,10 @@ static bool present_hd2d(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
 static SDL_Texture *flat_tex[3], *flat_atlas_tex;
 
 // The map flat at (ox, oy), s display pixels a map pixel. While a battle starts (v->crumble, 0
-// whole .. 1 gone) it breaks up as HD-2D's does: 16 x 16 pieces from the edges in, each shaking
+// whole .. 1 gone) it breaks up as Diorama's does: 16 x 16 pieces from the edges in, each shaking
 // loose, turning and falling away into the dark; the battle's ground comes back the same way.
 static float flat_fract(float x) { return x - floorf(x); }
-static void flat_map(SDL_Renderer *ren, SDL_Texture *tex, const Hd2dScene *v, float ox, float oy, float s, int tw, int th) {
+static void flat_map(SDL_Renderer *ren, SDL_Texture *tex, const DioramaScene *v, float ox, float oy, float s, int tw, int th) {
   if (v->crumble <= 0) {
     SDL_RenderTexture(ren, tex, NULL, &(SDL_FRect){ox, oy, tw * s, th * s});
     return;
@@ -3285,16 +3340,16 @@ static void flat_map(SDL_Renderer *ren, SDL_Texture *tex, const Hd2dScene *v, fl
   SDL_SetTextureBlendMode(tex, was);
 }
 
-// HD Enhanced's battle: HD-2D's staging flat. The field's map stays (its people gone), and the
-// battle is framed as HD-2D's camera frames it (hd2d_battle_camera): the monsters where HD-2D's
+// HD Enhanced's battle: Diorama's staging flat. The field's map stays (its people gone), and the
+// battle is framed as Diorama's camera frames it (diorama_battle_camera): the monsters where Diorama's
 // picture shows them and as big (the party's monsters in front with their backs to us, the enemies
-// in a line up the picture; their own small sprites, as HD-2D's cards: lunging, flashing, shaking,
+// in a line up the picture; their own small sprites, as Diorama's cards: lunging, flashing, shaking,
 // fading as the battle's tables say), the map behind at that scale round where the camera looks.
-// The zoom eases in from the field's framing as HD-2D's camera does (v->battle). The battle's windows
-// are laid out as HD-2D's (each monster's box under it), the message window wide at the bottom as
+// The zoom eases in from the field's framing as Diorama's camera does (v->battle). The battle's windows
+// are laid out as Diorama's (each monster's box under it), the message window wide at the bottom as
 // the field's (message_box's look), and the game's effect sprites over the middle.
 static struct { float vp[16], up[3], w, h; } fb;      // this frame's battle framing (flat_battle_point)
-// where map point (x, y up, z) is on the display: HD-2D's battle camera
+// where map point (x, y up, z) is on the display: Diorama's battle camera
 static void flat_battle_point(float x, float y, float z, float *sx, float *sy) {
   const float *m = fb.vp;
   float cx = m[0] * x + m[4] * y + m[8] * z + m[12], cy = m[1] * x + m[5] * y + m[9] * z + m[13];
@@ -3314,7 +3369,7 @@ static bool is_battle_message(int x0, int y0, int x1, int y1) { return x0 == 0 &
 // the battle's message window (tiles x0..x1, y0..y1 of the game's screen) as the field's: wide across
 // the bottom, the game's lines in it on clear paper, the "more" arrow on its bottom edge; under the
 // party's boxes (top: their bottom), as big as message_box's where there is room
-static void flat_battle_message(SDL_Renderer *ren, const Hd2dScene *v, int x0, int y0, int x1, int y1, int w, int h, float top) {
+static void flat_battle_message(SDL_Renderer *ren, const DioramaScene *v, int x0, int y0, int x1, int y1, int w, int h, float top) {
   static SDL_Texture *tex;
   static uint32_t px[FB_W * FB_H];
   if (!tex) {
@@ -3420,11 +3475,11 @@ static int enemy_name(int s, uint8_t *out, int max) {
   return n;
 }
 
-// HD-2D: each enemy's name over its head, the letters alone in a dark outline, coloured by its health as
+// Diorama: each enemy's name over its head, the letters alone in a dark outline, coloured by its health as
 // the later Dragon Quest games do: white, yellow from half of its HP down, orange from a quarter down. Away
 // while a blow or an effect plays on the enemies (battle_fx.names), back in its new colour. A name that
 // would touch one already placed goes up over it.
-static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
+static void enemy_names(SDL_Renderer *ren, const DioramaScene *v, int w, int h) {
   static const uint8_t colours[3][3] = {{255, 255, 255}, {255, 232, 48}, {255, 140, 40}};
   // how tall each one's picture is, the taller of its two frames: the name stays where it is as it moves
   static int tall[3], of[3];
@@ -3450,13 +3505,13 @@ static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
   for (int s = 4; s < 7; s++) {
     int i = v->card_sprite[s];
     if (i < 0) continue;
-    const Hd2dSprite *o = &v->sprite[i];
+    const DioramaSprite *o = &v->sprite[i];
     float a = all * there[s - 4] * fminf(1, fmaxf(0, o->alpha)), u, vv;
     int hp = ram16((uint16_t)(0xdba3 + 2 * s)), max = ram16((uint16_t)(0xdbb3 + 2 * s));   // wBattlerHP, wBattlerMaxHP
     uint8_t name[24];
     int n = enemy_name(s, name, (int)sizeof name);
     if (a < 0.02f || !n || max <= 0 || hp <= 0) continue;
-    if (!hd2d_gl_project(battle_fx_home[s][0], o->rise + tall[s - 4] + 4, battle_fx_home[s][1], &u, &vv)) continue;
+    if (!diorama_gl_project(battle_fx_home[s][0], o->rise + tall[s - 4] + 4, battle_fx_home[s][1], &u, &vv)) continue;
     SDL_FRect p = {roundf(fminf(fmaxf(m, u * w - n * g / 2), w - m - n * g)), roundf(fmaxf(m, vv * h - g)), n * g, g};
     // clear of the names already placed: up over them, or under them where the picture's top is in the way
     for (int tries = 0, k = 0, dir = -1; k < np && tries < 12; k++) {
@@ -3467,7 +3522,7 @@ static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
       tries++, k = -1;
     }
     // (at the enemy's feet where the touch controls' buttons are)
-    if (touch_ui && (SDL_HasRectIntersectionFloat(&p, &tl.fight) || SDL_HasRectIntersectionFloat(&p, &tl.ff)) && hd2d_gl_project(battle_fx_home[s][0], o->rise, battle_fx_home[s][1], &u, &vv)) p.y = roundf(vv * h + g / 2);
+    if (touch_ui && (SDL_HasRectIntersectionFloat(&p, &tl.fight) || SDL_HasRectIntersectionFloat(&p, &tl.ff)) && diorama_gl_project(battle_fx_home[s][0], o->rise, battle_fx_home[s][1], &u, &vv)) p.y = roundf(vv * h + g / 2);
     placed[np++] = p;
     win_note('N', p);
     const uint8_t *c = colours[hp * 4 <= max ? 2 : hp * 2 <= max ? 1 : 0];
@@ -3487,7 +3542,7 @@ static void enemy_names(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
 // each enemy's name on a small plate over its card (the message window's speaker plate), fading
 // with it; kept off the top edge and off each other (a plate that would touch one already placed
 // goes up over it). card: each sprite's rectangle on the display
-static void enemy_plates(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect *card, int h) {
+static void enemy_plates(SDL_Renderer *ren, const DioramaScene *v, const SDL_FRect *card, int h) {
   if (!rom_is_usa || !ensure_font(ren)) return;
   static SDL_Texture *tex;
   enum { PW = 512, PH = 96 };
@@ -3503,7 +3558,7 @@ static void enemy_plates(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect 
   for (int s = 4; s < 7; s++) {
     int i = v->card_sprite[s];
     if (i < 0) continue;
-    const Hd2dSprite *o = &v->sprite[i];
+    const DioramaSprite *o = &v->sprite[i];
     float a = fminf(1, fmaxf(0, o->alpha));
     if (a <= 0.01f) continue;
     uint8_t name[24];
@@ -3541,15 +3596,15 @@ static void enemy_plates(SDL_Renderer *ren, const Hd2dScene *v, const SDL_FRect 
   }
 }
 
-static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h) {
+static void flat_battle_draw(SDL_Renderer *ren, const DioramaScene *v, int w, int h) {
   static SDL_Texture *cards;
   fb.w = (float)w, fb.h = (float)h;
-  hd2d_battle_camera(v, w, h, fb.vp, fb.up);
+  diorama_battle_camera(v, w, h, fb.vp, fb.up);
   // the whole picture the battle's background (no map: the user, 12-18). The fade veil drawn last
   // goes over it too, so the colour is taken back by as much first: after it, the Game Boy's.
   uint8_t c[3];
   battle_paper(c);
-  // (while the battle's ground rises, HD-2D's darkness is left out: the background is the game's
+  // (while the battle's ground rises, Diorama's darkness is left out: the background is the game's
   // own picture coming up from black)
   float fade = v->crumble > 0 ? 0 : v->fade;
   float a = fminf(fabsf(fade), 1), vc = fade > 0 ? 255.0f : 0.0f;
@@ -3558,12 +3613,12 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
   SDL_SetRenderDrawColor(ren, c[0], c[1], c[2], 255);
   SDL_RenderFillRect(ren, NULL);
   if (!cards) {
-    cards = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, HD2D_ATLAS_W, HD2D_ATLAS_H);
+    cards = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, DIORAMA_ATLAS_W, DIORAMA_ATLAS_H);
     if (cards) SDL_SetTextureScaleMode(cards, SDL_SCALEMODE_NEAREST);
   }
-  static SDL_FRect card_rect[HD2D_SPRITES_MAX];
+  static SDL_FRect card_rect[DIORAMA_SPRITES_MAX];
   if (cards) {
-    tex_put(cards, NULL, v->atlas, HD2D_ATLAS_W * 4);
+    tex_put(cards, NULL, v->atlas, DIORAMA_ATLAS_W * 4);
     // back to front: the enemies' line, then the party's
     int order[64], n = 0;
     for (int i = 0; i < v->sprites && n < 64; i++) order[n++] = i;
@@ -3572,11 +3627,11 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
         int t = order[j];
         order[j] = order[j - 1], order[j - 1] = t;
       }
-    float gone = 1;                   // (as HD-2D: the battlers stand while the ground rises)
+    float gone = 1;                   // (as Diorama: the battlers stand while the ground rises)
     for (int k = 0; k < n; k++) {
-      const Hd2dSprite *o = &v->sprite[order[k]];
-      SDL_FRect src = {o->u0 * HD2D_ATLAS_W, o->v0 * HD2D_ATLAS_H, o->w, o->h};
-      // HD-2D's card: standing at its foot, facing the camera
+      const DioramaSprite *o = &v->sprite[order[k]];
+      SDL_FRect src = {o->u0 * DIORAMA_ATLAS_W, o->v0 * DIORAMA_ATLAS_H, o->w, o->h};
+      // Diorama's card: standing at its foot, facing the camera
       float z = o->z + 0.5f, ax, ay, bx, by;
       float lo[3] = {o->x, fb.up[1] * o->lift, z + fb.up[2] * o->lift};
       float hi[3] = {o->x + o->w, fb.up[1] * (o->lift + o->h), z + fb.up[2] * (o->lift + o->h)};
@@ -3621,16 +3676,16 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
   float bs = battle_ui_scale_of(v, h);
   if (v->fx_any) battle_effect(ren, v, flat_project, w, h, false);
   if (v->ui_any) {
-    if (!hd2d_ui_tex) {
-      hd2d_ui_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
-      if (hd2d_ui_tex) SDL_SetTextureBlendMode(hd2d_ui_tex, SDL_BLENDMODE_BLEND);
+    if (!diorama_ui_tex) {
+      diorama_ui_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
+      if (diorama_ui_tex) SDL_SetTextureBlendMode(diorama_ui_tex, SDL_BLENDMODE_BLEND);
     }
-    if (hd2d_ui_tex) {
-      tex_put(hd2d_ui_tex, NULL, v->ui_rgba, FB_W * 4);
-      SDL_SetTextureScaleMode(hd2d_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
-      SDL_SetTextureAlphaMod(hd2d_ui_tex, BATTLE_UI_ALPHA);
+    if (diorama_ui_tex) {
+      tex_put(diorama_ui_tex, NULL, v->ui_rgba, FB_W * 4);
+      SDL_SetTextureScaleMode(diorama_ui_tex, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+      SDL_SetTextureAlphaMod(diorama_ui_tex, BATTLE_UI_ALPHA);
       battle_windows_of(ren, v, flat_project, w, h, true);
-      SDL_SetTextureAlphaMod(hd2d_ui_tex, 255);
+      SDL_SetTextureAlphaMod(diorama_ui_tex, 255);
       // the message window, under the party's boxes
       float b = bs * 0.72f, top = 0;
       for (int k = 0; k < 3; k++) {
@@ -3652,19 +3707,19 @@ static void flat_battle_draw(SDL_Renderer *ren, const Hd2dScene *v, int w, int h
   }
 }
 static bool flat_fit;     // the start screen's title: the whole map in the view, no status bar or windows
-static void title_monsters(SDL_Renderer *ren, const Hd2dScene *v, float ox, float oy, float s);
+static void title_monsters(SDL_Renderer *ren, const DioramaScene *v, float ox, float oy, float s);
 static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game) {
-  if (settings.hd2d != DISPLAY_ENHANCED) return false;
-  static Hd2dScene *flat_scene;      // its own: the start screen draws HD-2D's in the same frame
+  if (settings.diorama != DISPLAY_ENHANCED) return false;
+  static DioramaScene *flat_scene;      // its own: the start screen draws Diorama's in the same frame
   if (!flat_scene && !(flat_scene = calloc(1, sizeof *flat_scene))) return false;
-  Hd2dScene *v = flat_scene;
+  DioramaScene *v = flat_scene;
   static Uint64 cost_ns, cost_n;
   Uint64 t0 = SDL_GetTicksNS();
   if (!v->flat) v->colours_version++;
   v->flat = true;
   v->time = (float)((double)now_ns() / 1e9);
   v->hide_status = (settings.party_cards && !(rom && rom_is_usa && field_menu_up(&gb))) || flat_fit;
-  if (!hd2d_scene_build(v, &gb, gbc_colour) || v->w <= 0 || v->h <= 0) return false;
+  if (!diorama_scene_build(v, &gb, gbc_colour) || v->w <= 0 || v->h <= 0) return false;
   // the map's textures, when its colours changed
   static uint32_t seen = ~0u;
   static int tw, th;
@@ -3681,7 +3736,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     }
   if (seen != v->colours_version) {
     seen = v->colours_version;
-    static uint32_t over[HD2D_MAX_W * HD2D_MAX_H];
+    static uint32_t over[DIORAMA_MAX_W * DIORAMA_MAX_H];
     SDL_UpdateTexture(flat_tex[0], NULL, v->rgba, tw * 4);
     for (int k = 1; k < 3; k++) {
       for (int i = 0; i < tw * th; i++) over[i] = (v->flat_flag[i] & k) ? v->rgba[i] : 0;
@@ -3689,14 +3744,14 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     }
   }
   if (!flat_atlas_tex) {
-    flat_atlas_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, HD2D_FLAT_ATLAS_W, HD2D_FLAT_ATLAS_H);
+    flat_atlas_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, DIORAMA_FLAT_ATLAS_W, DIORAMA_FLAT_ATLAS_H);
     if (!flat_atlas_tex) return false;
     SDL_SetTextureBlendMode(flat_atlas_tex, SDL_BLENDMODE_BLEND);
     SDL_SetTextureScaleMode(flat_atlas_tex, SDL_SCALEMODE_NEAREST);
   }
   if (v->flat_sprites) {
-    SDL_Rect rows = {0, 0, HD2D_FLAT_ATLAS_W, (v->flat_sprites + 31) / 32 * 16};
-    tex_put(flat_atlas_tex, &rows, v->flat_atlas, HD2D_FLAT_ATLAS_W * 4);
+    SDL_Rect rows = {0, 0, DIORAMA_FLAT_ATLAS_W, (v->flat_sprites + 31) / 32 * 16};
+    tex_put(flat_atlas_tex, &rows, v->flat_atlas, DIORAMA_FLAT_ATLAS_W * 4);
   }
   // the camera, once a game frame: on the player (the middle of the player's figure), kept inside
   // the map; a map narrower than the view in its middle
@@ -3721,7 +3776,7 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     float l[MEMBERS], r[MEMBERS], t[MEMBERS], b[MEMBERS];
     for (int k = 0; k < MEMBERS; k++) l[k] = t[k] = 1e9f, r[k] = b[k] = -1e9f;
     for (int i = 0; i < v->flat_sprites; i++) {
-      const Hd2dFlatSprite *o = &v->flat_sprite[i];
+      const DioramaFlatSprite *o = &v->flat_sprite[i];
       if (o->member < 0 || o->member >= MEMBERS) continue;
       int k = o->member;
       l[k] = fminf(l[k], o->x), r[k] = fmaxf(r[k], o->x + 8), t[k] = fminf(t[k], o->y), b[k] = fmaxf(b[k], o->y + o->h);
@@ -3782,12 +3837,12 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
     SDL_RenderFillRect(ren, NULL);
   }
   flat_map(ren, flat_tex[0], v, ox, oy, s, tw, th);
-  // (the figures go before the ground as a battle starts: HD-2D's)
+  // (the figures go before the ground as a battle starts: Diorama's)
   Uint8 figures = (Uint8)(v->crumble > 0 ? fmaxf(0, 1 - v->crumble * 4) * 255 : 255);
   SDL_SetTextureAlphaMod(flat_atlas_tex, figures);
   for (int pass = 0; pass < 2; pass++) {
     for (int i = 0; i < v->flat_sprites; i++) {
-      const Hd2dFlatSprite *o = &v->flat_sprite[i];
+      const DioramaFlatSprite *o = &v->flat_sprite[i];
       if (o->behind != (pass == 0)) continue;
       bool m = o->member >= 0 && o->member < MEMBERS;
       float x = o->x + (m ? mdx[o->member] : 0), y = o->y + (m ? mdy[o->member] : 0);
@@ -3801,11 +3856,11 @@ static bool present_flat(SDL_Renderer *ren, int w, int h, const SDL_FRect *game)
   if (!flat_fit && cards_shown(v)) party_cards(ren, w, h), cards_drawn = true;
   // the game's windows and status bar, where the game's own picture has them
   if (v->ui_any && !flat_fit) {
-    if (!hd2d_ui_tex) {
-      hd2d_ui_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
-      if (hd2d_ui_tex) SDL_SetTextureBlendMode(hd2d_ui_tex, SDL_BLENDMODE_BLEND);
+    if (!diorama_ui_tex) {
+      diorama_ui_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, FB_W, FB_H);
+      if (diorama_ui_tex) SDL_SetTextureBlendMode(diorama_ui_tex, SDL_BLENDMODE_BLEND);
     }
-    if (hd2d_ui_tex) menu_layer(ren, v, game, w, h);
+    if (diorama_ui_tex) menu_layer(ren, v, game, w, h);
   }
   // the game's fade, to black or white, as far as the map's colours don't have it yet (a frame held)
   if (v->fade != 0) {
@@ -3848,12 +3903,12 @@ static void save_shot(SDL_Renderer *ren) {
   shot_done = true;
 }
 
-// --- HD-2D's flag mode ------------------------------------------------------------------------------
+// --- Diorama's flag mode ------------------------------------------------------------------------------
 // For telling what the 3D view gets wrong while playing. F9, R3 or the panel's FLAG button freezes
 // the game over the 3D picture and lights up the 16 x 16 block under the player; the d-pad moves it
 // (anywhere on the map, the camera follows), A asks what's wrong with it, a reason saves a report
-// and resumes, B steps back. A report is three files in the data folder's hd2d-reports/:
-// YYYYMMDD-HHMMSS-map<NN>-<reason>.txt (what the scene made of the block: hd2d_scene_describe),
+// and resumes, B steps back. A report is three files in the data folder's diorama-reports/:
+// YYYYMMDD-HHMMSS-map<NN>-<reason>.txt (what the scene made of the block: diorama_scene_describe),
 // -3d.png (the picture with the block lit, no menu) and -flat.png (the game's own frame).
 
 // "Flag for manual modeling": a piece to model by hand in the studio, not a rule to fix
@@ -3874,17 +3929,17 @@ static struct {
   char capture[1300];          // the next 3D picture goes here (present)
   bool captured;
 } flag;
-static bool hd2d_shown;        // the last picture was the 3D one
+static bool diorama_shown;        // the last picture was the 3D one
 
 static void flag_open(void) {
-  if (!hd2d_scene) return;
+  if (!diorama_scene) return;
   int px = gb.mem[0xff92] | gb.mem[0xff93] << 8, py = (gb.mem[0xff95] | gb.mem[0xff96] << 8) + 4;
   int x = px & ~15, z = py & ~15;
-  if (x > hd2d_scene->w - 16) x = hd2d_scene->w - 16;
-  if (z > hd2d_scene->h - 16) z = hd2d_scene->h - 16;
-  hd2d_scene->mark_x = x < 0 ? 0 : x;
-  hd2d_scene->mark_z = z < 0 ? 0 : z;
-  hd2d_scene->mark_on = true;
+  if (x > diorama_scene->w - 16) x = diorama_scene->w - 16;
+  if (z > diorama_scene->h - 16) z = diorama_scene->h - 16;
+  diorama_scene->mark_x = x < 0 ? 0 : x;
+  diorama_scene->mark_z = z < 0 ? 0 : z;
+  diorama_scene->mark_on = true;
   flag.on = true;
   flag.choosing = false;
   flag.sel = 0;
@@ -3894,7 +3949,7 @@ static void flag_open(void) {
 
 static void flag_close(void) {
   flag.on = flag.choosing = false;
-  if (hd2d_scene) hd2d_scene->mark_on = false;
+  if (diorama_scene) diorama_scene->mark_on = false;
   resync = true;               // the game's clock starts again from now
 }
 
@@ -3905,7 +3960,7 @@ static void flag_draw(SDL_Renderer *ren, int w, int h) {
   SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
   // a bobbing arrow over the block: the block itself may be behind a figure or a wall
   float u, v;
-  if (hd2d_scene && hd2d_gl_project(hd2d_scene->mark_x + 8.0f, 30.0f, hd2d_scene->mark_z + 8.0f, &u, &v)) {
+  if (diorama_scene && diorama_gl_project(diorama_scene->mark_x + 8.0f, 30.0f, diorama_scene->mark_z + 8.0f, &u, &v)) {
     float ax = u * bw, ay = v * bh - 6 + 3 * sinf(SDL_GetTicks() / 160.0f);
     SDL_FColor ink = {0.06f, 0.06f, 0.16f, 0.9f}, gold = {1.0f, 0.86f, 0.24f, 1.0f};
     SDL_Vertex out[3] = {{{ax - 9, ay - 11}, ink}, {{ax + 9, ay - 11}, ink}, {{ax, ay + 4}, ink}};
@@ -3930,7 +3985,7 @@ static void flag_draw(SDL_Renderer *ren, int w, int h) {
     // the list on the side away from the block
     float u = 0.5f, v = 0.5f;
     bool left = false;
-    if (hd2d_scene && hd2d_gl_project(hd2d_scene->mark_x + 8.0f, 8, hd2d_scene->mark_z + 8.0f, &u, &v)) left = u > 0.5f;
+    if (diorama_scene && diorama_gl_project(diorama_scene->mark_x + 8.0f, 8, diorama_scene->mark_z + 8.0f, &u, &v)) left = u > 0.5f;
     float pw = 30 * 8 + 32, ph = (FLAG_REASONS + 4) * 14 + 24;
     SDL_FRect box = {left ? 12 : bw - pw - 12, (bh - ph) / 2, pw, ph};
     SDL_SetRenderDrawColor(ren, 16, 16, 40, 230);
@@ -3963,7 +4018,7 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps);
 // The report for the lit block; the 3D picture is one more frame drawn without the menu.
 static bool flag_save(SDL_Renderer *ren, SDL_Texture *tex, int reason) {
   char dir[1100], base[1200], path[1300];
-  path_in_data(dir, sizeof dir, "hd2d-reports");
+  path_in_data(dir, sizeof dir, "diorama-reports");
   SDL_CreateDirectory(dir);
   SDL_Time now = 0;
   SDL_DateTime dt = {0};
@@ -3976,12 +4031,12 @@ static bool flag_save(SDL_Renderer *ren, SDL_Texture *tex, int reason) {
   int px = gb.mem[0xff92] | gb.mem[0xff93] << 8, py = gb.mem[0xff95] | gb.mem[0xff96] << 8;
   int cx = gb.mem[0xffb7] | gb.mem[0xffb8] << 8, cy = gb.mem[0xffbb] | gb.mem[0xffbc] << 8;
   int n = snprintf(text, sizeof text,
-                   "HD-2D flag: %s (%s)\nwhen: %04d-%02d-%02d %02d:%02d:%02d\nbuild: %s\nplayer: map pixel %d,%d\n"
+                   "Diorama flag: %s (%s)\nwhen: %04d-%02d-%02d %02d:%02d:%02d\nbuild: %s\nplayer: map pixel %d,%d\n"
                    "camera: the screen's top-left at map pixel %d,%d\nfield flags $%02x, screen index %d\nscreen filter: %s\n\n",
                    flag_labels[reason], flag_keys[reason], dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, __DATE__ " " __TIME__,
                    px, py, cx, cy, gb.mem[0xc8eb], gb.mem[0xc925], filter_names[settings.filter]);
-  if (n > 0 && n < (int)sizeof text && hd2d_scene)
-    hd2d_scene_describe(hd2d_scene, hd2d_scene->mark_x, hd2d_scene->mark_z, text + n, sizeof text - (size_t)n);
+  if (n > 0 && n < (int)sizeof text && diorama_scene)
+    diorama_scene_describe(diorama_scene, diorama_scene->mark_x, diorama_scene->mark_z, text + n, sizeof text - (size_t)n);
   snprintf(path, sizeof path, "%s.txt", base);
   bool ok = write_file_safely(path, text, strlen(text));
   static uint8_t rgba[FB_W * FB_H * 4], rgb[FB_W * FB_H * 3];
@@ -4022,7 +4077,7 @@ static void flag_frame(SDL_Renderer *ren, SDL_Texture *tex, uint8_t joy) {
     }
     return;
   }
-  Hd2dScene *v = hd2d_scene;
+  DioramaScene *v = diorama_scene;
   if (press & JOY_B) { flag_close(); return; }
   if (press & JOY_A) { flag.choosing = true; return; }
   if ((press & JOY_LEFT) && v->mark_x >= 16) v->mark_x -= 16;
@@ -4033,7 +4088,7 @@ static void flag_frame(SDL_Renderer *ren, SDL_Texture *tex, uint8_t joy) {
 
 // --- the start screen --------------------------------------------------------------------------------
 // Instead of going straight back into the resume point (settings.start_screen): CONTINUE, NEW GAME
-// (first the Visual Options: Original Game Boy, HD Enhanced, HD-2D, each beside a live picture of
+// (first the Visual Options: Original Game Boy, HD Enhanced, Diorama, each beside a live picture of
 // itself) and SETTINGS. The pictures are the game itself, nothing packaged: it boots to a town field
 // with the developers' debug test party (wDebugTestParty: random monsters, a different set each
 // time by the frame the field starts on), then two machines walk the same scripted path from there
@@ -4491,7 +4546,7 @@ static int text_wrapped(SDL_Renderer *ren, const char *t, float x, float y, floa
     }
     char line[128];
     snprintf(line, sizeof line, "%.*s", n < 127 ? n : 127, t);
-    card_text(ren, line, x, y + lines * pitch, g, false);
+    if (ren) card_text(ren, line, x, y + lines * pitch, g, false);   // (none: only counted)
     lines++;
     t += n;
   }
@@ -4513,15 +4568,15 @@ static void start_box(SDL_Renderer *ren, SDL_Texture *tex, SDL_FRect b, int disp
     }
     return;
   }
-  int saved = settings.hd2d;
-  settings.hd2d = display;
+  int saved = settings.diorama;
+  settings.diorama = display;
   SDL_Rect vp = {(int)b.x, (int)b.y, (int)b.w, (int)b.h};
   SDL_SetRenderViewport(ren, &vp);
   gl_box_x = vp.x, gl_box_y = vp.y, gl_out_h = out_h;
   draw_game(ren, display == DISPLAY_ORIGINAL ? start.otex : tex, vp.w, vp.h);
   gl_box_x = gl_box_y = gl_out_h = 0;
   SDL_SetRenderViewport(ren, NULL);
-  settings.hd2d = saved;
+  settings.diorama = saved;
 }
 
 static bool start_active(void) { return start.on; }
@@ -4536,7 +4591,7 @@ static int roam_n = -1;
 static uint32_t grass[8];
 static int grass_n;
 
-static bool roam_open(const Hd2dScene *v, int bx, int by) {
+static bool roam_open(const DioramaScene *v, int bx, int by) {
   if (bx < 0 || by < 0 || bx + 16 > v->w || by + 16 > v->h) return false;
   unsigned seen = 0;
   for (int y = by; y < by + 16; y++)
@@ -4550,7 +4605,7 @@ static bool roam_open(const Hd2dScene *v, int bx, int by) {
   return seen == (1u << grass_n) - 1;     // every grass colour in it (not a patch of plain cream cloud)
 }
 
-static void roam_start(SDL_Renderer *ren, const Hd2dScene *v) {
+static void roam_start(SDL_Renderer *ren, const DioramaScene *v) {
   roam_n = 0;
   grass_n = 0;
   for (int y = WALK_Y - 8; y < WALK_Y + 8; y++)
@@ -4585,7 +4640,7 @@ static void roam_start(SDL_Renderer *ren, const Hd2dScene *v) {
 }
 
 // one sixtieth of a second for each
-static void roam_step(const Hd2dScene *v) {
+static void roam_step(const DioramaScene *v) {
   for (int k = 0; k < roam_n; k++) {
     typeof(roam[0]) *r = &roam[k];
     if (r->x == r->tx && r->y == r->ty) {
@@ -4609,7 +4664,7 @@ static void roam_step(const Hd2dScene *v) {
   }
 }
 
-static void title_monsters(SDL_Renderer *ren, const Hd2dScene *v, float ox, float oy, float s) {
+static void title_monsters(SDL_Renderer *ren, const DioramaScene *v, float ox, float oy, float s) {
   if (roam_n < 0) roam_start(ren, v);
   static Uint64 last;
   Uint64 now = SDL_GetTicksNS();
@@ -4642,8 +4697,8 @@ static const struct { const char *name, *text; int display; } start_looks[3] = {
    DISPLAY_ORIGINAL},
   {"HD Enhanced", "Widescreen HD. Continuous map, without loading.",
    DISPLAY_ENHANCED},
-  {"HD-2D  experimental", "A tilted 3D view, the world built from the original sprites. Still in progress: textures and shapes are not finished.",
-   DISPLAY_HD2D},
+  {"Diorama", "The world as a little 3D model, built from the game's own pixels.",
+   DISPLAY_DIORAMA},
 };
 
 // a line of a start page's window: the text on the left, its state on the right
@@ -4902,8 +4957,16 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
   else SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
   SDL_RenderFillRect(ren, NULL);
   float g1 = h / 17.0f, g2 = h / 26.0f, g3 = h / 52.0f;
-  card_text(ren, "Visual Options", w / 2.0f - 7 * g1, m, g1, false);
-  float top = m + g1 * 1.8f, bottom = h - m - g3 * 3.4f, rh = (bottom - top) / 3;
+  float title = g1, tl0 = m, tl1 = w - m;             // clear of BACK, which a 4:3 display has no room for beside it
+  if (touch_back_shown()) {
+    if (tl.back.x < w / 2.0f) tl0 = tl.back.x + tl.back.w + m;
+    else tl1 = tl.back.x - m;
+    title = fminf(g1, (tl1 - tl0) / 14);
+  }
+  card_text(ren, "Visual Options", fminf(fmaxf(w / 2.0f - 7 * title, tl0), tl1 - 14 * title), m + (g1 - title) / 2, title, false);
+  float top = m + g1 * 1.8f, bottom = h - m - g3 * 3.4f;
+  if (touch_back_shown()) top = fmaxf(top, tl.back.y + tl.back.h);      // (each row leaves 3% of itself above its window)
+  float rh = (bottom - top) / 3;
   for (int i = 0; i < 3; i++) {
     float y = top + i * rh;
     float bh = rh * 0.76f, bw = fminf(bh * 16 / 9, w * 0.42f);
@@ -4923,10 +4986,12 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
     card_text(ren, start_looks[i].name, tx, y + rh * 0.2f, g2, false);
     if (settings.night_menus) SDL_SetTextureColorMod(font_tex, sel ? 220 : 130, sel ? 225 : 135, sel ? 235 : 150);
     else ink(font_tex, sel ? TH.ink : TH.quiet);
-    text_wrapped(ren, start_looks[i].text, tx, y + rh * 0.2f + g2 * 1.8f, g3, g3 * 1.7f, (int)cols);
+    float ty = y + rh * 0.2f + g2 * 1.8f, tg = g3;      // (smaller where a narrow window gives it more lines than the row holds)
+    while (tg > g3 * 0.6f && ty + (text_wrapped(NULL, start_looks[i].text, 0, 0, tg, 0, (int)(cols * g3 / tg)) - 1) * tg * 1.7f + tg > row.y + row.h - g3 * 0.8f) tg *= 0.95f;
+    text_wrapped(ren, start_looks[i].text, tx, ty, tg, tg * 1.7f, (int)(cols * g3 / tg));
     SDL_SetTextureColorMod(font_tex, 255, 255, 255);
     start_box(ren, tex, box, start_looks[i].display, h);
-    if (start_looks[i].display == DISPLAY_HD2D && !gl_context) {
+    if (start_looks[i].display == DISPLAY_DIORAMA && !gl_context) {
       SDL_SetTextureColorMod(font_tex, 255, 200, 120);
       card_text(ren, "restart to see", box.x + g3, box.y + g3, g3, false);
       SDL_SetTextureColorMod(font_tex, 255, 255, 255);
@@ -4935,13 +5000,17 @@ static void start_draw_page_or_menu(SDL_Renderer *ren, SDL_Texture *tex, int w, 
   if (settings.night_menus) SDL_SetTextureColorMod(font_tex, 175, 185, 205);
   else SDL_SetTextureColorMod(font_tex, 255, 255, 214);
   const char *foot = "All settings can be changed at any time in the settings menu while playing.";
-  card_text(ren, foot, w / 2.0f - strlen(foot) * g3 / 2, h - m - g3 * 2.6f, g3, false);
+  bool two = strlen(foot) * g3 > w - m;               // (a narrow window: in two lines)
+  if (two) {
+    static const char *const part[2] = {"All settings can be changed at any time", "in the settings menu while playing."};
+    for (int k = 0; k < 2; k++) card_text(ren, part[k], w / 2.0f - strlen(part[k]) * g3 / 2, h - m - g3 * (3.1f - 1.4f * k), g3, false);
+  } else card_text(ren, foot, w / 2.0f - strlen(foot) * g3 / 2, h - m - g3 * 2.6f, g3, false);
   const char *keys = keys_line("start");
-  card_text(ren, keys, w / 2.0f - strlen(keys) * g3 / 2, h - m - g3, g3, false);
+  card_text(ren, keys, w / 2.0f - strlen(keys) * g3 / 2, h - m - g3 * (two ? 0.2f : 1), g3, false);
   SDL_SetTextureColorMod(font_tex, 255, 255, 255);
 }
 
-static int start_look_sel(void) { return settings.hd2d == DISPLAY_ENHANCED ? 1 : settings.hd2d == DISPLAY_HD2D ? 2 : 0; }
+static int start_look_sel(void) { return settings.diorama == DISPLAY_ENHANCED ? 1 : settings.diorama == DISPLAY_DIORAMA ? 2 : 0; }
 
 // RetroAchievements' sign-in: on Android its own page (LoginActivity: the name and password go
 // straight to ra_login); on a PC desktop_pages.h's page
@@ -5029,7 +5098,7 @@ static void start_input(uint8_t pressed) {
   if (pressed & JOY_B) { start.phase = START_MAIN; start.sel = ITEM_NEW; return; }
   if (pressed & (JOY_A | JOY_START)) {
     int d = start_looks[start.sel].display;
-    if (settings.hd2d != d) set_display(d);
+    if (settings.diorama != d) set_display(d);
     // then RetroAchievements, before the game starts
     start.phase = START_RA;
     start.sel = 0;
@@ -5053,18 +5122,18 @@ static void controls_hints(void) {
   SDL_UnlockMutex(share_lock);
 }
 
-// the game's picture for the display in settings.hd2d, filling w by h (the window, or a box of the
+// the game's picture for the display in settings.diorama, filling w by h (the window, or a box of the
 // start screen with the renderer's viewport on it)
 static void draw_game(SDL_Renderer *ren, SDL_Texture *tex, int w, int h) {
   {
-    hd2d_ui_style = settings.menus != MENUS_GAME;
-  // the game's place without a border, for HD-2D's flat parts
+    diorama_ui_style = settings.menus != MENUS_GAME;
+  // the game's place without a border, for Diorama's flat parts
     float s = (float)w / FB_W < (float)h / FB_H ? (float)w / FB_W : (float)h / FB_H;
     if (settings.integer_scale && s >= 1) s = (float)(int)s;
     SDL_FRect game = {(w - FB_W * s) / 2, (h - FB_H * s) / 2, FB_W * s, FB_H * s};
     game_rect = game;
-    hd2d_shown = present_hd2d(ren, w, h, &game);
-    scene_drawn = hd2d_shown || present_flat(ren, w, h, &game);
+    diorama_shown = present_diorama(ren, w, h, &game);
+    scene_drawn = diorama_shown || present_flat(ren, w, h, &game);
     if (scene_drawn) return;
   }
   game_picture(tex);
@@ -5108,7 +5177,7 @@ static void flicker_log(SDL_Renderer *ren) {
     txt = fopen(flicker_path, "w"), bin = fopen(p, "wb");
     if (!txt || !bin) { fprintf(stderr, "dwm-thor: could not write %s\n", flicker_path); shot_failed = shot_done = true; return; }
     fprintf(txt, "game time shown mean max bloom over nan px pz fx fz fade heights colours map floor flags screen battle\n");
-    hd2d_gl_probe.on = true;
+    diorama_gl_probe.on = true;
   }
   SDL_Surface *s = SDL_RenderReadPixels(ren, NULL);
   SDL_Surface *c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGB24) : NULL;
@@ -5141,24 +5210,27 @@ static void flicker_log(SDL_Renderer *ren) {
     gbm[k] = (float)(t / 40 / 256);
   }
   fwrite(mean, sizeof mean, 1, bin), fwrite(top, sizeof top, 1, bin), fwrite(gbm, sizeof gbm, 1, bin);
-  const Hd2dScene *v = hd2d_scene;
-  fprintf(txt, "%ld %.4f %d %.3f %d %.1f %d %d %.3f %.3f %.3f %.3f %.3f %u %u %02x %d %02x %d %.2f\n", test_frames, (double)now_ns() / 1e9, hd2d_shown,
-          all / (GX * GY), max, hd2d_gl_probe.bloom, hd2d_gl_probe.over, hd2d_gl_probe.nan, v ? v->player_x : 0, v ? v->player_z : 0, v ? v->focus_x : 0,
+  const DioramaScene *v = diorama_scene;
+  fprintf(txt, "%ld %.4f %d %.3f %d %.1f %d %d %.3f %.3f %.3f %.3f %.3f %u %u %02x %d %02x %d %.2f\n", test_frames, (double)now_ns() / 1e9, diorama_shown,
+          all / (GX * GY), max, diorama_gl_probe.bloom, diorama_gl_probe.over, diorama_gl_probe.nan, v ? v->player_x : 0, v ? v->player_z : 0, v ? v->focus_x : 0,
           v ? v->focus_z : 0, v ? v->fade : 0, v ? v->heights_version : 0, v ? v->colours_version : 0, gb.mem[0xc968], gb.mem[0xc969], gb.mem[0xc8eb],
           gb.mem[0xc925], v ? v->battle : 0);
   SDL_DestroySurface(c);
   SDL_DestroySurface(s);
 }
 
-// called about once a second: ten of them under 50 pictures in HD-2D, and the player is told once that there is a lighter display
+// called about once a second: ten of them under 50 pictures in Diorama, and the player is told, once each, of Light detail, or with that
+// on of the lighter display (whoever saw the note of 0.3.1, which knew only the display, is told of Light too)
 static void slow_note(double fps) {
   static int slow;
-  if (settings.slow_told || settings.hd2d != DISPLAY_HD2D || !hd2d_shown || start.on || menus_up() || ff_halves() || (test_run && !SDL_getenv("DWM_SLOW_TEST"))) { slow = 0; return; }
+  int which = settings.detail == DIORAMA_LIGHT ? SLOW_ENHANCED : SLOW_LIGHT;
+  if (settings.slow_told & which || settings.diorama != DISPLAY_DIORAMA || !diorama_shown || start.on || menus_up() || ff_halves() || (test_run && !SDL_getenv("DWM_SLOW_TEST"))) { slow = 0; return; }
   slow = fps < 50 ? slow + 1 : 0;
   if (slow < 10) return;
-  settings.slow_told = true;
+  settings.slow_told |= which;
+  slow = 0;
   save_settings();
-  note_on_screen("HD-2D is slow on this device.", "Settings, Display: HD Enhanced runs faster.");
+  note_on_screen("Diorama is slow on this device.", which == SLOW_LIGHT ? "Settings, Diorama detail: try Light." : "Settings, Display: HD Enhanced runs faster.");
   note_until += 4000;
 }
 
@@ -5171,19 +5243,19 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
   SDL_GetCurrentRenderOutputSize(ren, &w, &h);
   SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
   SDL_RenderClear(ren);
-  hd2d_ui_style = settings.menus != MENUS_GAME;
-  hd2d_ui_light = settings.night_menus;
+  diorama_ui_style = settings.menus != MENUS_GAME;
+  diorama_ui_light = settings.night_menus;
   hit_clear();
   touch_ui = false;
   if (touch_there) touch_layout(w, h);        // (off too: SETTINGS goes by its millimetres)
   if (start.on) start_draw(ren, tex, w, h);
   else {
-    cards_drawn = false, strip_shown = talk_small = (SDL_FRect){0}, win_seen_n = 0;
+    cards_drawn = false, cards_at = strip_shown = talk_small = (SDL_FRect){0}, win_seen_n = 0;
     touch_ui = touch_shown() && !flag.on;
     draw_game(ren, tex, w, h);
     if (!flag.on && !menus_up()) overlays_draw(ren, w, h);
     win_report(w, h);
-    if (hd2d_shown) {
+    if (diorama_shown) {
       if (flag.capture[0]) {
         flag.captured = read_to_png(ren, flag.capture);
         flag.capture[0] = 0;
@@ -5193,6 +5265,7 @@ static void present(SDL_Renderer *ren, SDL_Texture *tex, double fps) {
   }
   if (!edit_up()) settings_page_draw(ren, w, h), pages_draw(ren, w, h);   // (the layout editor has the display to itself)
   touch_draw(ren);
+  if (touch_ui && cards_at.w > 0 && tl.menu.y < cards_at.y + cards_at.h) cards_at.h = fmaxf(cards_at.h, tl.menu.y + tl.menu.h - cards_at.y);   // (a note clear of MENU beside them too)
   if (SDL_GetTicks() < note_until) draw_text_box(ren, w, h, note_text[0], note_text[1]);
   if (settings.show_fps && !start.on) {   // (the start screen runs no game frames of its own)
     char t[32];
@@ -5317,7 +5390,7 @@ static void fatal(SDL_Window *win, const char *msg) {
 
 int main(int argc, char **argv) {
   const char *rom_arg = NULL, *data_arg = NULL, *import_sav = NULL, *ra_user = NULL, *ra_pass = NULL;
-  int hooks_arg = -1, hd2d_arg = -1, win_w = FB_W * 5, win_h = FB_H * 5;
+  int hooks_arg = -1, diorama_arg = -1, win_w = FB_W * 5, win_h = FB_H * 5;
   bool sized = false;
   bool no_resume = false, start_arg = false, asks = false;   // (asks: a test of the first run, --pick)
   const char *state_arg = NULL;
@@ -5341,8 +5414,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--start-screen")) start_arg = true;   // the start screen even with --no-resume (tests)
     else if (!strcmp(a, "--state") && v) { state_arg = v; i++; }
     else if (!strcmp(a, "--size") && v) { sscanf(v, "%dx%d", &win_w, &win_h); sized = true; i++; }
-    else if (!strcmp(a, "--hd2d")) hd2d_arg = DISPLAY_HD2D;
-    else if (!strcmp(a, "--enhanced")) hd2d_arg = DISPLAY_ENHANCED;
+    else if (!strcmp(a, "--diorama")) diorama_arg = DISPLAY_DIORAMA;
+    else if (!strcmp(a, "--enhanced")) diorama_arg = DISPLAY_ENHANCED;
     else if (!strcmp(a, "--press") && v && test_presses < 64) {
       // test runs: FRAME:BUTTONS[:HOLD] (a+b, start, ...), counted in game frames from the start
       char buf[96], *p1, *p2;
@@ -5470,6 +5543,7 @@ int main(int argc, char **argv) {
   only_virtual = test_run || hidden;
 #endif
   load_settings();
+  keep_old_reports();
 #ifndef __ANDROID__
   if (SDL_getenv("DWM_PAGE_LIST")) {
     static char list[8192];
@@ -5481,20 +5555,20 @@ int main(int argc, char **argv) {
   update_open(data_dir);
 #endif
   if (hooks_arg >= 0) settings.hooks = hooks_arg;
-  if (hd2d_arg >= 0) settings.hd2d = hd2d_arg;
+  if (diorama_arg >= 0) settings.diorama = diorama_arg;
   if (test_shots) settings.record_play = false;
 
   bool start_wanted = start_arg || (settings.start_screen && !state_arg && !no_resume);
-  // HD-2D draws with GL in the renderer's own context. On Android SDL's renderer is OpenGL ES
-  // anyway: ask for ES 3.0, so HD-2D can be switched on from the panel at any time. On a desktop
-  // the OpenGL renderer is asked for only when HD-2D is on at launch.
+  // Diorama draws with GL in the renderer's own context. On Android SDL's renderer is OpenGL ES
+  // anyway: ask for ES 3.0, so Diorama can be switched on from the panel at any time. On a desktop
+  // the OpenGL renderer is asked for only when Diorama is on at launch.
 #ifdef __ANDROID__
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
   const char *gl_driver = "opengles2";
 #else
-  const char *gl_driver = settings.hd2d == DISPLAY_HD2D || start_wanted || !test_run ? "opengl" : NULL;   // (HD-2D can be switched on at any time)
+  const char *gl_driver = settings.diorama == DISPLAY_DIORAMA || start_wanted || !test_run ? "opengl" : NULL;   // (Diorama can be switched on at any time)
   if (!sized && !test_run) window_first(), win_w = settings.win_w, win_h = settings.win_h;
 #endif
   // test pictures (--shot, --shot-every) in a hidden window: nothing comes up over the desktop or
@@ -5513,7 +5587,7 @@ int main(int argc, char **argv) {
   }
   SDL_Renderer *ren = gl_driver ? SDL_CreateRenderer(win, gl_driver) : NULL;
   if (!ren) {
-    if (gl_driver) SDL_Log("no GL renderer for HD-2D: %s", SDL_GetError());
+    if (gl_driver) SDL_Log("no GL renderer for Diorama: %s", SDL_GetError());
     SDL_GL_ResetAttributes();
     ren = SDL_CreateRenderer(win, NULL);
   }
@@ -5595,9 +5669,9 @@ int main(int argc, char **argv) {
   if (!replay_rec) ra_game_start(&gb, rom_md5);   // (a replay is no play)
   if (ra_user && ra_pass) ra_login(ra_user, ra_pass);
 
-  // HD-2D's shaders are set up now, before the first picture and the sound: done at HD-2D's first picture they held the
+  // Diorama's shaders are set up now, before the first picture and the sound: done at Diorama's first picture they held the
   // game still, a quarter of a second and more the first time after an install (12-24). The driver keeps them after that
-  if (gl_context && SDL_FlushRenderer(ren) && (SDL_GL_GetCurrentContext() == gl_context || SDL_GL_MakeCurrent(SDL_GetRenderWindow(ren), gl_context))) hd2d_gl_ready();
+  if (gl_context && SDL_FlushRenderer(ren) && (SDL_GL_GetCurrentContext() == gl_context || SDL_GL_MakeCurrent(SDL_GetRenderWindow(ren), gl_context))) diorama_gl_ready();
 
   SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, AUDIO_RATE};
   SDL_AudioStream *audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
@@ -5711,15 +5785,15 @@ int main(int argc, char **argv) {
     uint8_t joy = held.joy;
     bool rw = held.on[ACT_RW], quick_text = held.on[ACT_TEXT], turbo = held.on[ACT_TURBO];
 
-    // HD-2D's flag mode: the game stands still while it's on; afterwards the buttons still down
+    // Diorama's flag mode: the game stands still while it's on; afterwards the buttons still down
     // from it don't reach the game until let go
     {
       static uint8_t joy_mask;
       static long loops;
       if (flag_test >= 0) {
         loops++;
-        if (loops == flag_test) { if (hd2d_shown) flag_open(); else SDL_Log("flag-test: no 3D picture"); }
-        if (loops == flag_test + 5 && flag.on && hd2d_scene->mark_x >= 64) hd2d_scene->mark_x -= 64;   // off the player
+        if (loops == flag_test) { if (diorama_shown) flag_open(); else SDL_Log("flag-test: no 3D picture"); }
+        if (loops == flag_test + 5 && flag.on && diorama_scene->mark_x >= 64) diorama_scene->mark_x -= 64;   // off the player
         if (loops == flag_test + 10 && flag.on) {
           SDL_Log("flag-test: %s", flag_save(ren, tex, 0) ? "saved" : "not saved");
           flag.choosing = true;
@@ -5729,15 +5803,15 @@ int main(int argc, char **argv) {
       if (flag_asked) {
         flag_asked = false;
         if (flag.on) flag_close();
-        else if (hd2d_shown) { flag_open(); flag.held = joy; }
-        else note(settings.hd2d == DISPLAY_HD2D ? "Flagging works on the field in HD-2D" : "Flagging is for HD-2D: turn it on first", NULL);
+        else if (diorama_shown) { flag_open(); flag.held = joy; }
+        else note(settings.diorama == DISPLAY_DIORAMA ? "Flagging works on the field in Diorama" : "Flagging is for Diorama: turn it on first", NULL);
       }
       if (flag.on) {
         flag_frame(ren, tex, joy);
         if (!flag.on) joy_mask = joy;
         else {
           present(ren, tex, fps);
-          if (!hd2d_shown) flag_close();
+          if (!diorama_shown) flag_close();
           if (shot_done) running = false;
           continue;
         }
@@ -5868,14 +5942,14 @@ int main(int argc, char **argv) {
         int ff = ff_halves();
         gb.joy = auto_battle_joy(&gb, gb.joy, ff ? 10 * (unsigned)ff : 42);
       }
-      // an effect plays: its numbers are looked up ahead, with no button down (hd2d/battle_ahead.h)
-      bool ahead = settings.hd2d == DISPLAY_HD2D && gl_context && !hd2d_failed && (!fast || battle_ahead_hold()) && !replay_rec;
+      // an effect plays: its numbers are looked up ahead, with no button down (diorama/battle_ahead.h)
+      bool ahead = settings.diorama == DISPLAY_DIORAMA && gl_context && !diorama_failed && (!fast || battle_ahead_hold()) && !replay_rec;
       if (ahead && battle_ahead_hold()) gb.joy = 0;
       bool run = settings.run && run_wanted(&gb), original = false;
-      // the HD-2D view has the whole map up: a screen scroll is only a pause there
-      // HD Enhanced and HD-2D: the whole map up, every screen's people kept (hd2d/world.h)
+      // the Diorama view has the whole map up: a screen scroll is only a pause there
+      // HD Enhanced and Diorama: the whole map up, every screen's people kept (diorama/world.h)
       bool whole = settings.seamless &&
-                   (settings.hd2d == DISPLAY_ENHANCED || (settings.hd2d == DISPLAY_HD2D && gl_context && !hd2d_failed));
+                   (settings.diorama == DISPLAY_ENHANCED || (settings.diorama == DISPLAY_DIORAMA && gl_context && !diorama_failed));
       bool glide = whole && glide_wanted(&gb);
       // the field menu on Start or X, the bag sorted from the item list (game_buttons): before the frame
       int extra = 0;
@@ -5932,8 +6006,8 @@ int main(int argc, char **argv) {
       if (ahead) battle_ahead_frame(&gb, had, quick_text, fast ? 1 : 5);
       else battle_ahead_stop();
       if (whole) world_step(&gb);
-      if (settings.hd2d) hd2d_scene_frame(&gb);
-      if (settings.hd2d == DISPLAY_HD2D) battle_fx_frame(&gb);
+      if (settings.diorama) diorama_scene_frame(&gb);
+      if (settings.diorama == DISPLAY_DIORAMA) battle_fx_frame(&gb);
       if (hooks_mode() == HOOK_ON) keep_good_state();
       if (hooks_restart_due && !hook_c_busy()) hooks_start();
       panel_track(&gb);
@@ -6020,9 +6094,9 @@ int main(int argc, char **argv) {
     // (tests: each picture, how many game frames it ran, its speed, its moment, the camera and the player as drawn)
     if (test_run && SDL_getenv("DWM_PACE_TRACE"))
       fprintf(stderr, "pace %llu ran %d halves %d lag %.3f cam %.3f %.3f player %.3f %.3f sound %d ms, its own %d\n", (unsigned long long)gb.frame_count, frames, ff, lag, shown_x, shown_y,
-              hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_x : 0, hd2d_scene && settings.hd2d == DISPLAY_HD2D ? hd2d_scene->player_z : 0,
+              diorama_scene && settings.diorama == DISPLAY_DIORAMA ? diorama_scene->player_x : 0, diorama_scene && settings.diorama == DISPLAY_DIORAMA ? diorama_scene->player_z : 0,
               audio ? SDL_GetAudioStreamQueued(audio) * 10 / (AUDIO_RATE * 4 / 100) : -1, ff_music_on());
-    if (watch.on && hd2d_scene && watch_look(&gb, rom, hd2d_scene, hd2d_shown)) running = false;
+    if (watch.on && diorama_scene && watch_look(&gb, rom, diorama_scene, diorama_shown)) running = false;
     if (shot_done) running = false;
   }
 
@@ -6105,11 +6179,11 @@ JNIEXPORT jstring JNICALL Java_org_dwmthor_DwmActivity_nativeSettings(JNIEnv *en
   char t[1024];
   snprintf(t, sizeof t,
            "ff=%d\nff_speed=%d\nfilter=%d\ninteger_scale=%d\nsmooth=%d\nsgb_border=%d\nshow_fps=%d\n"
-           "instant_text=%d\nrecord_play=%d\nhooks=%d\nhd2d=%d\nparty_cards=%d\nmenus=%d\nmenu_party=%d\n"
+           "instant_text=%d\nrecord_play=%d\nhooks=%d\ndiorama=%d\nparty_cards=%d\nmenus=%d\nmenu_party=%d\n"
            "item_list=%d\nrun=%d\nseamless=%d\nstart_screen=%d\nnight_menus=%d\nff_battle=%d\n",
            ff_field, settings.ff_speed, settings.filter, settings.integer_scale, settings.smooth,
            settings.sgb_border, settings.show_fps, settings.instant_text, settings.record_play,
-           settings.hooks == HOOKS_ALL_C ? HOOKS_ALL_C : settings.hooks == HOOK_ON, settings.hd2d, settings.party_cards,
+           settings.hooks == HOOKS_ALL_C ? HOOKS_ALL_C : settings.hooks == HOOK_ON, settings.diorama, settings.party_cards,
            settings.menus, settings.menu_party, settings.item_list, settings.run, settings.seamless,
            settings.start_screen, settings.night_menus, ff_battle);
   if (share_lock) {

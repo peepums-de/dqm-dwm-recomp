@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The HD-2D flag reports (the port's flag mode: F9, R3 or the panel's FLAG button).
+"""The Diorama flag reports (the port's flag mode: F9, R3 or the panel's FLAG button).
 
   python tools/tiles/flags.py scan     pull the reports not seen yet off the Thor (adb) into
-                                       local/hd2d-reports/, list the new ones to fix, and file each
+                                       local/diorama-reports/, list the new ones to fix, and file each
                                        "Flag for manual modeling" one in tools/tiles/manual/ (a folder each)
   python tools/tiles/flags.py import FILE   the same for a tester's pasted reports (the panel's EXPORT
                                        FLAGS: a "DWM-FLAGS 1" block on their clipboard, sent in any
@@ -23,8 +23,8 @@ Chat apps' quote marks, > prefixes, code fences, extra or doubled blank lines an
 are taken off; several blocks in one file are fine. Each new report becomes BASE.txt with BASE.from
 beside it (version, device, when imported); reports already there are skipped. Then the two
 pictures are made again on this machine where they can be: the party warped to the report's map
-and position from local/hd2d/throne.state (local/hd2d/warp.py, as scene.py states does), 300 frames
-in dwm-headless (BASE-flat.png, the game's frame) and the app's HD-2D render, hidden (BASE-3d.png:
+and position from local/diorama/throne.state (local/diorama/warp.py, as scene.py states does), 300 frames
+in dwm-headless (BASE-flat.png, the game's frame) and the app's Diorama render, hidden (BASE-3d.png:
 the scene round the player, without the lit block). A dungeon floor (a random layout) or a missing
 ROM, state or build is skipped with the reason. --no-render skips them all.
 
@@ -42,15 +42,15 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-INBOX = os.path.join(ROOT, "local", "hd2d-reports")
+INBOX = os.path.join(ROOT, "local", "diorama-reports")
 MANUAL = os.path.join(HERE, "manual")
 SHEETS = os.path.join(HERE, "sheets", "maps")
 PKG = "org.dwmthor"
 NAME = re.compile(r"^(\d{8}-\d{6})-map([0-9a-f]{2})-(.+)$")
 PARTS = (".txt", "-3d.png", "-flat.png")
 ROM = os.path.join(ROOT, "local", "dwm.gbc")
-BASE_STATE = os.path.join(ROOT, "local", "hd2d", "throne.state")
-WARP = os.path.join(ROOT, "local", "hd2d", "warp.py")
+BASE_STATE = os.path.join(ROOT, "local", "diorama", "throne.state")
+WARP = os.path.join(ROOT, "local", "diorama", "warp.py")
 HEADLESS = os.path.join(ROOT, "build-win", "dwm-headless.exe")
 APP = os.path.join(ROOT, "build-win", "dwm-thor.exe")
 
@@ -74,7 +74,7 @@ def adb_cmd(args):
 
 
 def remote_bases(adb):
-    r = subprocess.run(adb + ["exec-out", "run-as", PKG, "ls", "files/hd2d-reports"], capture_output=True)
+    r = subprocess.run(adb + ["exec-out", "run-as", PKG, "ls", "files/diorama-reports"], capture_output=True)
     names = r.stdout.decode("utf-8", "replace").split()
     bases = set()
     for n in names:
@@ -87,7 +87,7 @@ def remote_bases(adb):
 def pull(adb, base):
     os.makedirs(INBOX, exist_ok=True)
     for p in PARTS:
-        r = subprocess.run(adb + ["exec-out", "run-as", PKG, "cat", f"files/hd2d-reports/{base}{p}"], capture_output=True)
+        r = subprocess.run(adb + ["exec-out", "run-as", PKG, "cat", f"files/diorama-reports/{base}{p}"], capture_output=True)
         if r.returncode == 0 and r.stdout:
             with open(os.path.join(INBOX, base + p), "wb") as f:
                 f.write(r.stdout)
@@ -101,7 +101,7 @@ def info(base):
         text = open(os.path.join(INBOX, base + ".txt"), encoding="utf-8", errors="replace").read()
     except OSError:
         return d
-    d["label"] = (re.search(r"^HD-2D flag: (.+?) \(", text, re.M) or [None, d["reason"]])[1]
+    d["label"] = (re.search(r"^(?:Diorama|HD-2D) flag: (.+?) \(", text, re.M) or [None, d["reason"]])[1]
     b = re.search(r"flagged block: (\d+),(\d+) \(map pixels (\d+)\.\.\d+, (\d+)\.\.\d+\)", text)
     if b:
         d["block"] = (int(b.group(3)), int(b.group(4)))
@@ -262,7 +262,7 @@ def render_report(d):
         return "a dungeon floor: its layout is random, so it can't be made again"
     if "player" not in d:
         return "the report has no player position"
-    for path, what in ((ROM, "the ROM (local/dwm.gbc)"), (BASE_STATE, "local/hd2d/throne.state"), (WARP, "local/hd2d/warp.py"),
+    for path, what in ((ROM, "the ROM (local/dwm.gbc)"), (BASE_STATE, "local/diorama/throne.state"), (WARP, "local/diorama/warp.py"),
                        (HEADLESS, "build-win/dwm-headless.exe"), (APP, "build-win/dwm-thor.exe")):
         if not os.path.exists(path):
             return f"no {what}"
@@ -278,9 +278,9 @@ def render_report(d):
         if not os.path.exists(st):
             return "dwm-headless made no state"
         env = dict(os.environ)
-        env.pop("DWM_HD2D_VIEW", None)
+        env.pop("DWM_DIORAMA_VIEW", None)
         # --shot opens the window hidden; a data folder of its own (the app writes resume.state there)
-        subprocess.run([APP, ROM, "--no-resume", "--data", os.path.join(tmp, "data"), "--state", st, "--hd2d", "--size", "1280x720",
+        subprocess.run([APP, ROM, "--no-resume", "--data", os.path.join(tmp, "data"), "--state", st, "--diorama", "--size", "1280x720",
                         "--shot", "60:" + base + "-3d.png"], env=env, capture_output=True, timeout=300)
         missing = [p for p in ("-flat.png", "-3d.png") if not os.path.exists(base + p)]
         if missing:
@@ -305,8 +305,8 @@ def do_import(args):
         if os.path.exists(path) or base in (b for _, b in new):
             old += 1
             continue
-        if not text.startswith("HD-2D flag:"):
-            print(f"  note: {base} doesn't start with 'HD-2D flag:' (cut short in the paste?)")
+        if not text.startswith(("Diorama flag:", "HD-2D flag:")):
+            print(f"  note: {base} doesn't start with 'Diorama flag:' (cut short in the paste?)")
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         with open(os.path.join(INBOX, base + ".from"), "w", encoding="utf-8", newline="\n") as f:
@@ -348,7 +348,7 @@ def main():
     ap.add_argument("--adb")
     ap.add_argument("--serial")
     ap.add_argument("--no-render", action="store_true", help="import: don't make the pictures again")
-    ap.add_argument("--inbox", help="the reports' folder (local/hd2d-reports; another for tests)")
+    ap.add_argument("--inbox", help="the reports' folder (local/diorama-reports; another for tests)")
     ap.add_argument("--manual", help="the manual-modeling folder (tools/tiles/manual; another for tests)")
     args = ap.parse_args()
     if args.inbox:

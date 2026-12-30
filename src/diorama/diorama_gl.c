@@ -1,4 +1,4 @@
-// HD-2D mode's drawing (hd2d.h), in the GL context of SDL's renderer (OpenGL 3.3 on a desktop, OpenGL
+// Diorama mode's drawing (diorama.h), in the GL context of SDL's renderer (OpenGL 3.3 on a desktop, OpenGL
 // ES 3.0 on Android): a shadow map from the sun, the scene into a multisampled buffer, then depth of
 // field (tilt-shift around the player's depth), bloom, sun glare (light shafts, a warm haze from the
 // sun's side, lens ghosts) and a vignette. Taken from the Oracles port's voxel mode; the water, the
@@ -7,14 +7,14 @@
 // SDL's renderer keeps its own idea of the GL state; the caller flushes it first (SDL_FlushRenderer
 // also tells it to forget what it cached), and everything SDL relies on that this file changes is
 // put back before returning.
-#include "hd2d/hd2d.h"
-#include "hd2d/battle_fx.h"
+#include "diorama/diorama.h"
+#include "diorama/battle_fx.h"
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "hd2d/env_once.h"
+#include "diorama/env_once.h"
 
 // --- GL, loaded through SDL (no GL headers: the desktop and ES ones differ) -------------------------
 
@@ -186,7 +186,7 @@ static void figures_seen(int n) {
 
 static bool load_gl(void) {
   bool ok = true;
-#define GL_LOAD(ret, name, args) gl##name = (PFN_##name)SDL_GL_GetProcAddress("gl" #name); if (!gl##name) { fprintf(stderr, "hd2d: no gl%s\n", #name); ok = false; }
+#define GL_LOAD(ret, name, args) gl##name = (PFN_##name)SDL_GL_GetProcAddress("gl" #name); if (!gl##name) { fprintf(stderr, "diorama: no gl%s\n", #name); ok = false; }
   GL_FUNCS(GL_LOAD)
   return ok;
 }
@@ -242,7 +242,7 @@ static Vec transform(Mat m, Vec p) {
 // 16 x 16 chunks, each falling and tumbling in its turn, the far ones first.
 static const char *const crumble_glsl =
   "uniform vec4 u_crumble;\n"   // how far (0 whole, 1 all fallen), the centre x and z, the reach
-  // (a room's upper floor, Hd2dScene.upper: how high it is comes in the chunk's x, chunk_up)
+  // (a room's upper floor, DioramaScene.upper: how high it is comes in the chunk's x, chunk_up)
   "float chunk_up(vec2 chunk) { return floor((chunk.x + 144.0) / 800.0); }\n"
   "vec3 crumble(vec3 p, vec2 chunk, inout vec3 n) {\n"
   "  float up = chunk_up(chunk);\n"
@@ -277,7 +277,7 @@ static const char *const terrain_vs =
   // (in a room: read inside the face's own edge. A pixel half on a wall's edge is shaded at its middle,
   // past the edge, and read the floor in front: a pale line along every wall's top, round 20)
   "centroid out vec2 v_uvc; centroid out vec3 v_groundc;\n"
-  "uniform vec4 u_side[48];\n"   // a room's side walls (Hd2dScene.side_pat, HD2D_SIDE_PATS): x, z, w, h (below 0: in u_facade)
+  "uniform vec4 u_side[48];\n"   // a room's side walls (DioramaScene.side_pat, DIORAMA_SIDE_PATS): x, z, w, h (below 0: in u_facade)
   "uniform float u_mirror, u_water_y;\n"   // the reflection pass: the world upside down under the water
   "const vec3 N[5] = vec3[5](vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 0.0, -1.0));\n"
   "void main() {\n"
@@ -292,25 +292,25 @@ static const char *const terrain_vs =
   // facade (brick fronts, pillar bases, doors) instead of its edge pixel smeared down
   "  float top = float(((code >> 3) & 255) - 64);\n"
   "  if (ni == 3) p.y = a_pos.z - 0.5 - (top - a_pos.y);\n"
-  // a furniture front (Hd2dScene.front): the row in front of the edge, its picture in u_facade
+  // a furniture front (DioramaScene.front): the row in front of the edge, its picture in u_facade
   "  int fk = (code >> 11) & 3;\n"
   // (N_UNDER, a hedge over its trunks: the dark under it, 3, or the ground there, 4)
   "  v_front = ni == 7 ? 3.0 + float(fk) : ni == 0 ? 0.0 : fk == 2 ? 2.0 : fk > 0 ? 1.0 : 0.0;\n"
   "  if (fk == 1 && ni != 7) p.y = a_pos.z + (top - a_pos.y);\n"
-  // standing furniture (Hd2dScene.stand): its picture upright, its foot at the ground
-  // (bits 13-14: its rows 16 further up, or from the column 16 to its left or right: hd2d_scene.c step 4, 5, 6)
+  // standing furniture (DioramaScene.stand): its picture upright, its foot at the ground
+  // (bits 13-14: its rows 16 further up, or from the column 16 to its left or right: diorama_scene.c step 4, 5, 6)
   "  int off = (code >> 13) & 3;\n"
   "  if (fk == 2) p = vec2(p.x + (off == 2 ? -16.0 : off == 3 ? 16.0 : 0.0), a_pos.z - 0.5 - a_pos.y - (off == 1 ? 16.0 : 0.0));\n"
-  // a picture set into a wall (Hd2dScene.stand inset, 8 to 32 pixels tall in bits 13-14): its rows
+  // a picture set into a wall (DioramaScene.stand inset, 8 to 32 pixels tall in bits 13-14): its rows
   // upright, squeezed onto the wall's height
   "  if (fk == 3 && top > 0.0) p.y = a_pos.z - 0.5 - a_pos.y * float(((code >> 13) & 3) * 8 + 8) / top;\n"
-  // an oblique map (Hd2dScene.oblique): every point shows the picture's row z - y
+  // an oblique map (DioramaScene.oblique): every point shows the picture's row z - y
   "  if (u_oblique != 0) { p = a_pos.xz - n.xz * 0.5; p.y -= a_pos.y; v_front = ni == 0 && fk == 2 ? 4.0 : 0.0; }\n"
   "  v_uv = p * u_inv_size;\n"
   "  v_side = u_oblique == 0 && (ni == 1 || ni == 2) && (code >> 3) > 0 ? u_side[(code >> 3) - 1] : vec4(0.0);\n"
   // (a wall's front, z 0: its height, for its rows below the ground)
   "  if (ni == 3 && fk == 0 && top >= 4.0) v_side.x = top;\n"
-  // a cave behind it all (N_CAVE, Hd2dScene.wall_rows)
+  // a cave behind it all (N_CAVE, DioramaScene.wall_rows)
   "  if (ni == 7 && u_oblique != 0) v_side.y = 1.0;\n"
   "  v_ground = a_pos.xyz; v_groundc = v_ground; v_uvc = v_uv;\n"
   "  vec3 w = (u_sea.w > 0.5 || u_round > 0.5) && ni == 0 && fk == 3 ? a_pos.xyz : crumble(a_pos.xyz, a_chunk, n);\n"
@@ -362,8 +362,8 @@ static const char *const terrain_fs =
   // defined this is the whole shader, for every map)
   "uniform vec2 u_leaf;\n"
   "#ifndef u_oblique\nuniform int u_oblique;\n#endif\n"
-  "uniform float u_shaft;\n"   // the height a shaft's edges end at (Hd2dScene.shaft + 16), 0 none
-  "#ifndef u_lobed\nuniform float u_lobed;\n#endif\n"   // Hd2dScene.lobed, warm
+  "uniform float u_shaft;\n"   // the height a shaft's edges end at (DioramaScene.shaft + 16), 0 none
+  "#ifndef u_lobed\nuniform float u_lobed;\n#endif\n"   // DioramaScene.lobed, warm
   "#ifndef u_warm\nuniform float u_warm;\n#endif\n"
   "#ifndef u_plain\nuniform float u_plain;\n#endif\n"
   "#ifndef IS_SKY\n#define IS_SKY (v_sky > 0.5)\n#define NOT_SKY (v_sky < 0.5)\n#endif\n"       // (N_SKY quads)
@@ -377,21 +377,21 @@ static const char *const terrain_fs =
   "uniform vec3 u_eye;\n"
   "uniform float u_time;\n"
   "#ifndef u_red\nuniform float u_red;\n#endif\n"
-  "#ifndef u_round\nuniform float u_round;\n#endif\n"      // Hd2dScene.round
+  "#ifndef u_round\nuniform float u_round;\n#endif\n"      // DioramaScene.round
   "uniform vec2 u_lava[24], u_spike;\n"
-  "#ifndef u_sea\nuniform vec4 u_sea;\n#endif\n"         // Hd2dScene.sea_rgb; w: 1 a sea round the map, 2 as it crumbles
-  "uniform float u_sunk;\n"        // the lowest floor (0, or Hd2dScene.sunk)
+  "#ifndef u_sea\nuniform vec4 u_sea;\n#endif\n"         // DioramaScene.sea_rgb; w: 1 a sea round the map, 2 as it crumbles
+  "uniform float u_sunk;\n"        // the lowest floor (0, or DioramaScene.sunk)
   "#ifndef u_mark\nuniform vec4 u_mark;\n#endif\n"        // flag mode's block: x0, z0, x1, z1 (x1 < x0: none)
   "uniform vec2 u_bark;\n"
   "uniform float u_deep_rows;\n"   // how many of the bottom rows repeat below the picture
-  "#ifndef u_sky_at\nuniform vec2 u_sky_at; uniform float u_sky_h;\n#endif\n"     // Hd2dScene.sky_x, sky_z
+  "#ifndef u_sky_at\nuniform vec2 u_sky_at; uniform float u_sky_h;\n#endif\n"     // DioramaScene.sky_x, sky_z
   "uniform vec3 u_sky;\n"
   "in float v_far; in float v_sky;\n"
   "in vec3 v_world; in vec3 v_n; in vec4 v_light; in vec2 v_uv; in float v_viewz; in vec3 v_ground;\n"
   "in float v_front; flat in vec4 v_side;\n"
   "centroid in vec2 v_uvc; centroid in vec3 v_groundc;\n"
   "#ifndef u_room\nuniform int u_room;\n#endif\n"
-  "#ifndef u_under\nuniform vec2 u_under;\n#endif\n"      // the floor block shown under a hedge (Hd2dScene.hang_x, hang_z; x -1 none on this map)
+  "#ifndef u_under\nuniform vec2 u_under;\n#endif\n"      // the floor block shown under a hedge (DioramaScene.hang_x, hang_z; x -1 none on this map)
   "uniform sampler2D u_facade;\n"
   "uniform sampler2D u_reflect;\n"  // the reflection pass's picture (alpha: something there)
   "uniform vec2 u_inv_screen;\n"
@@ -423,7 +423,7 @@ static const char *const terrain_fs =
   "    uv.y = (floor(v_ground.z + 0.5) - 0.5 - floor(mod(v_side.x - v_groundc.y, v_side.x))) * u_inv_size.y;\n"
   "  bool below = u_oblique != 0 && v_front < 0.5 && uv.y > 1.0;\n"
   "  if (below) uv.y = 1.0 - (u_deep_rows - mod((uv.y - 1.0) / u_inv_size.y, u_deep_rows)) * u_inv_size.y;\n"
-  // the cave behind it all (4e): its own picture (hd2d_scene.c cave_wall) again and again, each one
+  // the cave behind it all (4e): its own picture (diorama_scene.c cave_wall) again and again, each one
   // beside the last moved down, so no row of it comes twice side by side (round 20)
   "  bool cave = CAVE_IS(v_side.y > 0.5 && u_oblique != 0);\n"
   "  if (cave) {\n"
@@ -434,7 +434,7 @@ static const char *const terrain_fs =
   "  }\n"
   // (ground that goes on to the grid's edge (44's lava, 4b's swamp and path) is no trunk: its rows as they are)
   "  if (v_n.y > 0.5) below = false;\n"
-  // and above it (the tree's crown going on up, hd2d_scene.c crown_h): its top two tile rows again
+  // and above it (the tree's crown going on up, diorama_scene.c crown_h): its top two tile rows again
   "  if (u_oblique != 0 && NOT_FAR && uv.y < 0.0) uv.y = mod(uv.y / u_inv_size.y, 16.0) * u_inv_size.y;\n"
   // a backdrop past the picture's side: its last 16 columns again
   "  if (IS_FAR && uv.x > 1.0) uv.x = 1.0 - (16.0 - mod((uv.x - 1.0) / u_inv_size.x, 16.0)) * u_inv_size.x;\n"
@@ -483,7 +483,7 @@ static const char *const terrain_fs =
   // and in under the trunk: its own leaves, 16 columns at a time to the right
   "  for (int k = 0; IS_FAR && k < 4 && (w.a < 0.7 || w.a > 0.8); k++) { uv.x += 16.0 * u_inv_size.x; w = texture(u_world, uv); }\n"
   // below the picture the trunk goes on in its column's lowest bark (16 rows at a time up from the
-  // bottom), never its planks, rims or signs (HD2D_MAT_DECK)
+  // bottom), never its planks, rims or signs (DIORAMA_MAT_DECK)
   "  float row0 = uv.y;\n"
   "  for (int k = 0; below && NOT_FAR && k < 6 && w.a < 0.99; k++) { uv.y -= 16.0 * u_inv_size.y; w = texture(u_world, uv); }\n"
   // none there: the widest run of plain bark on the bottom rows (u_bark: its first column, width)
@@ -527,7 +527,7 @@ static const char *const terrain_fs =
   "    else if (w.a < 0.99 && u_bark.y > 0.0)\n"
   "      w = texture(u_world, vec2((u_bark.x + mod(v_ground.z, u_bark.y)) * u_inv_size.x, 1.0 - (mod(v_ground.y, 16.0) + 0.5) * u_inv_size.y));\n"
   "  }\n"
-  // a room's side wall (Hd2dScene.side): a piece of the wall's front along it, the right way up and
+  // a room's side wall (DioramaScene.side): a piece of the wall's front along it, the right way up and
   // read from left to right by who looks at it; four samples across the pixel (it is seen at a slant)
   "  if (IS_SIDE) {\n"
   "    vec2 g0 = vec2(-v_n.x * v_groundc.z, v_groundc.y), g1 = vec2(-v_n.x * v_ground.z, v_ground.y), gx = dFdx(g1), gy = dFdy(g1);\n"
@@ -551,7 +551,7 @@ static const char *const terrain_fs =
   "  if (v_front > 3.5) w = vec4(texelFetch(u_world, ivec2(u_under + mod(floor(v_ground.xz), 16.0)), 0).rgb, 1.0);\n"
   "  else if (v_front > 2.5) w = vec4(0.05, 0.075, 0.03, 1.0);\n"
   "  vec3 alb = w.rgb;\n"
-  "  float mat = w.a;\n"            // 1 plain, 0.75 leaves, 0.5 water, 0.25 sky (hd2d.h)
+  "  float mat = w.a;\n"            // 1 plain, 0.75 leaves, 0.5 water, 0.25 sky (diorama.h)
   // oblique: off the picture, or its sky (the sky colour is behind), is nothing
   "  if (u_oblique != 0 && v_front < 3.5 && (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || (uv.y > 1.0 && !below) || (mat > 0.15 && mat < 0.35))) discard;\n"
   // below the picture only bark goes on (no leaves, water or sky)
@@ -576,9 +576,9 @@ static const char *const terrain_fs =
   // and its bark's sides (a corner where the wall steps back, seen edge-on) the light of the fronts
   // beside them, so a corner doesn't stand out of the bark as a pale ridge (round 12)
   "    else if (u_oblique != 0 && NOT_FAR && abs(n.x) > 0.5) ndl = max(u_L.z, 0.0);\n"
-  // (a dais's steps, HD2D_MAT_STEP, are a pixel high each: past their own shadows, which lay over
+  // (a dais's steps, DIORAMA_MAT_STEP, are a pixel high each: past their own shadows, which lay over
   // every light tread and turned the picture's cream lines grey; a figure's or a wall's stays; round 19)
-  // (a wall's top that climbs, HD2D_MAT_RAMP: the steps' fronts as their tops)
+  // (a wall's top that climbs, DIORAMA_MAT_RAMP: the steps' fronts as their tops)
   "    bool ramp = u_oblique == 0 && v_front < 0.5 && mat > 0.991 && mat < 0.994;\n"
   "    if (ramp && n.z > 0.5) ndl = max(u_L.y, 0.0);\n"
   "    float bias = ramp || (u_oblique == 0 && mat > 0.986 && mat < 0.991) ? 0.012 : 0.0015;\n"
@@ -586,7 +586,7 @@ static const char *const terrain_fs =
   // its top's light (in their own shade they were a grey comb; round 20)
   "    bool hedge = u_room != 0 && mat > 0.6 && mat < 0.9 && abs(n.x) > 0.5 && NOT_SIDE;\n"
   "    if (hedge) ndl = max(u_L.y, 0.0) * 0.8;\n"
-  // (a wall's top right in front of the back wall's, HD2D_MAT_LEDGE: the step up threw a grey block over each
+  // (a wall's top right in front of the back wall's, DIORAMA_MAT_LEDGE: the step up threw a grey block over each
   // joint, five in a row in 41; round 21)
   "    bool ledge = u_room != 0 && v_front < 0.5 && n.y > 0.5 && mat > 0.982 && mat < 0.986;\n"
   "    float sh = IS_FAR || hedge || ledge ? 1.0 : ndl > 0.0 ? shadow_at(v_light, bias) : 0.0;\n"
@@ -594,7 +594,7 @@ static const char *const terrain_fs =
   // still reads as one floor
   // (an island is a flat meadow in the open sun: the shadows on it as on any other map)
   "    if (u_oblique == 1 || (u_oblique == 2 && v_n.y < 0.5)) sh = mix(0.7, 1.0, sh);\n"
-  // a hedge over its trunks: the shade between its trees on the ground (Hd2dScene.dusk), a warm dark
+  // a hedge over its trunks: the shade between its trees on the ground (DioramaScene.dusk), a warm dark
   // brown, the drawing's tan; darker still under the leaves; and the seams between its crowns
   "    if (u_under.x >= 0.0 && u_oblique == 0) {\n"
   "      vec3 dk = texture(u_shore, v_ground.xz * u_inv_size).rgb;\n"
@@ -609,10 +609,10 @@ static const char *const terrain_fs =
   "    if (u_under.x >= 0.0 && u_oblique == 0 && n.y > 0.5 && v_ground.y < 0.5 && (v_front < 0.5 || v_front > 3.5))\n"
   "      amb *= mix(vec3(1.0), mix(vec3(1.20, 1.0, 0.72), vec3(1.16, 0.96, 0.62), min(texture(u_shore, v_ground.xz * u_inv_size).g * 3.0, 1.0)), 1.0 - sh);\n"
   "    if (u_warm > 0.5 && n.y > 0.5) amb *= mix(vec3(1.0), vec3(1.22, 1.02, 0.66), (1.0 - sh) * smoothstep(0.0, 0.14, alb.r - alb.b));\n"   // (materials.txt shade=warm; blue stone stays blue)
-  // the shade on a red or orange room's floor (Hd2dScene.red_floor) as warm, not lighter: the cool fill turned the
+  // the shade on a red or orange room's floor (DioramaScene.red_floor) as warm, not lighter: the cool fill turned the
   // cream lines grey-blue there, 3e's bricks along the parapet, 48's steps (12-22, round 20; not a
   // blue thing's own colour, and nothing in the sun)
-  // (and on a cream floor with orange or brown lines, less: cream_floor in hd2d_scene.c; round 21)
+  // (and on a cream floor with orange or brown lines, less: cream_floor in diorama_scene.c; round 21)
   "    float red = u_red;\n"
   "    if (u_room != 0 && u_under.x < 0.0 && n.y > 0.5 && v_ground.y < 7.0) red = max(red, texture(u_shore, v_ground.xz * u_inv_size).g);\n"
   "    if (red > 0.0 && n.y > 0.5 && alb.r > alb.b - 0.02) amb *= mix(vec3(1.0), vec3(1.20, 0.97, 0.62), red * (1.0 - sh));\n"
@@ -642,7 +642,7 @@ static const char *const terrain_fs =
   // leaves: light through their edges, warmer where the sun reaches
   "    if (mat > 0.6 && mat < 0.9) c += alb * u_sun * 0.18 * sh * (1.0 - n.y * 0.5);\n"
   "    o.rgb = c;\n"
-  // mist on an oblique map's bark (HD2D_MAT_MIST + how much the game drew): soft cream drifting
+  // mist on an oblique map's bark (DIORAMA_MAT_MIST + how much the game drew): soft cream drifting
   // through where the game drew it, on the bark itself, so it never covers what is in front
   "    if (u_oblique != 0 && mat > 0.905 && mat < 0.975 && abs(v_n.x) < 0.5) {\n"
   "      float a0 = texture(u_world, v_uv).a * 255.0 - 232.0;\n"
@@ -745,13 +745,13 @@ enum { SPRITE_FLOATS = 21 };   // a sprite card's vertex: a_foot, a_uv, a_fx, a_
 static const char *const sprite_vs =
   "layout(location = 0) in vec4 a_foot;\n"   // foot x, foot z, dx, dy (dy up the card from the ground)
   "layout(location = 1) in vec2 a_uv;\n"
-  "layout(location = 2) in vec3 a_fx;\n"     // flash towards white, alpha, z for the depth (Hd2dSprite.depth_z)
+  "layout(location = 2) in vec3 a_fx;\n"     // flash towards white, alpha, z for the depth (DioramaSprite.depth_z)
   "layout(location = 3) in vec4 a_leaf;\n"
   "layout(location = 4) in float a_refl;\n"
-  "layout(location = 6) in float a_rise;\n"   // Hd2dSprite.rise: the ground's height under it
-  "layout(location = 5) in float a_flat;\n"  // Hd2dSprite.flat: 0 standing, else 1 + the ground it lies on  // Hd2dSprite.refl_dz   // Hd2dSprite.leaf_x/z + 1 (0 none: a bush card leaves it unset), leaf_h, leaf_row
+  "layout(location = 6) in float a_rise;\n"   // DioramaSprite.rise: the ground's height under it
+  "layout(location = 5) in float a_flat;\n"  // DioramaSprite.flat: 0 standing, else 1 + the ground it lies on  // DioramaSprite.refl_dz   // DioramaSprite.leaf_x/z + 1 (0 none: a bush card leaves it unset), leaf_h, leaf_row
   "layout(location = 7) in float a_deep;\n"  // a room's card: how far behind its foot its shadow is cast from (unset on figures)
-  "layout(location = 8) in float a_behind;\n"   // Hd2dSprite.behind: how much less near its depth is (unset on cards)
+  "layout(location = 8) in float a_behind;\n"   // DioramaSprite.behind: how much less near its depth is (unset on cards)
   // its picture's first and last pixel in the atlas (unset, 0 0 0 1, on the other cards): what the fragment shaders read
   // is kept inside them. centroid (below) alone left a line of the floor between the halves of a figure on the Thor's
   // GPU, on the steps that put its middle on a row of the screen: the read fell just past the edge, on a clear row (12-27)
@@ -800,7 +800,7 @@ static const char *const sprite_vs =
   "    cu = a_refl < 0.0 ? vec4(0.0, 0.0, -2.0, 1.0) : u_vp * vec4(f - u_up * a_foot.w, 1.0);\n"
   "  }\n"
   "  gl_Position = u_upright != 0 || u_mirror > 0.5 ? cu : u_vp * vec4(facing, 1.0);\n"
-  // a card lying flat (Hd2dSprite.flat: a warp's swirl over the floor's): on the ground, its top
+  // a card lying flat (DioramaSprite.flat: a warp's swirl over the floor's): on the ground, its top
   // row away from the camera as the game draws it; no reflection
   "  if (a_flat > 0.5) {\n"
   "    vec3 lie = vec3(a_foot.x + a_foot.z, a_rise + a_flat - 1.0 + 0.05, a_foot.y - a_foot.w);\n"
@@ -853,7 +853,7 @@ static const char *const sprite_fs =
   // its throne or a column was the dimmest thing there, 49, 43, 3c, 46; 12-23, round 23)
   "  float sh = mix(u_least, 1.0, shadow_at(v_light, 0.004));\n"
   "  vec3 c = t.rgb * (u_amb * 1.12 + u_sun * 0.55 * sh);\n"
-  // (a card's flame, hd2d_scene.c alpha 0xfc: its own colour, bright in any light)
+  // (a card's flame, diorama_scene.c alpha 0xfc: its own colour, bright in any light)
   "  if (t.a > 0.985 && t.a < 0.99) c = max(c, t.rgb * 1.05);\n"
   "  c = mix(c, vec3(1.0, 0.97, 0.92), v_fx.x);\n"
   "  o = finish(c, v_viewz);\n"
@@ -863,7 +863,7 @@ static const char *const sprite_fs =
   "  gl_FragDepth = u_mirror > 0.5 ? gl_FragCoord.z : v_depth;\n"
   "}\n";
 
-// the dirt mounds (Hd2dScene.mounds): domes over the plane, coloured by the ground's picture under
+// the dirt mounds (DioramaScene.mounds): domes over the plane, coloured by the ground's picture under
 // them. a_pos.w: the height above the ground there
 static const char *const mound_vs =
   "layout(location = 0) in vec4 a_pos;\n"
@@ -900,7 +900,7 @@ static const char *const mound_fs =
   "  o = finish(c, v_viewz);\n"
   "}\n";
 
-// Props (Hd2dScene.prop, modelled in Big Baba Asset Studio): their meshes in map pixels, each
+// Props (DioramaScene.prop, modelled in Big Baba Asset Studio): their meshes in map pixels, each
 // corner showing a pixel of the picture (u_facade, alpha 0 where the background is cut away) or
 // its own colour, lit like the terrain. The shadow pass draws them with u_vp the light's.
 static const char *const prop_vs =
@@ -921,14 +921,14 @@ static const char *const prop_vs =
   // (a face on a pixel's edge shows the pixel inside it, as the terrain's sides do)
   "  v_uv = (a_uv - a_n.xz * 0.5) * u_inv_size;\n"
   "  v_col = a_col;\n"
-  // how a face with a picture is lit (hd2d.h HD2D_PROP_FLAME, _GLOW, _WALL, _FIGURE, _RIM): 2 ... 6; _WARM a wall (4) with v_warm, _OPEN one with v_open
+  // how a face with a picture is lit (diorama.h DIORAMA_PROP_FLAME, _GLOW, _WALL, _FIGURE, _RIM): 2 ... 6; _WARM a wall (4) with v_warm, _OPEN one with v_open
   "  if (v_tex > 0.5 && a_col.r + a_col.g < 0.001 && a_col.b < 0.069) v_tex = 1.0 + floor(a_col.b * 255.0 + 0.5);\n"
-  "  bool rock = v_tex > 16.5 && v_tex < 17.5; if (rock) v_tex = 5.0;\n"   // (HD2D_PROP_ROCK)
-  "  v_cloth = v_tex > 17.5 ? 0.0 : v_tex > 15.5 ? 2.0 : v_tex > 14.5 ? 1.0 : 0.0; if (v_cloth > 0.5) v_tex = 1.0;\n"   // (HD2D_PROP_CLOTH, HD2D_PROP_GROUND)
-  "  v_fade = v_tex > 11.5 ? v_tex - 11.0 : 0.0; if (v_tex > 11.5) v_tex = 4.0;\n"   // (HD2D_PROP_FADE 1, HD2D_PROP_LOW 2: a wall else)
+  "  bool rock = v_tex > 16.5 && v_tex < 17.5; if (rock) v_tex = 5.0;\n"   // (DIORAMA_PROP_ROCK)
+  "  v_cloth = v_tex > 17.5 ? 0.0 : v_tex > 15.5 ? 2.0 : v_tex > 14.5 ? 1.0 : 0.0; if (v_cloth > 0.5) v_tex = 1.0;\n"   // (DIORAMA_PROP_CLOTH, DIORAMA_PROP_GROUND)
+  "  v_fade = v_tex > 11.5 ? v_tex - 11.0 : 0.0; if (v_tex > 11.5) v_tex = 4.0;\n"   // (DIORAMA_PROP_FADE 1, DIORAMA_PROP_LOW 2: a wall else)
   "  v_open = v_tex > 10.5 ? 1.0 : 0.0; if (v_tex > 10.5) v_tex = 4.0;\n"
-  "  if (v_fade > 3.5) v_fade = 3.0; else if (v_fade > 2.5) v_fade = 0.0, v_open = 2.0;\n"   // (HD2D_PROP_DEEP 3; HD2D_PROP_SHADE)
-  "  if (v_tex > 9.5) v_tex = 5.25;\n"   // (HD2D_PROP_NO_SHADOW: a figure (5), left out by depth_prop_fs)
+  "  if (v_fade > 3.5) v_fade = 3.0; else if (v_fade > 2.5) v_fade = 0.0, v_open = 2.0;\n"   // (DIORAMA_PROP_DEEP 3; DIORAMA_PROP_SHADE)
+  "  if (v_tex > 9.5) v_tex = 5.25;\n"   // (DIORAMA_PROP_NO_SHADOW: a figure (5), left out by depth_prop_fs)
   "  bool chest = a_uv.x < -1.5;\n"
   "  v_warm = v_tex > 6.5 ? (v_tex - 6.0) / 3.0 : 0.0; if (v_tex > 6.5) v_tex = 4.0;\n"
   "  if (rock) v_warm = -1.0;\n"
@@ -954,8 +954,8 @@ static const char *const prop_fs =
   "uniform sampler2D u_facade, u_ground;\n"
   "in vec3 v_world; in vec3 v_n; in vec4 v_light; in vec2 v_uv; in float v_viewz; in vec3 v_col; in float v_tex; in float v_facing; in float v_warm; in float v_open; in float v_fade; in float v_cloth;\n"
   "uniform vec3 u_behind;\n"   // the colour behind it all
-  "uniform vec3 u_deep;\n"     // and of the clouds under it (Hd2dScene.bank_rgb)
-  "uniform float u_warm;\n"   // Hd2dScene.warm
+  "uniform vec3 u_deep;\n"     // and of the clouds under it (DioramaScene.bank_rgb)
+  "uniform float u_warm;\n"   // DioramaScene.warm
   "out vec4 o;\n"
   "void main() {\n"
   "  if (v_tex > 5.5 && v_facing > 0.0) discard;\n"
@@ -999,7 +999,7 @@ static const char *const prop_fs =
   // (45's palace stands in the clouds: what is under its floor goes down into them; 12-23, round 23)
   "  if (v_fade > 2.5) o = mix(o, vec4(u_deep, 1.0), 0.94 * smoothstep(-12.0, -62.0, v_world.y));\n"
   "}\n";
-// clouds (Hd2dScene.cloud): soft puffs facing the camera, drifting through the rows the picture's
+// clouds (DioramaScene.cloud): soft puffs facing the camera, drifting through the rows the picture's
 // clouds were in. a_pos: world position; a_uv: 0..1 over the puff; a_seed: its own shape
 static const char *const cloud_vs =
   "layout(location = 0) in vec3 a_pos;\n"
@@ -1040,7 +1040,7 @@ static const char *const cloud_fs =
   "  o = vec4(c, a * 0.7);\n"
   "}\n";
 
-// an island's bank of cloud (Hd2dScene.bank), on the ground's plane before anything else is drawn: the
+// an island's bank of cloud (DioramaScene.bank), on the ground's plane before anything else is drawn: the
 // picture's own clouds, soft, drifting to and fro; cream, a tone under white (it washed the farm out, round 19)
 static const char *const bank_fs =
   "uniform float u_time;\n"
@@ -1070,7 +1070,7 @@ static const char *const bank_fs =
   "  o = vec4(c, a * 0.94);\n"
   "}\n";
 
-// far scenery (Hd2dScene.far_rgba) over the whole picture before anything else: upright, its rows where the
+// far scenery (DioramaScene.far_rgba) over the whole picture before anything else: upright, its rows where the
 // map's rows are at the view's middle, over and over to both sides (12-23, round 23)
 static const char *const far_vs =
   "layout(location = 0) in vec3 a_pos;\n"
@@ -1205,10 +1205,10 @@ static const char *const glare_fs =
 
 static const char *const composite_fs =
   "uniform sampler2D u_scene, u_blur, u_bloom, u_glare_tex;\n"
-  "uniform float u_focus, u_focus_range, u_bloom_amount;\n"
+  "uniform float u_focus, u_focus_range, u_most, u_bloom_amount;\n"   // u_most: how much of the blurred copy at most (the Miniature blur setting)
   "uniform vec2 u_sun_uv;\n"       // where the sun is on the picture (off it, usually: above)
   "uniform float u_aspect, u_glare, u_fade, u_void;\n"   // u_void: 1 where nothing is drawn the picture is the dark round a room
-  // a hole's screen effect (Hd2dScene.warp_*): per Game Boy line, where its picture comes from
+  // a hole's screen effect (DioramaScene.warp_*): per Game Boy line, where its picture comes from
   "uniform vec4 u_warp[32];\n"
   "uniform int u_warp_mode;\n"
   "uniform float u_wipe;\n"
@@ -1237,7 +1237,7 @@ static const char *const composite_fs =
   "  s.rgb = clamp(s.rgb, 0.0, 1.0); b.rgb = clamp(b.rgb, 0.0, 1.0);\n"
   // the blur's own depth too, so a sharp near edge does not halo over a blurred background
   "  float d = max(abs(s.a - u_focus), abs(b.a - u_focus) * 0.5);\n"
-  "  float coc = smoothstep(u_focus_range * 0.25, u_focus_range, d);\n"
+  "  float coc = u_most * smoothstep(u_focus_range * 0.25, u_focus_range, d);\n"
   // (the dark round a room, nothing drawn there: a third of the blur and the bloom, or each bright edge
   // against it had a glowing outline, 65's and 42's wall tops, 38's floor; 12-23, round 23)
   "  float dim = 1.0 - 0.67 * u_void * smoothstep(0.985, 1.0, s.a);\n"
@@ -1282,11 +1282,11 @@ static struct {
   GLuint_ sky, sky_tex;              // an island's sky in bands (draw_island_sky)
   GLuint_ fx, fx_vao, fx_vbo, fx_tex;   // a battle's effects (fx_draw)
   GLuint_ vao_cloud, vbo_cloud;
-  GLuint_ vao_chest, vbo_chest;                     // a floor's chests (Hd2dScene.chest), as the props
+  GLuint_ vao_chest, vbo_chest;                     // a floor's chests (DioramaScene.chest), as the props
   int chest_verts;
   uint32_t chest_version;
   bool chests_ok;
-  GLuint_ vao_prop, vbo_prop;                       // the props' meshes (Hd2dScene.prop)
+  GLuint_ vao_prop, vbo_prop;                       // the props' meshes (DioramaScene.prop)
   int prop_verts;
   uint32_t props_version;
   bool props_ok;
@@ -1312,7 +1312,7 @@ static struct {
   Target refl;                      // the world mirrored under the water, at half size
   GLuint_ refl_depth;
   bool has_water;                   // any water in the plane (else no reflection pass)
-  bool atlas_sent;                  // atlas_tex holds an atlas (hd2d_gl_draw keeps a copy to compare)
+  bool atlas_sent;                  // atlas_tex holds an atlas (diorama_gl_draw keeps a copy to compare)
   // terrain_fs again for the commonest kinds of map (terrain_kinds): state 0 none, 1 being built, 2 ready, -1 failed
   struct { GLuint_ prog, fs; int state; uint64_t asked; } kind[6];
   GLuint_ kind_vs;
@@ -1329,7 +1329,7 @@ enum { SHADOW_SIZE = 2048, VERT_SIZE = 12, PROP_VERT = 13 };   // VERT_SIZE: a p
 // the reflection's mirror: the banks' level (the water is 3 below), as if the water came up to
 // them; a reflection from the water's own level shows hardly anything from this camera
 #define WATER_Y 0.0f
-#define WATER_LEVEL (-3.0f)   // the water's own surface (hd2d_scene.c: K_WATER's height)
+#define WATER_LEVEL (-3.0f)   // the water's own surface (diorama_scene.c: K_WATER's height)
 
 // DWM_SHADER_TRACE=1: how long each program took to build, and when a kind's terrain shader was ready (stderr).
 // Another number: also a line of its own in every shader, so a driver's store of built shaders has none of them
@@ -1361,7 +1361,7 @@ static GLuint_ compile(GLenum_ type, const char *const *parts, int n) {
   if (!ok) {
     char log[2048];
     glGetShaderInfoLog(s, sizeof log, NULL, log);
-    fprintf(stderr, "hd2d: shader: %s\n", log);
+    fprintf(stderr, "diorama: shader: %s\n", log);
     glDeleteShader(s);
     return 0;
   }
@@ -1383,11 +1383,11 @@ static GLuint_ program(const char *name, const char *const *vs, int nvs, const c
   if (!ok) {
     char log[2048];
     glGetProgramInfoLog(p, sizeof log, NULL, log);
-    fprintf(stderr, "hd2d: link: %s\n", log);
+    fprintf(stderr, "diorama: link: %s\n", log);
     glDeleteProgram(p);
     return 0;
   }
-  if (shader_trace()) fprintf(stderr, "hd2d: shader %-13s %6.1f ms\n", name, ms_since(t0));
+  if (shader_trace()) fprintf(stderr, "diorama: shader %-13s %6.1f ms\n", name, ms_since(t0));
   return p;
 }
 
@@ -1423,20 +1423,20 @@ _Static_assert(sizeof g.kind / sizeof g.kind[0] == KINDS, "a slot for each kind"
 
 // what the plane holds that a kind may not: water (a material terrain_fs reads as water, mat 0.4 to 0.6), a top
 // far below (the patterned sky's cells; terrain_fs discards under -40), a backdrop's cells
-static void plane_colours_facts(const Hd2dScene *v) {
+static void plane_colours_facts(const DioramaScene *v) {
   g.wet = v->sea;
   for (int i = 0, n = v->w * v->h; i < n && !g.wet; i++) { uint32_t m = v->rgba[i] >> 24; g.wet = m > 101 && m < 154; }
 }
-static void plane_heights_facts(const Hd2dScene *v) {
+static void plane_heights_facts(const DioramaScene *v) {
   g.deep = g.far_cells = false;
   for (int i = 0, n = v->w * v->h; i < n; i++) {
-    if (v->height[i] != HD2D_VOID && v->height[i] <= -40) g.deep = true;
+    if (v->height[i] != DIORAMA_VOID && v->height[i] <= -40) g.deep = true;
     if (v->oblique && v->step[i] == 2) g.far_cells = true;
   }
 }
 
 // the kind whose constants are all true of this map as it is now, or KIND_NONE
-static int terrain_kind(const Hd2dScene *v) {
+static int terrain_kind(const DioramaScene *v) {
   if (v->mark_on || v->hangs || v->moat || v->sea || v->warm) return KIND_NONE;
   if (g.deep && (v->room || v->sky_x >= 0 || v->sky_h > 0)) return KIND_NONE;   // (N_SKY quads, or tops the sky's discard takes)
   if (v->oblique) {
@@ -1460,16 +1460,16 @@ static void kinds_poll(bool wait) {
     if (!ok) {
       char log[2048];
       glGetShaderInfoLog(g.kind[k].fs, sizeof log, NULL, log);
-      fprintf(stderr, "hd2d: shader (%s): %s\n", TERRAIN_KINDS[k].name, log);
+      fprintf(stderr, "diorama: shader (%s): %s\n", TERRAIN_KINDS[k].name, log);
       glGetProgramInfoLog(g.kind[k].prog, sizeof log, NULL, log);
-      fprintf(stderr, "hd2d: link (%s): %s\n", TERRAIN_KINDS[k].name, log);
+      fprintf(stderr, "diorama: link (%s): %s\n", TERRAIN_KINDS[k].name, log);
       glDeleteProgram(g.kind[k].prog);
       g.kind[k].prog = 0;
     }
     glDeleteShader(g.kind[k].fs);
     g.kind[k].fs = 0;
     g.kind[k].state = ok ? 2 : -1;
-    if (shader_trace()) fprintf(stderr, "hd2d: shader terrain, %-12s %6.1f ms%s\n", TERRAIN_KINDS[k].name, ms_since(g.kind[k].asked), g.kinds_async ? " after it was asked for (built aside)" : "");
+    if (shader_trace()) fprintf(stderr, "diorama: shader terrain, %-12s %6.1f ms%s\n", TERRAIN_KINDS[k].name, ms_since(g.kind[k].asked), g.kinds_async ? " after it was asked for (built aside)" : "");
   }
 }
 
@@ -1488,7 +1488,7 @@ static void kinds_begin(void) {
     const char *n = getenv("DWM_SHADER_THREADS");
     if (threads) threads(n ? (GLuint_)atoi(n) : 2);
   }
-  if (shader_trace()) fprintf(stderr, "hd2d: the kinds' terrain shaders are built %s\n", g.kinds_async ? "aside (parallel_shader_compile)" : "now");
+  if (shader_trace()) fprintf(stderr, "diorama: the kinds' terrain shaders are built %s\n", g.kinds_async ? "aside (parallel_shader_compile)" : "now");
   for (int k = 0; k < KINDS; k++) {
     const char *const fss[3] = {TERRAIN_KINDS[k].defs, lighting, terrain_fs};
     g.kind[k].asked = SDL_GetPerformanceCounter();
@@ -1498,9 +1498,56 @@ static void kinds_begin(void) {
     glAttachShader(g.kind[k].prog, g.kind[k].fs);
     glLinkProgram(g.kind[k].prog);
     g.kind[k].state = 1;
-    if (shader_trace() && g.kinds_async) fprintf(stderr, "hd2d: asking for terrain, %s took %.1f ms\n", TERRAIN_KINDS[k].name, ms_since(g.kind[k].asked));
+    if (shader_trace() && g.kinds_async) fprintf(stderr, "diorama: asking for terrain, %s took %.1f ms\n", TERRAIN_KINDS[k].name, ms_since(g.kind[k].asked));
     if (!g.kinds_async) kinds_poll(true);
   }
+}
+
+// DWM_GPU_TIME=1: the graphics chip's milliseconds in each pass, averages on stderr every 300 pictures
+// (GL 3.3's timer queries, on GLES EXT_disjoint_timer_query). The results are read six pictures later, so nothing waits.
+enum { T_SHADOW, T_MIRROR, T_SCENE, T_RESOLVE, T_BLUR, T_BLOOM, T_GLARE, T_TOGETHER, T_PASSES, T_RING = 6 };
+static struct {
+  int state, ring, pictures, open;       // state: 0 not asked yet, 1 on, -1 off; open: the pass being timed, + 1
+  GLuint_ q[T_RING][T_PASSES];
+  bool used[T_RING][T_PASSES];
+  double ns[T_PASSES];
+  void(VGL_API *gen)(GLsizei_, GLuint_ *), (VGL_API *begin)(GLenum_, GLuint_), (VGL_API *end)(GLenum_), (VGL_API *get)(GLuint_, GLenum_, GLuint_ *);
+} gpu_time;
+static void time_pass(int k) {           // the pass that starts here (-1: none, the picture is done)
+  enum { TIME_ELAPSED = 0x88BF, QUERY_RESULT = 0x8866 };
+  if (!gpu_time.state) {
+    gpu_time.state = -1;
+    if (getenv("DWM_GPU_TIME") && (!es || SDL_GL_ExtensionSupported("GL_EXT_disjoint_timer_query"))) {
+      gpu_time.gen = (void(VGL_API *)(GLsizei_, GLuint_ *))SDL_GL_GetProcAddress("glGenQueries");
+      gpu_time.begin = (void(VGL_API *)(GLenum_, GLuint_))SDL_GL_GetProcAddress("glBeginQuery");
+      gpu_time.end = (void(VGL_API *)(GLenum_))SDL_GL_GetProcAddress("glEndQuery");
+      gpu_time.get = (void(VGL_API *)(GLuint_, GLenum_, GLuint_ *))SDL_GL_GetProcAddress("glGetQueryObjectuiv");
+      if (gpu_time.gen && gpu_time.begin && gpu_time.end && gpu_time.get) {
+        for (int r = 0; r < T_RING; r++) gpu_time.gen(T_PASSES, gpu_time.q[r]);
+        gpu_time.state = 1;
+      }
+    }
+  }
+  if (gpu_time.state < 0) return;
+  if (gpu_time.open) gpu_time.end(TIME_ELAPSED), gpu_time.open = 0;
+  if (k >= 0) {
+    gpu_time.begin(TIME_ELAPSED, gpu_time.q[gpu_time.ring][k]);
+    gpu_time.used[gpu_time.ring][k] = true, gpu_time.open = k + 1;
+    return;
+  }
+  gpu_time.ring = (gpu_time.ring + 1) % T_RING;
+  for (int i = 0; i < T_PASSES; i++)
+    if (gpu_time.used[gpu_time.ring][i]) {
+      GLuint_ ns = 0;
+      gpu_time.get(gpu_time.q[gpu_time.ring][i], QUERY_RESULT, &ns);
+      gpu_time.ns[i] += ns, gpu_time.used[gpu_time.ring][i] = false;
+    }
+  if (++gpu_time.pictures < 300) return;
+  double all = 0, *t = gpu_time.ns;
+  for (int i = 0; i < T_PASSES; i++) t[i] /= 300 * 1e6, all += t[i];
+  fprintf(stderr, "gpu ms: all %.3f shadow %.3f mirror %.3f scene %.3f resolve %.3f blur %.3f bloom %.3f glare %.3f together %.3f\n",
+          all, t[T_SHADOW], t[T_MIRROR], t[T_SCENE], t[T_RESOLVE], t[T_BLUR], t[T_BLOOM], t[T_GLARE], t[T_TOGETHER]);
+  memset(gpu_time.ns, 0, sizeof gpu_time.ns), gpu_time.pictures = 0;
 }
 
 static void tex_params(GLenum_ filter) {
@@ -1645,7 +1692,7 @@ static bool init_objects(void) {
   glVertexAttribPointer(1, 2, GL_FLOAT_, 0, 40, (const void *)16);
   glEnableVertexAttribArray(2);
   glVertexAttribPointer(2, 2, GL_FLOAT_, 0, 40, (const void *)24);
-  glEnableVertexAttribArray(6);   // a_rise: the floor a card stands on (Hd2dScene.card rise)
+  glEnableVertexAttribArray(6);   // a_rise: the floor a card stands on (DioramaScene.card rise)
   glVertexAttribPointer(6, 1, GL_FLOAT_, 0, 40, (const void *)32);
   glEnableVertexAttribArray(7);   // a_deep
   glVertexAttribPointer(7, 1, GL_FLOAT_, 0, 40, (const void *)36);
@@ -1683,7 +1730,7 @@ static bool init_objects(void) {
   glGenTextures(1, &g.foliage_tex);
   glGenTextures(1, &g.atlas_tex);
   glBindTexture(GL_TEXTURE_2D_, g.atlas_tex);
-  glTexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, HD2D_ATLAS_W, HD2D_ATLAS_H, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, NULL);
+  glTexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, DIORAMA_ATLAS_W, DIORAMA_ATLAS_H, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, NULL);
   tex_params(GL_NEAREST_);
 
   glGenTextures(1, &g.shadow_tex);
@@ -1695,12 +1742,19 @@ static bool init_objects(void) {
   glGenFramebuffers(1, &g.shadow_fbo);
   glBindFramebuffer(GL_FRAMEBUFFER_, g.shadow_fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER_, GL_DEPTH_ATTACHMENT_, GL_TEXTURE_2D_, g.shadow_tex, 0);
-  if (glCheckFramebufferStatus(GL_FRAMEBUFFER_) != GL_FRAMEBUFFER_COMPLETE_) { fprintf(stderr, "hd2d: shadow buffer incomplete\n"); return false; }
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER_) != GL_FRAMEBUFFER_COMPLETE_) { fprintf(stderr, "diorama: shadow buffer incomplete\n"); return false; }
   GLint_ max_samples = 0;
   glGetIntegerv(GL_MAX_SAMPLES_, &max_samples);
   g.samples = max_samples >= 4 ? 4 : 0;
   return true;
 }
+
+// Light detail leaves out what costs most (timed pass by pass, DWM_GPU_TIME, on a GeForce RTX 3070 at 4K): the 3D
+// picture is drawn at three quarters of the size each way and made larger as the passes are put together (the 3D
+// scene is half of all the time and goes with its pixels), no world mirrored in the water (a tenth, where there
+// is water), no sun shafts and lens ghosts. The multisampling (3%) and the shadow map (1 to 5%) stay: they cost
+// little and the picture needs them. The game's windows and letters are drawn over it at the full size in both.
+DioramaLook diorama_look = {DIORAMA_FULL, DIORAMA_BLUR_FULL, DIORAMA_STANDARD};
 
 static bool size_targets(int w, int h) {
   if (g.scene_w == w && g.scene_h == h) return true;
@@ -1732,7 +1786,7 @@ static bool size_targets(int w, int h) {
     glFramebufferRenderbuffer(GL_FRAMEBUFFER_, GL_DEPTH_ATTACHMENT_, GL_RENDERBUFFER_, g.refl_depth);
     ok = glCheckFramebufferStatus(GL_FRAMEBUFFER_) == GL_FRAMEBUFFER_COMPLETE_;
   }
-  if (!ok) { fprintf(stderr, "hd2d: frame buffers incomplete at %dx%d\n", w, h); return false; }
+  if (!ok) { fprintf(stderr, "diorama: frame buffers incomplete at %dx%d\n", w, h); return false; }
   g.scene_w = w, g.scene_h = h;
   return true;
 }
@@ -1740,12 +1794,12 @@ static bool size_targets(int w, int h) {
 // --- the terrain mesh -----------------------------------------------------------------------------
 
 enum { BASE = -20, N_UP = 0, N_PX = 1, N_NX = 2, N_PZ = 3, N_NZ = 4, N_UPF = 5, N_FAR = 6, N_UNDER = 7, N_CAVE = 7 /* on an oblique map */, CHUNK = 16,
-       N_SKY = N_UP | 3 << 11, N_MOAT = N_UP | 2 << 11 };   // N_UPF: a top that is a face's step; N_FAR: a backdrop's (Hd2dScene.step 2); N_SKY: the patterned sky round a room; N_MOAT: an oblique map's sheet of ground (step 7)
+       N_SKY = N_UP | 3 << 11, N_MOAT = N_UP | 2 << 11 };   // N_UPF: a top that is a face's step; N_FAR: a backdrop's (DioramaScene.step 2); N_SKY: the patterned sky round a room; N_MOAT: an oblique map's sheet of ground (step 7)
 
 typedef struct { int16_t x, y, z, n, cx, cz; } Vert;   // cx, cz: its chunk's centre (the crumble)
 _Static_assert(sizeof(Vert) == VERT_SIZE, "the vertex layout init_objects declares");
-static int q_cx, q_cz, q_up;   // q_up: how high the floor under what comes next is (Hd2dScene.upper), carried in cx
-enum { UP_UNIT = 800 };        // (crumble_glsl's chunk_up; over HD2D_MAX_W, and 40 of them fit)
+static int q_cx, q_cz, q_up;   // q_up: how high the floor under what comes next is (DioramaScene.upper), carried in cx
+enum { UP_UNIT = 800 };        // (crumble_glsl's chunk_up; over DIORAMA_MAX_W, and 40 of them fit)
 static Vert *verts;
 static uint32_t *idx;
 static size_t nverts, nidx, cap_verts, cap_idx;
@@ -1778,36 +1832,36 @@ static void quad(int x0, int y0, int z0, int x1, int y1, int z1, int x2, int y2,
 // point (the trunk's bark hangs far below its lowest platform)
 static int base_h = BASE, deep_h = BASE;
 
-static int hat(const Hd2dScene *v, int x, int z) {
+static int hat(const DioramaScene *v, int x, int z) {
   if (v->oblique && z >= v->h && x >= 0 && x < v->w) return deep_h;   // the trunk on below the picture
   if (x < 0 || z < 0 || x >= v->w || z >= v->h) return base_h;
   int h = v->height[z * v->w + x];
-  return h == HD2D_VOID ? base_h : h;
+  return h == DIORAMA_VOID ? base_h : h;
 }
 
 // how deep a wall over open sky goes on an oblique map: to the lowest thing standing or hanging in
 // its cell (no beam into the sky), on down below the picture where that is the trunk's bottom row
-static int sky_floor(const Hd2dScene *v, int x, int z, bool side) {
+static int sky_floor(const DioramaScene *v, int x, int z, bool side) {
   if (x < 0 || x >= v->w || z < 0 || z >= v->h) return base_h;
   if (side && v->lobed && v->side_low[z * v->w + x]) return v->side_low[z * v->w + x];
   // (a face hangs from its ledge's front edge, the cell before or after the wall: either)
-  int u = HD2D_UNDER_NONE;
+  int u = DIORAMA_UNDER_NONE;
   for (int d = -1; d <= 1; d++) {
     if (z + d < 0 || z + d >= v->h) continue;
     int w = v->under[(z + d) * v->w + x];
     if (w < u) u = w;
   }
-  if (u == HD2D_UNDER_DEEP) return deep_h;
+  if (u == DIORAMA_UNDER_DEEP) return deep_h;
   // (an island in the sky: nothing hangs there, so no thread of leaves down to the base; round 19)
-  if (u == HD2D_UNDER_NONE) return v->leaf_x >= 0 ? -1 : base_h;
+  if (u == DIORAMA_UNDER_NONE) return v->leaf_x >= 0 ? -1 : base_h;
   return u - 1 > base_h ? u - 1 : base_h;
 }
 
-// how high the floor of the cell is (Hd2dScene.upper)
-static int floor_up(const Hd2dScene *v, int x, int z) { return v->upper && x >= 0 && z >= 0 && x < v->w && z < v->h ? v->lift[z * v->w + x] : 0; }
+// how high the floor of the cell is (DioramaScene.upper)
+static int floor_up(const DioramaScene *v, int x, int z) { return v->upper && x >= 0 && z >= 0 && x < v->w && z < v->h ? v->lift[z * v->w + x] : 0; }
 
-static bool solid_at(const Hd2dScene *v, int x, int z) {
-  return x >= 0 && z >= 0 && x < v->w && z < v->h && v->height[z * v->w + x] != HD2D_VOID;
+static bool solid_at(const DioramaScene *v, int x, int z) {
+  return x >= 0 && z >= 0 && x < v->w && z < v->h && v->height[z * v->w + x] != DIORAMA_VOID;
 }
 
 // the centre of the crumble chunk at map pixel (x, z)
@@ -1816,31 +1870,31 @@ static void chunk_of(int x, int z) {
   q_cz = (z >= 0 ? z / CHUNK : -1) * CHUNK + CHUNK / 2;
 }
 
-// whether the face along the plane z at x is a furniture front (Hd2dScene.front)
-static bool front_edge(const Hd2dScene *v, int x, int z) {
+// whether the face along the plane z at x is a furniture front (DioramaScene.front)
+static bool front_edge(const DioramaScene *v, int x, int z) {
   for (int f = 0; f < v->fronts; f++)
     if (v->front[f].z == z && x >= v->front[f].x0 && x < v->front[f].x1) return true;
   return false;
 }
 
-// whether the face along the plane z at x is standing furniture's front (Hd2dScene.stand): 0 not,
+// whether the face along the plane z at x is standing furniture's front (DioramaScene.stand): 0 not,
 // 1 furniture, 1 + its height for a picture set into a wall
-static int stand_edge(const Hd2dScene *v, int x, int z) {
+static int stand_edge(const DioramaScene *v, int x, int z) {
   for (int f = 0; f < v->stands; f++)
     if (v->stand[f].z == z && x >= v->stand[f].x0 && x < v->stand[f].x1) return 1 + v->stand[f].inset;
   return 0;
 }
 
-// what the side at the plane x + 1 in row z shows (Hd2dScene.side), a and b the heights either side
-static int side_code(const Hd2dScene *v, int x, int z, int a, int b) {
+// what the side at the plane x + 1 in row z shows (DioramaScene.side), a and b the heights either side
+static int side_code(const DioramaScene *v, int x, int z, int a, int b) {
   if (v->side_pats == 0 || v->oblique) return 0;
   int lo = a < b ? a : b, hi = a < b ? b : a, d = a < b, hx = a < b ? x + 1 : x;
   if (hi - (lo < 0 ? 0 : lo) < 4 || hx < 0 || hx >= v->w) return 0;
   return v->side[d][(z / 8) * (v->w / 8) + hx / 8] << 3;
 }
 
-// a hedge over its trunks (Hd2dScene.hang): its underside at (x, z), 0 solid to the ground
-static int hang_at(const Hd2dScene *v, int x, int z) {
+// a hedge over its trunks (DioramaScene.hang): its underside at (x, z), 0 solid to the ground
+static int hang_at(const DioramaScene *v, int x, int z) {
   return v->hangs && x >= 0 && z >= 0 && x < v->w && z < v->h ? v->hang[z * v->w + x] : 0;
 }
 
@@ -1848,7 +1902,7 @@ static int hang_at(const Hd2dScene *v, int x, int z) {
 static int over(int h, int under) { return under && under > h ? under : h; }
 
 // the open ground under it, and the dark where it is solid behind
-static void build_hang(const Hd2dScene *v, bool split) {
+static void build_hang(const DioramaScene *v, bool split) {
   int W = v->w, H = v->h, ground = N_UNDER | 64 << 3 | 1 << 11;
   for (int z = 0; z < H; z++)
     for (int x = 0; x < W;) {
@@ -1862,7 +1916,7 @@ static void build_hang(const Hd2dScene *v, bool split) {
       quad(l, 0, b, l, 0, f, r, 0, f, r, 0, b, ground);
       x = x1;
     }
-#define CORE(X, Z) ((X) >= 0 && (Z) >= 0 && (X) < W && (Z) < H && !v->hang[(Z) * W + (X)] && v->height[(Z) * W + (X)] != HD2D_VOID && v->height[(Z) * W + (X)] > 4)
+#define CORE(X, Z) ((X) >= 0 && (Z) >= 0 && (X) < W && (Z) < H && !v->hang[(Z) * W + (X)] && v->height[(Z) * W + (X)] != DIORAMA_VOID && v->height[(Z) * W + (X)] > 4)
   for (int z = 0; z < H; z++)
     for (int x = 0; x < W; x++) {
       int u = hang_at(v, x, z);
@@ -1889,27 +1943,27 @@ static void build_hang(const Hd2dScene *v, bool split) {
 // down. To the base, beams stood under the ledge the moment the field split; 12-22, round 20)
 static bool chunk_lows, chunk_rock;
 // (whether the pillar goes on down below the picture in this column: v->trunk counts the cave's as well)
-static bool rock_deep(const Hd2dScene *v, int x) { return v->trunk[x] && v->rgba[(v->h - 1) * v->w + x] >> 24 != HD2D_MAT_OPEN; }
-static int chunk_floor(const Hd2dScene *v, int x, int z) {
+static bool rock_deep(const DioramaScene *v, int x) { return v->trunk[x] && v->rgba[(v->h - 1) * v->w + x] >> 24 != DIORAMA_MAT_OPEN; }
+static int chunk_floor(const DioramaScene *v, int x, int z) {
   if (chunk_rock && solid_at(v, x, z)) return rock_deep(v, x) ? base_h : (v->height[z * v->w + x] < 0 ? v->height[z * v->w + x] : 0) + BASE;
   int h = chunk_lows && solid_at(v, x, z) ? v->height[z * v->w + x] + BASE : base_h;
   return h > base_h ? h : base_h;
 }
 // (and its cliffs over the sky no deeper than they can be seen, the fronts 48 more: they fell as beams)
-static int cliff_floor(const Hd2dScene *v, int y, int x, int z, int more) { int lo = chunk_floor(v, x, z) - more; return y > lo ? y : lo; }
+static int cliff_floor(const DioramaScene *v, int y, int x, int z, int more) { int lo = chunk_floor(v, x, z) - more; return y > lo ? y : lo; }
 
 // The plane as faces: tops merged into rectangles of one height, sides where heights step. split:
 // nothing crosses a chunk's edge and every chunk is closed down to BASE, so each can fall alone
 // (the crumble). Returns the indices, uploaded to vbo and vao's index buffer.
-static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) {
-  static uint8_t done[HD2D_MAX_W * HD2D_MAX_H];
+static int build_mesh(const DioramaScene *v, bool split, GLuint_ vao, GLuint_ vbo) {
+  static uint8_t done[DIORAMA_MAX_W * DIORAMA_MAX_H];
   int W = v->w, H = v->h, C = split ? CHUNK : 1 << 20;
   nverts = nidx = 0;
   memset(done, 0, (size_t)W * H);
   base_h = BASE;
   if (v->oblique)
     for (int i = 0; i < W * H; i++) {
-      if (v->height[i] != HD2D_VOID && v->step[i] != 2 && v->height[i] - 8 < base_h) base_h = v->height[i] - 8;
+      if (v->height[i] != DIORAMA_VOID && v->step[i] != 2 && v->height[i] - 8 < base_h) base_h = v->height[i] - 8;
     }
   if (v->oblique && v->low - 1 < base_h) base_h = v->low - 1;   // bark hanging below the lowest ledge
   chunk_lows = split && v->oblique && v->leaf_x >= 0, chunk_rock = split && v->oblique && v->wall_rows;
@@ -1918,7 +1972,7 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
   for (int z = 0; z < H; z++)
     for (int x = 0; x < W; x++) {
       int i = z * W + x, h = v->height[i];
-      if (done[i] || h == HD2D_VOID) continue;
+      if (done[i] || h == DIORAMA_VOID) continue;
       int xl = split ? (x / C + 1) * C : W, zl = split ? (z / C + 1) * C : H;
       if (xl > W) xl = W;
       if (zl > H) zl = H;
@@ -1943,7 +1997,7 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
         continue;
       }
       if (v->oblique && z + 1 == v->back_wall) continue;   // (a back wall is a picture: no top)
-      // (a moat under what the picture draws over it, Hd2dScene.moat: the sheet's own block)
+      // (a moat under what the picture draws over it, DioramaScene.moat: the sheet's own block)
       q_up = up;
       quad(x, h, z, x, h, z1, x1, h, z1, x1, h, z, stp == 7 ? N_MOAT : stp ? N_UPF : N_UP);
       q_up = 0;
@@ -1962,7 +2016,7 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
     quad(-FAR_OUT, 0, 0, -FAR_OUT, 0, H, 0, 0, H, 0, 0, 0, N_UP);
     quad(W, 0, 0, W, 0, H, W + FAR_OUT, 0, H, W + FAR_OUT, 0, 0, N_UP);
   }
-  // a room's open sky goes on round it, just under its own cells (Hd2dScene.sky_x: a pattern, else none)
+  // a room's open sky goes on round it, just under its own cells (DioramaScene.sky_x: a pattern, else none)
   bool open_sky = false;
   for (int i = 0; i < W * H && v->room && !split && !open_sky; i++) open_sky = v->height[i] == -48;
   // (one that changes down the picture lies at the room's level, over its own cells, so each row of it shows
@@ -1970,7 +2024,7 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
   // (terrain_fs draws the one the map's sky is)
   if (open_sky) chunk_of(0, 0), quad(-640, -1, -640, -640, -1, H, W + 640, -1, H, W + 640, -1, -640, N_SKY);
   if (open_sky) chunk_of(0, 0), quad(-640, -49, -640, -640, -49, H + 640, W + 640, -49, H + 640, W + 640, -49, -640, N_SKY);
-  // a sea round the map (Hd2dScene.sea): the water's level again, out past the view on every side
+  // a sea round the map (DioramaScene.sea): the water's level again, out past the view on every side
   // (as the field crumbles too, and under it: the pieces sink into it; it was black all round at once)
   if (v->sea) {
     enum { FAR_OUT = 1600 };
@@ -1982,7 +2036,7 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
     quad(W, h, 0, W, h, H, W + FAR_OUT, h, H, W + FAR_OUT, h, 0, N_SKY);
     if (split) quad(0, h, 0, 0, h, H, W, h, H, W, h, 0, N_SKY);
   }
-  // a moat's sheet all round the map (Hd2dScene.round), as the sea; and what stands higher at the map's sides and
+  // a moat's sheet all round the map (DioramaScene.round), as the sea; and what stands higher at the map's sides and
   // front (44's bridge, 4b's path) goes on out over it
   if (v->oblique && v->moat && v->round) {
     enum { FAR_OUT = 1600 };
@@ -1993,7 +2047,7 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
     quad(-FAR_OUT, h, back, -FAR_OUT, h, H, 0, h, H, 0, h, back, N_SKY);
     quad(W, h, back, W, h, H, W + FAR_OUT, h, H, W + FAR_OUT, h, back, N_SKY);
     if (split) quad(0, h, 0, 0, h, H, W, h, H, W, h, 0, N_SKY);
-#define UP(X, Z) (v->height[(Z) * W + (X)] != HD2D_VOID ? v->height[(Z) * W + (X)] : -v->moat)
+#define UP(X, Z) (v->height[(Z) * W + (X)] != DIORAMA_VOID ? v->height[(Z) * W + (X)] : -v->moat)
     // (in pieces while the field crumbles: 8 chunks out, past the picture's edge; chunk_up takes a centre from -144 to 655)
     const int pieces = split ? 8 : 1, piece = split ? CHUNK : FAR_OUT;
     for (int k = 0; k < 2 * pieces; k++)
@@ -2022,12 +2076,12 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
 #undef UP
   }
   // a backdrop has no sides, and the things beside it none towards it: the void for the rest
-  static int16_t far_h[HD2D_MAX_W * HD2D_MAX_H];
+  static int16_t far_h[DIORAMA_MAX_W * DIORAMA_MAX_H];
   int16_t *hgt = (int16_t *)v->height;
   bool any_far = false;
   if (v->oblique)
     for (int i = 0; i < W * H; i++)
-      if (v->step[i] == 2) far_h[i] = hgt[i], hgt[i] = HD2D_VOID, any_far = true;
+      if (v->step[i] == 2) far_h[i] = hgt[i], hgt[i] = DIORAMA_VOID, any_far = true;
   if (getenv("DWM_OBL_TRACE")) {
     int nf = 0, x0 = 9999, x1 = -1, z0 = 9999, z1 = -1, h0 = 9999, h1 = -9999;
     for (int i = 0; i < W * H; i++)
@@ -2055,7 +2109,7 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
       int zl = split ? (z / C + 1) * C : H;
       if (zl > H) zl = H;
       int z1 = z + 1;
-      // (what the wall's side shows, Hd2dScene.side: above the direction's 3 bits)
+      // (what the wall's side shows, DioramaScene.side: above the direction's 3 bits)
       int sp = side_code(v, x, z, a, b);
       int ua = hang_at(v, x, z), ub = hang_at(v, x + 1, z);
       while (z1 < zl && hang_at(v, x, z1) == ua && hang_at(v, x + 1, z1) == ub && side_code(v, x, z1, a, b) == sp && floor_up(v, x, z1) == fa && floor_up(v, x + 1, z1) == fb && hat(v, x, z1) + fa - up == a && hat(v, x + 1, z1) + fb - up == b && solid_at(v, x, z1) == sa && solid_at(v, x + 1, z1) == sb &&
@@ -2128,7 +2182,7 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
         int bb = v->oblique && !sb ? sky_floor(v, x, z, false) : b;
         // (a back wall goes on down behind the ledges in front of it, 4e's cave under its ledge)
         if (b != base_h) bb = over(bb, ua);   // (a hedge over its trunks: down to its underside)
-        if (v->oblique && z + 1 == v->back_wall && v->under[z * W + x] == HD2D_UNDER_DEEP) bb = deep_h;
+        if (v->oblique && z + 1 == v->back_wall && v->under[z * W + x] == DIORAMA_UNDER_DEEP) bb = deep_h;
         if (chunk_lows) bb = cliff_floor(v, bb, x, z, 48);
         chunk_of(x, z), quad(x, bb, z + 1, x1, bb, z + 1, x1, a, z + 1, x, a, z + 1, facade);   // its top for the facade
       }
@@ -2187,11 +2241,11 @@ static int build_mesh(const Hd2dScene *v, bool split, GLuint_ vao, GLuint_ vbo) 
 }
 
 // each water pixel's distance to the shore (pixels, at most 15), for the water's look
-static void build_shore(const Hd2dScene *v) {
-  static uint8_t d[HD2D_MAX_W * HD2D_MAX_H];
-  static uint32_t px[HD2D_MAX_W * HD2D_MAX_H];
+static void build_shore(const DioramaScene *v) {
+  static uint8_t d[DIORAMA_MAX_W * DIORAMA_MAX_H];
+  static uint32_t px[DIORAMA_MAX_W * DIORAMA_MAX_H];
   int W = v->w, H = v->h;
-  for (int i = 0; i < W * H; i++) d[i] = (v->rgba[i] >> 24) == HD2D_MAT_WATER ? 15 : 0;
+  for (int i = 0; i < W * H; i++) d[i] = (v->rgba[i] >> 24) == DIORAMA_MAT_WATER ? 15 : 0;
   for (int z = 0; z < H; z++)
     for (int x = 0; x < W; x++) {
       int i = z * W + x;
@@ -2207,11 +2261,11 @@ static void build_shore(const Hd2dScene *v) {
       if (z < H - 1 && d[i + W] + 1 < d[i]) d[i] = (uint8_t)(d[i + W] + 1);
     }
   for (int i = 0; i < W * H; i++) px[i] = (uint32_t)d[i] * 16;
-  // g: the shade between a hedge's trees (Hd2dScene.dusk); b: the seams between its crowns, a block wide
+  // g: the shade between a hedge's trees (DioramaScene.dusk); b: the seams between its crowns, a block wide
   // each, deeper than the drawing's dark line and soft to its sides (round 20)
   for (int i = 0; i < W * H && v->hangs; i++) {
     int x = i % W, s = x % 16 < 8 ? x % 16 : 15 - x % 16, m = x % 16 < 8 ? x - x % 16 - 1 : x - x % 16 + 16;
-    bool leaf = v->rgba[i] >> 24 == HD2D_MAT_LEAVES && m >= 0 && m < W && v->rgba[i - x + m] >> 24 == HD2D_MAT_LEAVES;
+    bool leaf = v->rgba[i] >> 24 == DIORAMA_MAT_LEAVES && m >= 0 && m < W && v->rgba[i - x + m] >> 24 == DIORAMA_MAT_LEAVES;
     px[i] |= (uint32_t)v->dusk[i] << 8 | (uint32_t)(leaf && s < 2 ? 200 - s * 110 : 0) << 16;
   }
   // (a room's cream floor: how warm its shade is; round 21)
@@ -2223,10 +2277,10 @@ static void build_shore(const Hd2dScene *v) {
 
 // --- drawing --------------------------------------------------------------------------------------
 
-bool hd2d_gl_ready(void) {
+bool diorama_gl_ready(void) {
   if (loaded) return usable;
   loaded = true;
-  if (!SDL_GL_GetCurrentContext()) { fprintf(stderr, "hd2d: no GL context\n"); return false; }
+  if (!SDL_GL_GetCurrentContext()) { fprintf(stderr, "diorama: no GL context\n"); return false; }
   glGetString = (PFN_GetString)SDL_GL_GetProcAddress("glGetString");
   const char *ver = glGetString ? (const char *)glGetString(GL_VERSION_) : NULL;
   if (!ver) return false;
@@ -2235,12 +2289,12 @@ bool hd2d_gl_ready(void) {
   while (*num && (*num < '0' || *num > '9')) num++;
   int major = 0, minor = 0;
   sscanf(num, "%d.%d", &major, &minor);
-  fprintf(stderr, "hd2d: %s (%s)\n", ver, glGetString(GL_RENDERER_) ? (const char *)glGetString(GL_RENDERER_) : "?");
-  if (es ? major < 3 : (major < 3 || (major == 3 && minor < 3))) { fprintf(stderr, "hd2d: needs GL 3.3 or GLES 3.0\n"); return false; }
+  fprintf(stderr, "diorama: %s (%s)\n", ver, glGetString(GL_RENDERER_) ? (const char *)glGetString(GL_RENDERER_) : "?");
+  if (es ? major < 3 : (major < 3 || (major == 3 && minor < 3))) { fprintf(stderr, "diorama: needs GL 3.3 or GLES 3.0\n"); return false; }
   if (!load_gl()) return false;
   glDepthRangef = (void(VGL_API *)(GLfloat_, GLfloat_))SDL_GL_GetProcAddress("glDepthRangef");
   glDepthRange = (void(VGL_API *)(double, double))SDL_GL_GetProcAddress("glDepthRange");
-  if (es ? !glDepthRangef : !glDepthRange) { fprintf(stderr, "hd2d: no glDepthRange\n"); return false; }
+  if (es ? !glDepthRangef : !glDepthRange) { fprintf(stderr, "diorama: no glDepthRange\n"); return false; }
   glInvalidateFramebuffer = (void(VGL_API *)(GLenum_, GLsizei_, const GLenum_ *))SDL_GL_GetProcAddress("glInvalidateFramebuffer");
   // keep SDL's bindings while the objects are made
   GLint_ fb = 0, vao = 0, vbo = 0, tex = 0, rb = 0;
@@ -2256,7 +2310,7 @@ bool hd2d_gl_ready(void) {
   glBindTexture(GL_TEXTURE_2D_, (GLuint_)tex);
   glBindRenderbuffer(GL_RENDERBUFFER_, (GLuint_)rb);
   while (glGetError() != GL_NO_ERROR_) {}
-  if (!usable) fprintf(stderr, "hd2d: could not set up; HD-2D stays off\n");
+  if (!usable) fprintf(stderr, "diorama: could not set up; Diorama stays off\n");
   return usable;
 }
 
@@ -2336,7 +2390,7 @@ enum { CAM_PITCH_DEG = 56, CAM_FOV_DEG = 24, BATTLE_PITCH_DEG = 44 };
 static Mat last_vp;
 static bool have_vp;
 
-bool hd2d_gl_project(float x, float y, float z, float *u, float *v) {
+bool diorama_gl_project(float x, float y, float z, float *u, float *v) {
   if (!have_vp) return false;
   const float *m = last_vp.m;
   float cx = m[0] * x + m[4] * y + m[8] * z + m[12], cy = m[1] * x + m[5] * y + m[9] * z + m[13];
@@ -2349,7 +2403,7 @@ bool hd2d_gl_project(float x, float y, float z, float *u, float *v) {
 
 // How much further off (back, times) and down the map (down, pixels) the camera goes for a map's
 // buildings (props over 40 pixels high) to be whole in the picture; false when it has none.
-static bool fit_props(const Hd2dScene *v, float x, float z, float pitch, float fov, float aspect, float dist, float *back, float *down) {
+static bool fit_props(const DioramaScene *v, float x, float z, float pitch, float fov, float aspect, float dist, float *back, float *down) {
   static uint32_t version;
   static float key[4], best_k, best_d;
   static bool have, tall;
@@ -2360,11 +2414,11 @@ static bool fit_props(const Hd2dScene *v, float x, float z, float pitch, float f
     memcpy(key, now, sizeof key);
     int n;
     // (a post that nobody stands on is no building: 49's columns, up into the dark; 12-22, round 20)
-#define POST(k) (!hd2d_prop_stood_on(v->prop[k].id) && v->prop[k].w <= 32)
+#define POST(k) (!diorama_prop_stood_on(v->prop[k].id) && v->prop[k].w <= 32)
     for (int k = 0; k < v->props && !tall; k++) {
       if (POST(k)) continue;
-      const Hd2dPropVert *m = hd2d_prop_mesh(v->prop[k].id, &n);
-      for (int i = 0; i < n && !tall; i++) tall = m[i].y > (hd2d_prop_stood_on(v->prop[k].id) ? 56 : 40);   // (a throne's crest: 1b; round 23)
+      const DioramaPropVert *m = diorama_prop_mesh(v->prop[k].id, &n);
+      for (int i = 0; i < n && !tall; i++) tall = m[i].y > (diorama_prop_stood_on(v->prop[k].id) ? 56 : 40);   // (a throne's crest: 1b; round 23)
     }
     bool ok = !tall;
     for (int s = 0; s <= 20 && !ok; s++)
@@ -2375,7 +2429,7 @@ static bool fit_props(const Hd2dScene *v, float x, float z, float pitch, float f
         ok = true;
         for (int q = 0; q < v->props && ok; q++) {
           if (POST(q)) continue;
-          const Hd2dPropVert *m = hd2d_prop_mesh(v->prop[q].id, &n);
+          const DioramaPropVert *m = diorama_prop_mesh(v->prop[q].id, &n);
           for (int i = 0; i < n && ok; i++) {
             float px = v->prop[q].x + m[i].x, py = m[i].y, pz = v->prop[q].z + m[i].z;
             float cw = vp.m[3] * px + vp.m[7] * py + vp.m[11] * pz + vp.m[15];
@@ -2392,9 +2446,9 @@ static bool fit_props(const Hd2dScene *v, float x, float z, float pitch, float f
   return tall;
 }
 
-// HD-2D's camera at its battle (v->focus, as the battle's 3D picture frames it) as a matrix, without
+// Diorama's camera at its battle (v->focus, as the battle's 3D picture frames it) as a matrix, without
 // drawing: HD Enhanced stages its flat battle by it. up: the camera's up (cards face it).
-void hd2d_battle_camera(const Hd2dScene *v, int w, int h, float vp[16], float up[3]) {
+void diorama_battle_camera(const DioramaScene *v, int w, int h, float vp[16], float up[3]) {
   float aspect = (float)w / h, fov = CAM_FOV_DEG * 3.14159265f / 180, pitch = BATTLE_PITCH_DEG * 3.14159265f / 180;
   float span = 124.0f * aspect;
   if (span < 150) span = 150;
@@ -2410,7 +2464,7 @@ void hd2d_battle_camera(const Hd2dScene *v, int w, int h, float vp[16], float up
 // The dirt mounds as domes: per mound a grid of its block's 17 x 17 pixel corners, each as high as
 // the average of the pixels round it, and two triangles over each pixel of the mound. In the
 // order of the mounds (back to front: they write no depth). Returns the indices.
-static int build_mounds(const Hd2dScene *v) {
+static int build_mounds(const DioramaScene *v) {
   int n = v->mounds;
   float *mv = SDL_malloc(sizeof(float) * 9 * 289 * (size_t)(n ? n : 1));
   uint32_t *mi = SDL_malloc(sizeof(uint32_t) * 6 * 256 * (size_t)(n ? n : 1));
@@ -2463,16 +2517,16 @@ static int build_mounds(const Hd2dScene *v) {
   return ni;
 }
 
-// A gate floor's columns and peaks (Hd2dScene.heap, 12-23, round 23): how many vertices each has, and those
+// A gate floor's columns and peaks (DioramaScene.heap, 12-23, round 23): how many vertices each has, and those
 enum { DRUM_SIDES = 6, DRUM_BANDS = 5, PEAK_FACES = 6 };
-static int heap_verts(const Hd2dScene *v, int k) {
-  if (v->heap[k].form == HD2D_HEAP_PEAK) return (v->heap[k].inner ? PEAK_FACES : PEAK_FACES - 2) * 3;
+static int heap_verts(const DioramaScene *v, int k) {
+  if (v->heap[k].form == DIORAMA_HEAP_PEAK) return (v->heap[k].inner ? PEAK_FACES : PEAK_FACES - 2) * 3;
   return DRUM_SIDES * 2 * 3 + DRUM_SIDES * 6 * (v->heap[k].inner ? 1 : DRUM_BANDS);
 }
 static float *heap_tri(float *o, const float p[3][3], const float uv[3][2], const float n[3]) {
   for (int i = 0; i < 3; i++, o += PROP_VERT) {
     // (prop_vs takes half a pixel off along the normal: put back, the pictures' edges are whole pixels)
-    const float f[PROP_VERT] = {p[i][0], p[i][1], p[i][2], uv[i][0] + n[0] * 0.5f, uv[i][1] + n[2] * 0.5f, n[0], n[1], n[2], 0, 0, HD2D_PROP_ROCK / 255.0f, (float)q_cx, (float)q_cz};
+    const float f[PROP_VERT] = {p[i][0], p[i][1], p[i][2], uv[i][0] + n[0] * 0.5f, uv[i][1] + n[2] * 0.5f, n[0], n[1], n[2], 0, 0, DIORAMA_PROP_ROCK / 255.0f, (float)q_cx, (float)q_cz};
     memcpy(o, f, sizeof f);
   }
   return o;
@@ -2488,10 +2542,10 @@ static float *heap_quad(float *o, float p[4][3], float uv[4][2], float nx, float
   }
   return o;
 }
-static float *build_heap(const Hd2dScene *v, int k, float *o) {
+static float *build_heap(const DioramaScene *v, int k, float *o) {
   float x0 = v->heap[k].x, z0 = v->heap[k].z;
   chunk_of(v->heap[k].x + 8, v->heap[k].z + 8);
-  if (v->heap[k].form == HD2D_HEAP_PEAK) {
+  if (v->heap[k].form == DIORAMA_HEAP_PEAK) {
     // (the user's choice, 12-23, "6B": steep spikes; one broad mountain a block was tried in their place)
     // two peaks a block, the one drawn in front and the one behind its shoulder: each two faces that meet
     // in a ridge coming down towards the front, the picture's rows up them. Where each is drawn, by the
@@ -2553,15 +2607,15 @@ static float *build_heap(const Hd2dScene *v, int k, float *o) {
   return o;
 }
 
-// The props' meshes where they stand (Hd2dScene.prop), into vbo_prop: position, the picture's
+// The props' meshes where they stand (DioramaScene.prop), into vbo_prop: position, the picture's
 // pixel (map pixels; -1 none), normal, colour, the crumble chunk. Returns the vertices.
-static int build_props(const Hd2dScene *v) {
+static int build_props(const DioramaScene *v) {
   static float *pv;
   static size_t cap;
   size_t need = 0;
   for (int k = 0; k < v->props; k++) {
     int n;
-    hd2d_prop_mesh(v->prop[k].id, &n);
+    diorama_prop_mesh(v->prop[k].id, &n);
     need += (size_t)n;
   }
   need += (size_t)v->lboxes * 30;
@@ -2574,29 +2628,29 @@ static int build_props(const Hd2dScene *v) {
   float *o = pv;
   for (int k = 0; k < v->props; k++) {
     int n;
-    const Hd2dPropVert *m = hd2d_prop_mesh(v->prop[k].id, &n);
+    const DioramaPropVert *m = diorama_prop_mesh(v->prop[k].id, &n);
     float x0 = v->prop[k].x, z0 = v->prop[k].z;
     chunk_of(v->prop[k].x + v->prop[k].w / 2, v->prop[k].z + v->prop[k].h / 2);
     int up = floor_up(v, v->prop[k].x + v->prop[k].w / 2, v->prop[k].z + v->prop[k].h - 1);
     bool pieces = v->prop[k].w > 128;   // (a whole screen, the arenas': it breaks up as the ground does, a face at a time; round 23)
     for (int i = 0; i < n; i++, o += PROP_VERT) {
-      const Hd2dPropVert *p = &m[i];
+      const DioramaPropVert *p = &m[i];
       if (pieces && i % 6 == 0 && i + 6 <= n) chunk_of((int)(x0 + (p[0].x + p[2].x) / 2), (int)(z0 + (p[0].z + p[2].z) / 2));
       bool tex = p->u >= 0;
-      uint32_t rgb = p->rgb & HD2D_CHEST_COLOUR ? v->chest_rgb[p->rgb & 15] : p->rgb;
-      const float f[PROP_VERT] = {x0 + p->x, p->y, z0 + p->z, tex ? x0 + p->u : p->rgb & HD2D_CHEST_COLOUR ? -2 : -1, tex ? z0 + p->v : -1, p->nx, p->ny, p->nz,
+      uint32_t rgb = p->rgb & DIORAMA_CHEST_COLOUR ? v->chest_rgb[p->rgb & 15] : p->rgb;
+      const float f[PROP_VERT] = {x0 + p->x, p->y, z0 + p->z, tex ? x0 + p->u : p->rgb & DIORAMA_CHEST_COLOUR ? -2 : -1, tex ? z0 + p->v : -1, p->nx, p->ny, p->nz,
                                   ((rgb >> 16) & 255) / 255.0f, ((rgb >> 8) & 255) / 255.0f, (rgb & 255) / 255.0f,
                                   (float)(q_cx + up * UP_UNIT), (float)q_cz};
       memcpy(o, f, sizeof f);
     }
   }
   for (int k = 0; k < v->heaps; k++) o = build_heap(v, k, o);
-  // an oblique map's ladders (Hd2dScene.lbox): each rail and rung a box out of the face, its front
+  // an oblique map's ladders (DioramaScene.lbox): each rail and rung a box out of the face, its front
   // and sides in its picture's colour, lit as a prop
   for (int b = 0; b < v->lboxes; b++) {
     // rails stand 3 out of the bark; a rung is a slim bar between them, off the bark (seen from
     // above, the bark shows between the rungs)
-    bool rung = HD2D_LBOX_RUNG(&v->lbox[b]);
+    bool rung = DIORAMA_LBOX_RUNG(&v->lbox[b]);
     float P = v->lbox[b].p, X0 = v->lbox[b].x0, X1 = v->lbox[b].x1 + 1.0f;
     float Y0 = P - v->lbox[b].r1 - 1, Y1 = P - v->lbox[b].r0, Z0 = P - 0.5f, Z1 = P + 3.5f;
     if (rung) Y0 = Y1 - 1.0f, Z0 = P + 1.4f, Z1 = P + 2.4f;   // (slim: the bark shows between them from above)
@@ -2628,14 +2682,14 @@ static int build_props(const Hd2dScene *v) {
   return (int)need;
 }
 
-// a floor's chests (Hd2dScene.chest), into vbo_chest; returns the vertices
-static int build_chests(const Hd2dScene *v) {
+// a floor's chests (DioramaScene.chest), into vbo_chest; returns the vertices
+static int build_chests(const DioramaScene *v) {
   enum { MOST = 8 * 3000 };
   static float pv[MOST * PROP_VERT];
   int out = 0;
   for (int k = 0; k < v->chests; k++) {
     int n;
-    const Hd2dPropVert *m = hd2d_prop_mesh(hd2d_chest_prop(v->chest[k].open), &n);
+    const DioramaPropVert *m = diorama_prop_mesh(diorama_chest_prop(v->chest[k].open), &n);
     if (out + n > MOST) break;
     chunk_of(v->chest[k].x + 8, v->chest[k].z + 8);
     for (int i = 0; i < n; i++, out++) {
@@ -2650,38 +2704,38 @@ static int build_chests(const Hd2dScene *v) {
   return out;
 }
 
-static bool any_water(const Hd2dScene *v) {
+static bool any_water(const DioramaScene *v) {
   int n = v->w * v->h;
   for (int i = 0; i < n; i++)
-    if (v->rgba[i] >> 24 == HD2D_MAT_WATER) return true;
+    if (v->rgba[i] >> 24 == DIORAMA_MAT_WATER) return true;
   return false;
 }
 
 // tests (app.c --flicker): what the buffers before the composite hold: the bloom's sum, and with
 // DWM_PROBE_FLOAT=1 (the scene in half floats, target_make) how many pixels are past white or no number
-Hd2dProbe hd2d_gl_probe;
+DioramaProbe diorama_gl_probe;
 static void probe(int w, int h) {
   static float *px;
   static int cap;
   if (cap < w * h) px = SDL_realloc(px, sizeof(float) * 4 * (size_t)w * h), cap = w * h;
-  hd2d_gl_probe.bloom = 0, hd2d_gl_probe.over = hd2d_gl_probe.nan = 0;
+  diorama_gl_probe.bloom = 0, diorama_gl_probe.over = diorama_gl_probe.nan = 0;
   if (!px) return;
   glBindFramebuffer(GL_FRAMEBUFFER_, g.quarter[0].fbo);
   glReadPixels(0, 0, g.quarter[0].w, g.quarter[0].h, GL_RGBA_, GL_FLOAT_, px);
-  for (int i = 0; i < g.quarter[0].w * g.quarter[0].h; i++) hd2d_gl_probe.bloom += px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2];
+  for (int i = 0; i < g.quarter[0].w * g.quarter[0].h; i++) diorama_gl_probe.bloom += px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2];
   if (!probe_float()) return;
   glBindFramebuffer(GL_FRAMEBUFFER_, g.scene.fbo);
   glReadPixels(0, 0, w, h, GL_RGBA_, GL_FLOAT_, px);
   for (int i = 0; i < w * h; i++) {
     const float *q = px + i * 4;
-    if (!isfinite(q[0] + q[1] + q[2])) hd2d_gl_probe.nan++;
-    else if (q[0] > 1.001f || q[1] > 1.001f || q[2] > 1.001f || q[0] < -0.001f || q[1] < -0.001f || q[2] < -0.001f) hd2d_gl_probe.over++;
+    if (!isfinite(q[0] + q[1] + q[2])) diorama_gl_probe.nan++;
+    else if (q[0] > 1.001f || q[1] > 1.001f || q[2] > 1.001f || q[0] < -0.001f || q[1] < -0.001f || q[2] < -0.001f) diorama_gl_probe.over++;
   }
 }
 
-// the far scenery (Hd2dScene.far_rgba), over the whole picture: a map row where the ground's row is at the
+// the far scenery (DioramaScene.far_rgba), over the whole picture: a map row where the ground's row is at the
 // view's middle, the same scale across and down
-static void draw_far(const Hd2dScene *v, Mat vp, float fx, float fz) {
+static void draw_far(const DioramaScene *v, Mat vp, float fx, float fz) {
 #define NDC(a, X, Z) ((vp.m[a] * (X) + vp.m[8 + (a)] * (Z) + vp.m[12 + (a)]) / (vp.m[3] * (X) + vp.m[11] * (Z) + vp.m[15]))
   float across = 1 / (NDC(0, fx + 1, fz) - NDC(0, fx, fz)), down = 1 / (NDC(1, fx, fz) - NDC(1, fx, fz + 1));
   float at_x = fx - NDC(0, fx, fz) * across, at_z = fz + NDC(1, fx, fz) * down;
@@ -2763,13 +2817,13 @@ static void fx_uniforms(GLuint_ p, Mat vp, int w, int h) {
   glUniform4fv(glGetUniformLocation(p, "u_fxp"), 4, battle_fx.lp[0]);
   glUniform4fv(glGetUniformLocation(p, "u_fxc"), 4, battle_fx.lc[0]);
 }
-static void fx_draw(const Hd2dScene *v, Mat vp, Vec eye, Vec up, float focus) {
+static void fx_draw(const DioramaScene *v, Mat vp, Vec eye, Vec up, float focus) {
   const GLuint_ pr = g.fx, vao = g.fx_vao, vbo = g.fx_vbo, tex = g.fx_tex;   // (made in init_objects)
   if (!battle_fx.n[0] && !battle_fx.n[1]) return;
   glUseProgram(pr);
   uniform_mat(pr, "u_vp", vp);
   glUniform3f(glGetUniformLocation(pr, "u_eye"), eye.x, eye.y, eye.z);
-  // where the battlers are drawn over the scenery in their way (Hd2dSprite.depth_z), what is done to them is as well:
+  // where the battlers are drawn over the scenery in their way (DioramaSprite.depth_z), what is done to them is as well:
   // else each of them hid the flames and numbers in front of it
   float front = 0;
   for (int b = 0; b < 8; b++)
@@ -2820,7 +2874,7 @@ static void fx_draw(const Hd2dScene *v, Mat vp, Vec eye, Vec up, float focus) {
 // depth. The same picture as drawing them first, to the last sample of a multisampled edge; but bank_fs (five
 // noise calls, twenty sines a pixel) no longer runs under the meadow: on the Thor it and the sky took 9.9 of
 // a 14 ms frame on the farm, three quarters of it for pixels the ground then covered (12-24).
-static void draw_island_sky(const Hd2dScene *v, Mat vp, float fx, int w, int h) {
+static void draw_island_sky(const DioramaScene *v, Mat vp, float fx, int w, int h) {
   glDepthFunc(GL_LEQUAL_);
   glDepthMask(0);
   if (es) glDepthRangef(1, 1);
@@ -2873,7 +2927,7 @@ static void draw_island_sky(const Hd2dScene *v, Mat vp, float fx, int w, int h) 
     glActiveTexture(GL_TEXTURE0_);
     glBindTexture(GL_TEXTURE_2D_, g.bank_tex);
     if (g.bank_version != v->bank_version) {
-      static uint8_t up[HD2D_MAX_W * HD2D_MAX_H * 4];
+      static uint8_t up[DIORAMA_MAX_W * DIORAMA_MAX_H * 4];
       for (int i = 0; i < v->w * v->h; i++) memset(up + i * 4, v->bank[i], 4);
       glTexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA8_, v->w, v->h, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, up);
       tex_params(GL_LINEAR_);
@@ -2905,7 +2959,7 @@ static void draw_island_sky(const Hd2dScene *v, Mat vp, float fx, int w, int h) 
   glDepthFunc(GL_LESS_);
 }
 
-bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
+bool diorama_gl_draw(const DioramaScene *v, int x, int y, int w, int h, int fb_h) {
   if (!usable || w < 16 || h < 16 || v->w <= 0 || v->h <= 0) return false;
   SavedState saved;
   save_state(&saved);
@@ -2913,8 +2967,11 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
   glDisable(GL_BLEND_);
   glPixelStorei(GL_UNPACK_ALIGNMENT_, 4);
   glPixelStorei(GL_UNPACK_ROW_LENGTH_, 0);
+  const bool light_detail = diorama_look.detail == DIORAMA_LIGHT;
+  const int out_w = w, out_h = h;                     // (w, h: the 3D picture's own size from here on)
+  if (light_detail) w = (w * 3 + 3) / 4, h = (h * 3 + 3) / 4;
   bool ok = size_targets(w, h);
-  int nf = 0, nbush = 0, nwet = 0, cast0 = 0, cast1 = 0;   // the foliage cards: bushes, then the small things stood up (Hd2dScene.card)
+  int nf = 0, nbush = 0, nwet = 0, cast0 = 0, cast1 = 0;   // the foliage cards: bushes, then the small things stood up (DioramaScene.card)
   if (ok) {
     // this frame's pictures: the plane's colours, the sprites
     glActiveTexture(GL_TEXTURE0_);
@@ -2937,9 +2994,9 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     {
       // (the sprites' pixels, 256 KB: sent when they changed, not every picture (12-24). Counted over 400
       // pictures: 47 to 86 times, standing, walking and in a battle)
-      static uint32_t sent[HD2D_ATLAS_W * HD2D_ATLAS_H];
+      static uint32_t sent[DIORAMA_ATLAS_W * DIORAMA_ATLAS_H];
       if (!g.atlas_sent || memcmp(sent, v->atlas, sizeof sent)) {
-        glTexSubImage2D(GL_TEXTURE_2D_, 0, 0, 0, HD2D_ATLAS_W, HD2D_ATLAS_H, GL_RGBA_, GL_UNSIGNED_BYTE_, v->atlas);
+        glTexSubImage2D(GL_TEXTURE_2D_, 0, 0, 0, DIORAMA_ATLAS_W, DIORAMA_ATLAS_H, GL_RGBA_, GL_UNSIGNED_BYTE_, v->atlas);
         memcpy(sent, v->atlas, sizeof sent), g.atlas_sent = true;
       }
     }
@@ -2990,7 +3047,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     if (shader_trace()) {
       static GLuint_ last;
       if (last != terrain_one)
-        fprintf(stderr, "hd2d: terrain drawn by: %s%s (oblique %d room %d water %d deep %d backdrop %d sides %d hedge %d moat %d sea %d sky %d warm %d plain %d lobed %d cave %d flag %d)\n",
+        fprintf(stderr, "diorama: terrain drawn by: %s%s (oblique %d room %d water %d deep %d backdrop %d sides %d hedge %d moat %d sea %d sky %d warm %d plain %d lobed %d cave %d flag %d)\n",
                 terrain_one != g.terrain ? TERRAIN_KINDS[kind].name : "the whole shader", kind >= 0 && terrain_one == g.terrain ? ", its kind isn't ready" : "",
                 v->oblique ? v->leaf_x >= 0 ? 2 : 1 : 0, v->room, g.wet, g.deep, g.far_cells, v->side_pats > 0, v->hangs, v->moat != 0, v->sea, v->sky_x >= 0 || v->sky_h > 0, v->warm, v->plain, v->lobed,
                 v->wall_rows != 0, v->mark_on);
@@ -2999,17 +3056,17 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     GLuint_ plane_vao = crumbling ? g.vao_split : g.vao_terrain;
     int plane_indices = crumbling ? g.split_indices : g.indices;
     // sprite cards: foot (x, z), offset (dx, dy), uv
-    static float sv[HD2D_SPRITES_MAX * 6 * SPRITE_FLOATS];
+    static float sv[DIORAMA_SPRITES_MAX * 6 * SPRITE_FLOATS];
     int ns = 0;
     for (int i = 0; i < v->sprites; i++) {
-      const Hd2dSprite *s = &v->sprite[i];
+      const DioramaSprite *s = &v->sprite[i];
       if (s->alpha <= 0.01f) continue;
       float x0 = s->x, z = s->flat > 0 ? s->z : s->z + 0.5f, b = s->lift, t = s->lift + s->h, fl = s->flash, al = s->alpha, nr = s->depth_z;
       float lx = s->leaf_x >= 0 ? s->leaf_x + 1 : 0, lz = s->leaf_x >= 0 ? s->leaf_z + 1 : 0, lh = s->leaf_h, lr = s->leaf_row;
       float rz = s->refl_dz > 0 ? s->refl_dz - 0.5f : -1;   // the card's z is half a pixel into its row; -1 none
       if (s->refl_dz > 0 && rz <= 0) rz = 0.01f;
       float fz = s->flat, ry = s->rise, bh = s->behind ? 8 : 0;
-      const float pu = 0.5f / HD2D_ATLAS_W, pv = 0.5f / HD2D_ATLAS_H;
+      const float pu = 0.5f / DIORAMA_ATLAS_W, pv = 0.5f / DIORAMA_ATLAS_H;
       const float cell[4] = {fminf(s->u0, s->u1) + pu, fminf(s->v0, s->v1) + pv, fmaxf(s->u0, s->u1) - pu, fmaxf(s->v0, s->v1) - pv};
       float c[4][SPRITE_FLOATS] = {{x0, z, 0, b, s->u0, s->v1, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh}, {x0, z, s->w, b, s->u1, s->v1, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh},
                                    {x0, z, s->w, t, s->u1, s->v0, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh}, {x0, z, 0, t, s->u0, s->v0, fl, al, nr, lx, lz, lh, lr, rz, fz, ry, bh}};
@@ -3032,7 +3089,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       glTexSubImage2D(GL_TEXTURE_2D_, 0, 0, 0, v->w, v->h, GL_RGBA_, GL_UNSIGNED_BYTE_, v->foliage_rgba);
       g.foliage_version = v->foliage_version;
     }
-    static float fv[HD2D_FOLIAGE_MAX * 6 * 10];
+    static float fv[DIORAMA_FOLIAGE_MAX * 6 * 10];
     nf = 0;
     float f_alpha = v->crumble > 0 ? 1 - v->crumble * 4 : 1;
     // a bush shakes as the player walks through it and settles when they stop
@@ -3053,18 +3110,18 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       for (int k = 0; k < 6; k++) memcpy(&fv[(nf * 6 + k) * 10], c[order[k]], sizeof c[0]);
       nf++;
     }
-    // the small things stood up (Hd2dScene.card), after the bushes: they face the camera as the
+    // the small things stood up (DioramaScene.card), after the bushes: they face the camera as the
     // figures do, standing a little behind their foot, and write depth (a figure behind one is hidden)
     nbush = nf;
     // (in an order that serves two passes: those at the water's edge first, only they are mirrored in it
     // (26's and 29's flames, a swirl or two tiles of floor off, lay in the pools as red ghosts), and those
     // that cast a shadow together: wet without, wet with, dry with, dry without; 12-22, round 20)
     nwet = cast0 = cast1 = nf;
-    for (int q = 0; q < 4 * v->cards && f_alpha > 0.01f && nf < HD2D_FOLIAGE_MAX; q++) {
+    for (int q = 0; q < 4 * v->cards && f_alpha > 0.01f && nf < DIORAMA_FOLIAGE_MAX; q++) {
       int i = q % v->cards, part = q / v->cards, mid = (v->card[i].x0 + v->card[i].x1) / 2;
       if (i == 0 && part == 1) cast0 = cast1 = nf;
       bool wet = !v->room, casts = !v->card[i].no_shadow;
-      for (int r = v->card[i].z; r < v->card[i].z + 10 && r < v->h && !wet; r++) wet = v->rgba[r * v->w + mid] >> 24 == HD2D_MAT_WATER;
+      for (int r = v->card[i].z; r < v->card[i].z + 10 && r < v->h && !wet; r++) wet = v->rgba[r * v->w + mid] >> 24 == DIORAMA_MAT_WATER;
       if (part != (wet ? casts : casts ? 2 : 3)) continue;
       float x0 = v->card[i].x0, cw = v->card[i].x1 - v->card[i].x0, zf = v->card[i].z, ch = v->card[i].h, z = zf - 2 - v->card[i].back;
       float u0 = x0 / v->w, u1 = (x0 + cw) / v->w, v0 = (zf - ch) / v->h, v1 = zf / v->h, r = v->card[i].rise + floor_up(v, (int)x0, (int)zf - 1);
@@ -3089,7 +3146,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       }
       // (a pillar with rows left out: two pieces, the part over them moved down)
       float gap = v->card[i].cut_n, y1 = gap > 0 ? ch - v->card[i].cut_y - gap : 0;
-      for (int half = gap > 0 ? 0 : 1; half < 2 && nf < HD2D_FOLIAGE_MAX; half++) {
+      for (int half = gap > 0 ? 0 : 1; half < 2 && nf < DIORAMA_FOLIAGE_MAX; half++) {
         float yb = half ? y1 : 0, yt = half ? ch - gap : y1, vb = half ? v1 - (y1 > 0 ? y1 + gap : 0) / v->h : v1, vt = half ? v0 : v1 - y1 / v->h;
         float c[4][10] = {{x0, z, 0, yb, u0, vb, 0, f_alpha, r, deep}, {x0, z, cw, yb, u1, vb, 0, f_alpha, r, deep},
                          {x0, z, cw, yt, u1, vt, 0, f_alpha, r, deep}, {x0, z, 0, yt, u0, vt, 0, f_alpha, r, deep}};
@@ -3107,30 +3164,43 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     // the map where the map is bigger than the view
     float bt = fminf(fmaxf(v->battle, 0), 1);
     bt = bt * bt * (3 - 2 * bt);
-    float aspect = (float)w / h, fov = (v->oblique && v->battle <= 0 ? 16 : CAM_FOV_DEG) * 3.14159265f / 180;   // an oblique map's tall trunk: a longer lens, so it stands upright to the picture's edges
+    float aspect = (float)out_w / out_h, fov = (v->oblique && v->battle <= 0 ? 16 : CAM_FOV_DEG) * 3.14159265f / 180;   // an oblique map's tall trunk: a longer lens, so it stands upright to the picture's edges
     float pitch = (CAM_PITCH_DEG + (BATTLE_PITCH_DEG - CAM_PITCH_DEG) * bt) * 3.14159265f / 180;
-    // test views (DWM_HD2D_VIEW=PITCH,YAW[,ZOOM]: degrees down, degrees round from the front, how
+    // test views (DWM_DIORAMA_VIEW=PITCH,YAW[,ZOOM]: degrees down, degrees round from the front, how
     // much more ground; e.g. 0,90 from the side, 89,0 from above): no blur, no clouds, every pixel
     // where the levels put it, so a step in a cliff can't hide
     static int view_set = -1;
     static float view_pitch, view_yaw, view_zoom = 1;
     if (view_set < 0) {
-      const char *e = getenv("DWM_HD2D_VIEW");
+      const char *e = getenv("DWM_DIORAMA_VIEW");
       view_set = e && sscanf(e, "%f,%f,%f", &view_pitch, &view_yaw, &view_zoom) >= 2;
       if (view_zoom <= 0) view_zoom = 1;
     }
     if (view_set) pitch = view_pitch * 3.14159265f / 180;
     float span = 124.0f * aspect;
     if (span < 150) span = 150;
+    // the player's Camera distance: how much more of the map across; it goes to a battle's one distance as the camera does
+    // (the battle is staged, its boxes and sight lines laid out, for that one: from nearer the boxes came over the
+    // monsters), Near steps back while a scene is played (the people at the screen's edge are in it), and none of it
+    // goes into a test view
+    float away = view_set ? 1 : diorama_look.distance == DIORAMA_NEAR ? 0.8f + 0.2f * v->staged : diorama_look.distance == DIORAMA_FAR ? 1.3f : 1;
     span *= 1 - (1 - BATTLE_SPAN) * bt;
+    span *= away + (1 - away) * bt;
     float depth = span / aspect / sinf(pitch);       // the ground the picture's height covers, roughly
     float fx = v->focus_x, fz = v->focus_z;
     {
       // the field's view keeps to the map; on the way into a battle and out of it less and less (it went by where the
       // player stood until the battle's camera was all gone, then jumped: seen after every match in 5d and 52, round 23)
-      float s0 = fmaxf(124.0f * aspect, 150), d0 = view_set ? depth : s0 / aspect / sinf(CAM_PITCH_DEG * 3.14159265f / 180);
-      float kx = v->w > s0 ? fminf(fmaxf(fx, s0 * 0.5f), v->w - s0 * 0.5f) : v->w * 0.5f;
-      float kz = v->h > d0 ? fminf(fmaxf(fz, d0 * 0.5f - 8), v->h - d0 * 0.5f + 12) : v->h * 0.5f;
+      // (Near steps back for a scene: from where it keeps at Near to where it keeps at Standard, evenly. Worked out for
+      // each step on its way, the picture jumped where a map began to be seen whole: 3d, 12-30)
+      bool near_ = !view_set && diorama_look.distance == DIORAMA_NEAR;
+      float kx = fx, kz = fz;
+      for (int k = 0; k < (near_ && v->staged > 0 ? 2 : 1); k++) {
+        float s0 = fmaxf(124.0f * aspect, 150) * (near_ ? k ? 1 : 0.8f : away), d0 = view_set ? depth : s0 / aspect / sinf(CAM_PITCH_DEG * 3.14159265f / 180);
+        float x = v->w > s0 ? fminf(fmaxf(fx, s0 * 0.5f), v->w - s0 * 0.5f) : v->w * 0.5f;
+        float z = v->h > d0 ? fminf(fmaxf(fz, d0 * 0.5f - 8), v->h - d0 * 0.5f + 12) : v->h * 0.5f;
+        kx = k ? kx + (x - kx) * v->staged : x, kz = k ? kz + (z - kz) * v->staged : z;
+      }
       if (v->battle <= 0) fx = kx, fz = kz;
       else fx = kx + (fx - kx) * bt, fz = kz + (fz - kz) * bt;
     }
@@ -3153,15 +3223,15 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       if (tall) {
         fov = lens + (fov - lens) * bt;
         dist_ = span * 0.5f / (tanf(fov / 2) * aspect) * (1 + (back - 1) * (1 - bt)), fz += down * (1 - bt);
-        // (with a message up the picture goes up, who talks over its window: hd2d.h talk)
+        // (with a message up the picture goes up, who talks over its window: diorama.h talk)
         fz += 17 * v->talk * v->talk * (3 - 2 * v->talk) * (1 - bt);
       }
     }
     // (a shaft up out of a room, 18's well: the longer lens too, or it opened out towards its top)
     if (v->shaft && !view_set) fov = TALL_FOV_DEG * 3.14159265f / 180 + (fov - TALL_FOV_DEG * 3.14159265f / 180) * bt, dist_ = span * 0.5f / (tanf(fov / 2) * aspect);
-    float fy = v->battle <= 0 ? (float)hd2d_lift_at(v, fx, fz) : v->battle_y;   // an oblique map: the ledge's height
+    float fy = v->battle <= 0 ? (float)diorama_lift_at(v, fx, fz) : v->battle_y;   // an oblique map: the ledge's height
     // (a room's upper floor: as high as where it looks, or as the battle)
-    float fl = v->upper ? hd2d_floor_view(v, fz) * (1 - bt) + hd2d_floor_at(v, v->player_x, v->player_z) * bt : 0;
+    float fl = v->upper ? diorama_floor_view(v, fz) * (1 - bt) + diorama_floor_at(v, v->player_x, v->player_z) * bt : 0;
     Vec target = {fx, fy + fl + 9 * bt, fz + fy - 2 + 9 * bt};   // in a battle: the party up the picture, room under it for its boxes
     if (v->battle > 0) {   // an effect: nearer, towards it, shaken
       dist_ *= 1 - (1 - battle_fx.zoom) * bt;
@@ -3191,7 +3261,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     // The box keeps one size (not cut at the map's edges) and the light looks at a fixed point, so
     // moving the camera only slides the box; below it slides in whole shadow-map texels. A box that
     // followed the camera smoothly (or shrank at an edge) sampled the shadows on a new grid each
-    // frame the player walked: their edges shimmered (the flicker the user saw in HD-2D, 12-20).
+    // frame the player walked: their edges shimmered (the flicker the user saw in Diorama, 12-20).
     float x0 = fx - rx, x1 = fx + rx, z0 = fz - rz, z1 = fz + rz;
     // (an oblique map's ground at a height y lies y further on: the box goes with the view's height)
     float ylo = (float)BASE, yhi = 32.0f;
@@ -3214,6 +3284,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     Mat light = mmul(ortho(lo[0], hi[0], lo[1], hi[1], -hi[2] - 1, -lo[2] + 1), lview);
 
     // 1. the shadow map
+    time_pass(T_SHADOW);
     glBindFramebuffer(GL_FRAMEBUFFER_, g.shadow_fbo);
     glViewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
     glEnable(GL_DEPTH_TEST_);
@@ -3291,8 +3362,8 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     }
     float shadow_texel = 1.0f / SHADOW_SIZE;
     // linear depth of the player's feet, for the focus
-    float py = v->battle > 0 && v->battle_y > 0 ? v->battle_y : (float)hd2d_lift_at(v, v->player_x, v->player_z);
-    Vec player_view = transform(view, (Vec){v->player_x, py + hd2d_floor_at(v, v->player_x, v->player_z), (v->battle > 0 ? v->player_z : v->sharp_z) + py});
+    float py = v->battle > 0 && v->battle_y > 0 ? v->battle_y : (float)diorama_lift_at(v, v->player_x, v->player_z);
+    Vec player_view = transform(view, (Vec){v->player_x, py + diorama_floor_at(v, v->player_x, v->player_z), (v->battle > 0 ? v->player_z : v->sharp_z) + py});
     float focus = (-player_view.z - n) / (f - n);
     // eased, so the focus glides (into a scroll it moves from Link to the picture's middle);
     // after a stretch of flat frames it starts where it is
@@ -3302,8 +3373,9 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     eased = now_ms - last_ms > 250 ? focus : eased + (focus - eased) * 0.12f;
     last_ms = now_ms;
     focus = eased;
-    bool reflect = g.has_water && v->crumble <= 0;
+    bool reflect = g.has_water && v->crumble <= 0 && !light_detail;
     for (int mirror = reflect ? 1 : 0; mirror >= 0; mirror--) {
+    time_pass(mirror ? T_MIRROR : T_SCENE);
     if (mirror) {
       glBindFramebuffer(GL_FRAMEBUFFER_, g.refl.fbo);
       glViewport(0, 0, g.refl.w, g.refl.h);
@@ -3366,7 +3438,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
         glUniform1f(glGetUniformLocation(p, "u_lobed"), v->lobed && !crumbling), glUniform1f(glGetUniformLocation(p, "u_warm"), v->warm), glUniform1f(glGetUniformLocation(p, "u_shaft"), v->shaft ? v->shaft + 16.0f : 0);
         glUniform2f(glGetUniformLocation(p, "u_under"), v->hangs || v->moat ? (float)v->hang_x : -1, (float)v->hang_z);
         if (v->side_pats > 0) {
-          float sp[HD2D_SIDE_PATS][4];
+          float sp[DIORAMA_SIDE_PATS][4];
           for (int k = 0; k < v->side_pats; k++) {
             sp[k][0] = v->side_pat[k].x, sp[k][1] = v->side_pat[k].z, sp[k][2] = v->side_pat[k].w;
             sp[k][3] = v->side_pat[k].facade ? -v->side_pat[k].h : v->side_pat[k].h;
@@ -3380,7 +3452,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
           if (v->oblique && v->h >= 16)
             for (int x = 0, run = 0; x <= v->w; x++) {
               bool ok = x < v->w;
-              for (int r = v->h - 16; ok && r < v->h; r++) ok = v->rgba[r * v->w + x] >> 24 == HD2D_MAT_PLAIN;
+              for (int r = v->h - 16; ok && r < v->h; r++) ok = v->rgba[r * v->w + x] >> 24 == DIORAMA_MAT_PLAIN;
               if (ok) run++;
               else { if (run > bw) bw = run, bx = x - run; run = 0; }
             }
@@ -3546,7 +3618,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     // the clouds: puffs drifting across each cloud's rows, a plane in front of all the picture
     // has there (as the game draws them over the bark and the sky), blended, writing no depth
     // (an island's are the bank behind it)
-    if (v->clouds > 0 && !v->sky_rows && g.cloud && !getenv("DWM_HD2D_VIEW")) {
+    if (v->clouds > 0 && !v->sky_rows && g.cloud && !getenv("DWM_DIORAMA_VIEW")) {
       enum { PUFFS = 2 };
       static float cv[64 * PUFFS * 6 * 6];
       int nc = 0;
@@ -3556,8 +3628,8 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
         // they drift only through the open sky of their rows (never over the trunk, a sign or a deck)
         int rz = (int)row, xa = (int)x0, xb = (int)x1;
         if (rz >= 0 && rz < v->h) {
-          while (xa > 0 && v->rgba[rz * v->w + xa - 1] >> 24 == HD2D_MAT_SKY) xa--;
-          while (xb < v->w && v->rgba[rz * v->w + xb] >> 24 == HD2D_MAT_SKY) xb++;
+          while (xa > 0 && v->rgba[rz * v->w + xa - 1] >> 24 == DIORAMA_MAT_SKY) xa--;
+          while (xb < v->w && v->rgba[rz * v->w + xb] >> 24 == DIORAMA_MAT_SKY) xb++;
         }
         if (cw > (float)(xb - xa)) cw = (float)(xb - xa);
         if (cw < 8) continue;
@@ -3576,7 +3648,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
           // just in front of the face (the least far forward of what is at its rows), so a ledge or a
           // figure in front of the cliff hides it
           float front = 1e9f;
-          for (float x = cx - hw; x <= cx + hw; x += 4) front = fminf(front, row + hd2d_lift_at(v, x, row));
+          for (float x = cx - hw; x <= cx + hw; x += 4) front = fminf(front, row + diorama_lift_at(v, x, row));
           front += 3;
           if (v->leaf_x >= 0) front = row - 64;   // an island's clouds: far below it
           Vec c = {cx, front - row + dy, front};
@@ -3596,7 +3668,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       uniform_mat(g.cloud, "u_vp", vp);
       glUniform1f(glGetUniformLocation(g.cloud, "u_time"), v->time);
       {
-        float py = v->battle > 0 && v->battle_y > 0 ? v->battle_y : (float)hd2d_lift_at(v, v->player_x, v->player_z);
+        float py = v->battle > 0 && v->battle_y > 0 ? v->battle_y : (float)diorama_lift_at(v, v->player_x, v->player_z);
         Vec pw = {v->player_x, py + 10, v->player_z + py}, pc = transform(vp, pw);
         float cw_ = vp.m[3] * pw.x + vp.m[7] * pw.y + vp.m[11] * pw.z + vp.m[15];
         if (fabsf(cw_) < 1e-4f) cw_ = 1e-4f;
@@ -3619,6 +3691,7 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     if (v->battle > 0) fx_draw(v, vp, eye, up_cam, focus);
     glBindVertexArray(g.vao_empty);
     glDisable(GL_DEPTH_TEST_);
+    time_pass(T_RESOLVE);
     // (the scene's depth is done with before its samples are put together: said while the scene is still the
     // buffer drawn to, so no tile's depth is copied out; its colour samples after they are)
     unwanted(GL_FRAMEBUFFER_, GL_DEPTH_ATTACHMENT_);
@@ -3628,22 +3701,37 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT_, GL_NEAREST_);
     unwanted(GL_READ_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_);
 
+    time_pass(T_BLUR);
     // 3. a blurred copy at half size (the depth of field), a brighter-parts one at a quarter (bloom)
     glUseProgram(g.down);
     glUniform1f(glGetUniformLocation(g.down, "u_threshold"), 0.0f);
     glUniform2f(glGetUniformLocation(g.down, "u_texel"), 1.0f / w, 1.0f / h);
     post_pass(g.down, &g.half[0], g.scene.tex);
-    for (int it = 0; it < 2; it++) {
+    const bool sharp = diorama_look.blur == DIORAMA_BLUR_OFF;
+    for (int it = 0; it < 2 && !sharp; it++) {
       glUseProgram(g.blur);
       glUniform2f(glGetUniformLocation(g.blur, "u_step"), 1.0f / g.half[0].w, 0);
       post_pass(g.blur, &g.half[1], g.half[0].tex);
       glUniform2f(glGetUniformLocation(g.blur, "u_step"), 0, 1.0f / g.half[0].h);
       post_pass(g.blur, &g.half[0], g.half[1].tex);
     }
+    time_pass(T_BLOOM);
     glUseProgram(g.down);
-    glUniform1f(glGetUniformLocation(g.down, "u_threshold"), 0.82f);
     glUniform2f(glGetUniformLocation(g.down, "u_texel"), 1.0f / g.half[0].w, 1.0f / g.half[0].h);
-    post_pass(g.down, &g.quarter[0], g.half[0].tex);
+    if (sharp) {
+      // no blurred copy: what the bloom is made from is blurred as much at the bloom's own size, a quarter of
+      // the work (made from the sharp picture, bright dots came through and the whole picture was lighter)
+      post_pass(g.down, &g.quarter[1], g.half[0].tex);
+      glUseProgram(g.blur);
+      glUniform2f(glGetUniformLocation(g.blur, "u_step"), 0.707f / g.quarter[0].w, 0);
+      post_pass(g.blur, &g.quarter[0], g.quarter[1].tex);
+      glUniform2f(glGetUniformLocation(g.blur, "u_step"), 0, 0.707f / g.quarter[0].h);
+      post_pass(g.blur, &g.quarter[1], g.quarter[0].tex);
+      glUseProgram(g.down);
+      glUniform2f(glGetUniformLocation(g.down, "u_texel"), 0, 0);
+    }
+    glUniform1f(glGetUniformLocation(g.down, "u_threshold"), 0.82f);
+    post_pass(g.down, &g.quarter[0], sharp ? g.quarter[1].tex : g.half[0].tex);
     for (int it = 0; it < 2; it++) {
       glUseProgram(g.blur);
       glUniform2f(glGetUniformLocation(g.blur, "u_step"), 1.5f / g.quarter[0].w, 0);
@@ -3666,22 +3754,32 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
       sun_u = sx, sun_v = sy;
     }
     // the glare off the bloom: its shafts towards the sun and its ghosts, at the bloom's size
+    time_pass(T_GLARE);
     glUseProgram(g.glare);
     glUniform2f(glGetUniformLocation(g.glare, "u_sun_uv"), sun_u, sun_v);
-    post_pass(g.glare, &g.shine, g.quarter[0].tex);
+    if (!light_detail) post_pass(g.glare, &g.shine, g.quarter[0].tex);
+    else {                                            // (none: a black picture to add)
+      glBindFramebuffer(GL_FRAMEBUFFER_, g.shine.fbo);
+      glViewport(0, 0, g.shine.w, g.shine.h);
+      glClearColor(0, 0, 0, 1);
+      glClear(GL_COLOR_BUFFER_BIT_);
+    }
 
-    if (hd2d_gl_probe.on) probe(w, h);
+    if (diorama_gl_probe.on) probe(w, h);
 
+    time_pass(T_TOGETHER);
     // 4. together, into the game's rectangle
     glBindFramebuffer(GL_FRAMEBUFFER_, (GLuint_)saved.fb_draw);
-    glViewport(x, fb_h - y - h, w, h);
+    glViewport(x, fb_h - y - out_h, out_w, out_h);
     glUseProgram(g.composite);
     glUniform1i(glGetUniformLocation(g.composite, "u_scene"), 0);
     glUniform1i(glGetUniformLocation(g.composite, "u_blur"), 1);
     glUniform1i(glGetUniformLocation(g.composite, "u_bloom"), 2);
     glUniform1i(glGetUniformLocation(g.composite, "u_glare_tex"), 3);
     glUniform1f(glGetUniformLocation(g.composite, "u_focus"), focus);
-    glUniform1f(glGetUniformLocation(g.composite, "u_focus_range"), getenv("DWM_HD2D_VIEW") ? 100.0f : (v->oblique || tall) && v->battle <= 0 ? 0.3f : 0.11f + 0.12f * bt);   // both lines of a battle sharp; an oblique map's tall trunk sharp, its backdrop not; a building too
+    // (Soft: half as much of the blurred copy)
+    glUniform1f(glGetUniformLocation(g.composite, "u_most"), diorama_look.blur == DIORAMA_BLUR_FULL ? 1.0f : diorama_look.blur == DIORAMA_BLUR_SOFT ? 0.5f : 0.0f);
+    glUniform1f(glGetUniformLocation(g.composite, "u_focus_range"), getenv("DWM_DIORAMA_VIEW") ? 100.0f : (v->oblique || tall) && v->battle <= 0 ? 0.3f : 0.11f + 0.12f * bt);   // both lines of a battle sharp; an oblique map's tall trunk sharp, its backdrop not; a building too
     glUniform1f(glGetUniformLocation(g.composite, "u_bloom_amount"), v->endless ? 0.14f : (v->dark ? 0.5f : 0.4f) * (v->glow > 0 ? v->glow : 1) *
                 (v->oblique && (v->moat || v->far_w) ? 0.45f : 1));   // (4a, 4b, 44: one pale platform in the dark, washed out to white; round 23)
     glUniform2f(glGetUniformLocation(g.composite, "u_sun_uv"), sun_u, sun_v);
@@ -3702,17 +3800,18 @@ bool hd2d_gl_draw(const Hd2dScene *v, int x, int y, int w, int h, int fb_h) {
     glActiveTexture(GL_TEXTURE0_ + 3);
     glBindTexture(GL_TEXTURE_2D_, g.shine.tex);
     glDrawArrays(GL_TRIANGLES_, 0, 3);
+    time_pass(-1);
   }
   GLenum_ err = glGetError();
   restore_state(&saved);
   if (err != GL_NO_ERROR_) {
     static int reported;
-    if (reported++ < 5) fprintf(stderr, "hd2d: GL error 0x%x\n", err);
+    if (reported++ < 5) fprintf(stderr, "diorama: GL error 0x%x\n", err);
   }
   return ok;
 }
 
-void hd2d_gl_shutdown(void) {
+void diorama_gl_shutdown(void) {
   if (!usable) return;
   GLuint_ progs[] = {g.terrain, g.sprite, g.depth_terrain, g.depth_sprite, g.down, g.blur, g.composite, g.glare, g.mound, g.prop, g.depth_prop, g.cloud, g.bank, g.far, g.sky,
                      g.kind[0].prog, g.kind[1].prog, g.kind[2].prog, g.kind[3].prog, g.kind[4].prog, g.kind[5].prog};

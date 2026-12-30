@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WALL = 24.0        # the wall's front (z from the picture's top)
 CX = 8.0           # the torch's middle
 SEG = 14
-FLAME, GLOW, FACE = 1, 2, 3        # hd2d.h HD2D_PROP_*
+FLAME, GLOW, FACE = 1, 2, 3        # diorama.h DIORAMA_PROP_*
 WARM = (FACE, 6, 7, 8)             # a wall in a fire's light, by how much
 # pixels of the picture: its black, red and orange (the embers')
 BLACK, RED, ORANGE = (6, 21 - 8), (5, 22 - 8), (1, 21 - 8)

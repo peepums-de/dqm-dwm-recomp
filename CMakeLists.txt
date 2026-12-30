@@ -58,7 +58,7 @@ set(DWM_CORE_OPT "-O2" CACHE STRING "Optimisation flags of the engine")
 separate_arguments(DWM_CORE_OPT_LIST NATIVE_COMMAND "${DWM_CORE_OPT}")
 target_compile_options(dwmcore PRIVATE ${DWM_CORE_OPT_LIST})
 
-add_library(dwmutil STATIC src/app/png.c src/app/archive.c src/app/avatar.c src/app/rewind.c src/app/panel_data.c src/app/profile.c src/hd2d/hd2d_scene.c src/hd2d/battle_fx.c src/hd2d/battle_ahead.c src/hd2d/world.c)
+add_library(dwmutil STATIC src/app/png.c src/app/archive.c src/app/avatar.c src/app/rewind.c src/app/panel_data.c src/app/profile.c src/diorama/diorama_scene.c src/diorama/battle_fx.c src/diorama/battle_ahead.c src/diorama/world.c)
 target_include_directories(dwmutil PUBLIC src)
 target_link_libraries(dwmutil PUBLIC dwmcore)
 
@@ -106,7 +106,7 @@ endif()
 
 if(ANDROID)
   enable_language(CXX)          # SDL's Android HIDAPI is C++
-  add_library(main SHARED src/app/app.c src/hd2d/hd2d_gl.c)
+  add_library(main SHARED src/app/app.c src/diorama/diorama_gl.c)
   target_link_libraries(main dwmra dwmcore dwmutil SDL3::SDL3-static android log)
   # Calls between the library's own functions go straight to them, not through the PLT (a shared
   # library's default, so that another library could replace them: nothing does). The interpreter
@@ -119,7 +119,7 @@ else()
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS android/app/build.gradle.kts)
   file(STRINGS android/app/build.gradle.kts DWM_VERSION_LINE REGEX "versionName = ")
   string(REGEX REPLACE ".*\"([^\"]+)\".*" "\\1" DWM_VERSION "${DWM_VERSION_LINE}")
-  add_executable(dwm-thor WIN32 src/app/app.c src/hd2d/hd2d_gl.c)
+  add_executable(dwm-thor WIN32 src/app/app.c src/diorama/diorama_gl.c)
   # Only for tools/check_update.py: a program that asks a test server on this machine for updates, and one that says
   # it is another version. Never for a release.
   option(DWM_UPDATE_TEST "The updater's test build" OFF)

@@ -6,7 +6,7 @@
 import math
 import propmesh
 
-PITCH = math.radians(56)     # the game camera (hd2d_gl.c CAM_PITCH_DEG)
+PITCH = math.radians(56)     # the game camera (diorama_gl.c CAM_PITCH_DEG)
 SIN, COS = math.sin(PITCH), math.cos(PITCH)
 R = 8.0
 CY = 7.0                     # its middle's height: a little of the ball is in the ground

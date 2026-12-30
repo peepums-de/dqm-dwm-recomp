@@ -2,8 +2,8 @@
 # (12-22, round 19): discs of 1 px cubes. Seen from the game camera the egg has the outline the game draws
 # it with, so it is taller than its picture (the camera looks well down on it): each disc is the widest that
 # stays inside the drawn outline from there. The picture is laid on along the camera's line of sight; the
-# back mirrors the front. The black outline is a shell round it that only shows past its edge (hd2d.h
-# HD2D_PROP_RIM), a pixel wide from anywhere: painted on, it was a wide black band seen from above.
+# back mirrors the front. The black outline is a shell round it that only shows past its edge (diorama.h
+# DIORAMA_PROP_RIM), a pixel wide from anywhere: painted on, it was a wide black band seen from above.
 # The ground is plain sand: the orange the game has under the eggs and down the pool's edge is only their
 # palette's (it looked like bits of egg left on the floor; round 20).
 # Run this, then tiles.py header.
@@ -11,7 +11,7 @@
 import math
 import propmesh
 
-PITCH = math.radians(56)     # the game camera (hd2d_gl.c CAM_PITCH_DEG)
+PITCH = math.radians(56)     # the game camera (diorama_gl.c CAM_PITCH_DEG)
 SIN, COS = math.sin(PITCH), math.cos(PITCH)
 # the egg inside its black outline, rows 1-13: half its width (made even about column 8)
 HALF = [None, 1, 2, 3, 4, 4, 5, 5, 5, 5, 5, 4, 4, 3]

@@ -8,7 +8,7 @@
 import math
 import propmesh
 
-OPEN = 10                    # hd2d.h HD2D_PROP_OPEN
+OPEN = 10                    # diorama.h DIORAMA_PROP_OPEN
 W, H = 128, 120              # the roots' picture: from the map's column 24, row 8
 CX = 64.0                    # the hollow's middle
 BACK = 56.0                  # its foot behind the throne
@@ -79,7 +79,7 @@ ROWS = 10                                                  # the seat's height i
 LOW, TALL = 1.0, 2.0                                       # a row's height in front, and of the back's above the seat
 SEAT = 10                                                  # the seat's height (ROWS * LOW)
 BACK0, BACK1, FRONT = 11, 13, 20                           # its back, from here to here; the seat's front
-SHADE = 13                                                 # hd2d.h HD2D_PROP_SHADE
+SHADE = 13                                                 # diorama.h DIORAMA_PROP_SHADE
 BLACK = (9, 16)
 CREAM, LILAC, BLUE = (15, 9), (1, 7), (0, 7)
 

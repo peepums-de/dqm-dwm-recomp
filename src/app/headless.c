@@ -18,8 +18,8 @@
 // (registers, clocks, PPU and APU state, both pictures, every bank) and a hash of the sound samples
 // that frame made, then one line for the whole run: two cores are the same if their logs are.
 #include "app/panel_data.h"
-#include "hd2d/hd2d.h"
-#include "hd2d/world.h"
+#include "diorama/diorama.h"
+#include "diorama/world.h"
 #include "app/assist.h"
 #include "app/profile.h"
 #include "core/gb.h"
@@ -94,49 +94,49 @@ static uint64_t fnv64(const void *p, size_t n, uint64_t h) {
   return fnv(b + i, n - i, h);
 }
 
-// --hd2d-dump FRAME:PREFIX: HD-2D mode's scene at that frame as pictures: PREFIX_colour.png (the
+// --diorama-dump FRAME:PREFIX: Diorama mode's scene at that frame as pictures: PREFIX_colour.png (the
 // map's colours), PREFIX_height.png (grey by height, red where there is nothing) and PREFIX_ui.png
 // (what stays flat over it)
-static void hd2d_colour(uint16_t c, uint8_t out[3]) {
+static void diorama_colour(uint16_t c, uint8_t out[3]) {
   int r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
   out[0] = (uint8_t)(r << 3 | r >> 2), out[1] = (uint8_t)(g << 3 | g >> 2), out[2] = (uint8_t)(b << 3 | b >> 2);
 }
 
-// one scene for --hd2d-every and --hd2d-dump: the scene keeps what it built (and its caches are
+// one scene for --diorama-every and --diorama-dump: the scene keeps what it built (and its caches are
 // shared), so a dump after every-frame builds shows what the app would show
-static Hd2dScene hd2d_view;
+static DioramaScene diorama_view;
 
-static void hd2d_dump(GB *gb, const char *prefix) {
-  Hd2dScene *vp = &hd2d_view;
+static void diorama_dump(GB *gb, const char *prefix) {
+  DioramaScene *vp = &diorama_view;
 #define v (*vp)
   uint64_t before = gb->mcycles;
   v.hide_status = getenv("HEADLESS_HIDE_STATUS") != NULL;   // as with the app's party cards on
-  if (!hd2d_scene_build(&v, gb, hd2d_colour)) { fprintf(stderr, "hd2d: not a field frame\n"); return; }
-  if (gb->mcycles != before) fprintf(stderr, "hd2d: the machine was not put back\n");
+  if (!diorama_scene_build(&v, gb, diorama_colour)) { fprintf(stderr, "diorama: not a field frame\n"); return; }
+  if (gb->mcycles != before) fprintf(stderr, "diorama: the machine was not put back\n");
   // HEADLESS_TILES=PATH: the map's screens, tileset and video memory (tools/tiles)
   const char *tiles = getenv("HEADLESS_TILES");
-  if (tiles && !hd2d_scene_tiles_dump(&v, gb, tiles)) fprintf(stderr, "hd2d: no tiles dump\n");
+  if (tiles && !diorama_scene_tiles_dump(&v, gb, tiles)) fprintf(stderr, "diorama: no tiles dump\n");
   // HEADLESS_DESCRIBE=x,z (map pixels): what a flag report would say about that block
   const char *at = getenv("HEADLESS_DESCRIBE");
   int dx, dz;
   if (at && sscanf(at, "%d,%d", &dx, &dz) == 2) {
     static char text[8192];
-    hd2d_scene_describe(&v, dx, dz, text, sizeof text);
+    diorama_scene_describe(&v, dx, dz, text, sizeof text);
     fputs(text, stdout);
   }
-  static uint8_t rgb[HD2D_MAX_W * HD2D_MAX_H * 3];
+  static uint8_t rgb[DIORAMA_MAX_W * DIORAMA_MAX_H * 3];
   char path[1024];
   for (int i = 0; i < v.w * v.h; i++) memcpy(&rgb[i * 3], &v.rgba[i], 3);
   snprintf(path, sizeof path, "%s_colour.png", prefix);
   png_write_rgb(path, rgb, v.w, v.h);
   for (int i = 0; i < v.w * v.h; i++) {
     int h = v.height[i];
-    if (h == HD2D_VOID) { rgb[i * 3] = 255, rgb[i * 3 + 1] = rgb[i * 3 + 2] = 0; continue; }
+    if (h == DIORAMA_VOID) { rgb[i * 3] = 255, rgb[i * 3 + 1] = rgb[i * 3 + 2] = 0; continue; }
     int g = 100 + h * 8;
     g = g < 0 ? 0 : g > 255 ? 255 : g;
     rgb[i * 3] = rgb[i * 3 + 1] = rgb[i * 3 + 2] = (uint8_t)g;
-    if ((v.rgba[i] >> 24) == HD2D_MAT_WATER) rgb[i * 3 + 2] = 255;
-    if ((v.rgba[i] >> 24) == HD2D_MAT_LEAVES) rgb[i * 3 + 1] = 255;
+    if ((v.rgba[i] >> 24) == DIORAMA_MAT_WATER) rgb[i * 3 + 2] = 255;
+    if ((v.rgba[i] >> 24) == DIORAMA_MAT_LEAVES) rgb[i * 3 + 1] = 255;
   }
   snprintf(path, sizeof path, "%s_height.png", prefix);
   png_write_rgb(path, rgb, v.w, v.h);
@@ -149,7 +149,7 @@ static void hd2d_dump(GB *gb, const char *prefix) {
   for (int i = 0; i < 160 * 144; i++) memcpy(&rgb[i * 3], &v.ui_rgba[i * 4], 3);
   snprintf(path, sizeof path, "%s_ui.png", prefix);
   png_write_rgb(path, rgb, 160, 144);
-  printf("hd2d: map %dx%d, %d sprites, player %.0f,%.0f, fade %.2f, %d bushes, %d fronts, map $%02x\n", v.w, v.h, v.sprites, v.player_x, v.player_z,
+  printf("diorama: map %dx%d, %d sprites, player %.0f,%.0f, fade %.2f, %d bushes, %d fronts, map $%02x\n", v.w, v.h, v.sprites, v.player_x, v.player_z,
          v.fade, v.foliage, v.fronts, gb->mem[0xc968]);
   for (int i = 0; i < v.fronts; i++) printf("  front %d..%d at %d\n", v.front[i].x0, v.front[i].x1, v.front[i].z);
   for (int i = 0; i < v.stands; i++)
@@ -193,15 +193,15 @@ int main(int argc, char **argv) {
   uint8_t random_keys = 0;          // --random-keys a+up+down...: only these, evenly (menus: no B/Start)
   Press presses[256];
   Shot shots[64];
-  long hd2d_frame = -1, hd2d_built = 0;
-  bool hd2d_every = false;   // --hd2d-every: build the HD-2D scene after every frame (it must change nothing)
+  long diorama_frame = -1, diorama_built = 0;
+  bool diorama_every = false;   // --diorama-every: build the Diorama scene after every frame (it must change nothing)
   bool yield_test = false;   // --yield-test: run gb_hw_yield until an interrupt is taken, after the state loads
   long missing_test = -1;    // --missing-test ADDR: run the home-bank routine at ADDR through gb_hw_missing_routine and directly; compare
-  bool glide = false;        // --glide: seamless screen scrolls on every frame (app/assist.h), as with HD-2D up
+  bool glide = false;        // --glide: seamless screen scrolls on every frame (app/assist.h), as with Diorama up
   bool run = false;
-  bool world = false;        // --world: world_step after every frame, as the app in HD Enhanced and HD-2D          // --run: hold-B running (app/assist.h), armed whenever B and a direction are held on the field
+  bool world = false;        // --world: world_step after every frame, as the app in HD Enhanced and Diorama          // --run: hold-B running (app/assist.h), armed whenever B and a direction are held on the field
   bool debug_shortcut = false;   // --debug-shortcut: A+B held + Select opens the game's DEBUG MODE menu
-  const char *hd2d_prefix = NULL;
+  const char *diorama_prefix = NULL;
   int np = 0, ns = 0;
   // --poke FRAME:ADDR=VAL: write a byte before that frame runs (test plays: the debug screens' fields)
   static struct { long frame; uint16_t addr; uint8_t val; } pokes[1024];
@@ -257,7 +257,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--sgb-dump") && v) { sgb_dump = v; i++; }
     else if (!strcmp(a, "--avatar-dump") && v) { avatar_dump = v; i++; }
     else if (!strcmp(a, "--ui-dump") && v) { ui_dump = v; i++; }
-    else if (!strcmp(a, "--hd2d-dump") && v) { hd2d_frame = atol(v); hd2d_prefix = strchr(v, ':') ? strchr(v, ':') + 1 : v; i++; }
+    else if (!strcmp(a, "--diorama-dump") && v) { diorama_frame = atol(v); diorama_prefix = strchr(v, ':') ? strchr(v, ':') + 1 : v; i++; }
     else if (!strcmp(a, "--breed-check")) breed_check = true;
     else if (!strcmp(a, "--panel") && v && npanels < 8) { panels[npanels++] = v; i++; }
     else if (!strcmp(a, "--panel-at") && v) { panel_at = atol(v); i++; }
@@ -370,12 +370,12 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--report")) report = true;
     else if (!strcmp(a, "--report-all")) report = report_all = true;
     else if (!strcmp(a, "--hash")) hash = true;
-    else if (!strcmp(a, "--hd2d-every")) hd2d_every = true;
+    else if (!strcmp(a, "--diorama-every")) diorama_every = true;
     else if (!strcmp(a, "--yield-test")) yield_test = true;
     else if (!strcmp(a, "--missing-test") && v) { missing_test = strtol(v, NULL, 16); i++; }
     else if (!strcmp(a, "--glide")) glide = true;
     else if (!strcmp(a, "--run")) run = true;
-    else if (!strcmp(a, "--world")) world = true;   // the continuous world's ghost screens (hd2d/world.h) after each frame       // hold-B running as the app does (B held with a direction)
+    else if (!strcmp(a, "--world")) world = true;   // the continuous world's ghost screens (diorama/world.h) after each frame       // hold-B running as the app does (B held with a direction)
     else if (!strcmp(a, "--debug-shortcut")) debug_shortcut = true;
     else if (!strcmp(a, "--mem-dump") && v) { mem_dump = v; i++; }
     else if (!strcmp(a, "--stop-when") && v) { sscanf(v, "%x=%x", &stop_addr, &stop_val); i++; }
@@ -541,9 +541,9 @@ int main(int argc, char **argv) {
   FILE *sl = statelog ? fopen(statelog, "w") : NULL;
   uint8_t *sl_state = sl ? malloc(gb_state_size()) : NULL;
   // FILE.aux: what the machine's hash doesn't hold, a line a frame: the other screens' people as --world drew them,
-  // and the scene --hd2d-every built (its figures, their pictures, the game's windows)
+  // and the scene --diorama-every built (its figures, their pictures, the game's windows)
   FILE *sl_aux = NULL;
-  if (sl && (world || hd2d_every)) {
+  if (sl && (world || diorama_every)) {
     char p[1100];
     snprintf(p, sizeof p, "%s.aux", statelog);
     sl_aux = fopen(p, "w");
@@ -567,7 +567,7 @@ int main(int argc, char **argv) {
   clock_t t0 = clock();
   uint64_t start_frame = gb.frame_count;
   bool world_on = false;
-  int hd2d_result = HD2D_NONE;
+  int diorama_result = DIORAMA_NONE;
   for (long f = 0; f < frames && !gb.hung; f++) {
     brk_now = f;
     uint8_t joy = 0;
@@ -820,28 +820,28 @@ int main(int argc, char **argv) {
     }
     for (int i = 0; i < ns; i++)
       if (shots[i].frame == f) shot(&gb, shots[i].path);
-    if (f == hd2d_frame) hd2d_dump(&gb, hd2d_prefix);
-    if (hd2d_every) {
+    if (f == diorama_frame) diorama_dump(&gb, diorama_prefix);
+    if (diorama_every) {
       // a build slow enough to be felt (a hitch), with the frame it was on
-      hd2d_view.flat = getenv("HEADLESS_FLAT") != NULL;             // HD Enhanced's
-      hd2d_view.hide_status = getenv("HEADLESS_HIDE_STATUS") != NULL;
+      diorama_view.flat = getenv("HEADLESS_FLAT") != NULL;             // HD Enhanced's
+      diorama_view.hide_status = getenv("HEADLESS_HIDE_STATUS") != NULL;
       clock_t c0 = clock();
-      int r = hd2d_scene_build(&hd2d_view, &gb, hd2d_colour);
+      int r = diorama_scene_build(&diorama_view, &gb, diorama_colour);
       double ms = (clock() - c0) * 1000.0 / CLOCKS_PER_SEC;
-      if (ms > 4) printf("hd2d: frame %ld: build %.1f ms (%s)\n", f, ms, r == HD2D_BUILT ? "built" : r == HD2D_HELD ? "held" : "none");
+      if (ms > 4) printf("diorama: frame %ld: build %.1f ms (%s)\n", f, ms, r == DIORAMA_BUILT ? "built" : r == DIORAMA_HELD ? "held" : "none");
       // HEADLESS_SCENE=1: what the scene was each frame (a transition's timeline)
       if (getenv("HEADLESS_SCENE"))
         printf("scene %ld: %s crumble %.2f battle %.2f fade %.2f sprites %d mode %02x flags %02x\n", f,
-               r == HD2D_BUILT ? "built" : r == HD2D_HELD ? "held " : "none ", hd2d_view.crumble, hd2d_view.battle,
-               hd2d_view.fade, hd2d_view.sprites, gb.mem[0xc88a], gb.mem[0xc8eb]);
+               r == DIORAMA_BUILT ? "built" : r == DIORAMA_HELD ? "held " : "none ", diorama_view.crumble, diorama_view.battle,
+               diorama_view.fade, diorama_view.sprites, gb.mem[0xc88a], gb.mem[0xc8eb]);
       // HEADLESS_CARDS=1: every sprite card each frame (x z lift h depth_z refl_dz)
       if (getenv("HEADLESS_CARDS"))
-        for (int i = 0; i < hd2d_view.sprites; i++) {
-          const Hd2dSprite *s = &hd2d_view.sprite[i];
+        for (int i = 0; i < diorama_view.sprites; i++) {
+          const DioramaSprite *s = &diorama_view.sprite[i];
           printf("card %ld %d %.3f %.3f %.0f %.0f %.3f %.2f\n", f, i, s->x, s->z, s->lift, s->h, s->depth_z, s->refl_dz);
         }
-      hd2d_built += r != HD2D_NONE;
-      hd2d_result = r;
+      diorama_built += r != DIORAMA_NONE;
+      diorama_result = r;
     }
     if (sl_aux) {
       uint64_t hg = 1469598103934665603ull, hv = hg;
@@ -860,19 +860,19 @@ int main(int argc, char **argv) {
           hg = fnv(&tall, 1, hg), hg = fnv(&g[i].swirl, sizeof g[i].swirl, hg);
         }
       }
-      if (hd2d_every) {
-        const Hd2dScene *s = &hd2d_view;
-        int head[8] = {hd2d_result, s->w, s->h, s->sprites, s->flat_sprites, s->ui_any, s->fx_any, s->ui_panels};
+      if (diorama_every) {
+        const DioramaScene *s = &diorama_view;
+        int head[8] = {diorama_result, s->w, s->h, s->sprites, s->flat_sprites, s->ui_any, s->fx_any, s->ui_panels};
         hv = fnv(head, sizeof head, hv);
-        if (hd2d_result != HD2D_NONE) {
+        if (diorama_result != DIORAMA_NONE) {
           hv = fnv(&s->heights_version, sizeof s->heights_version, hv), hv = fnv(&s->colours_version, sizeof s->colours_version, hv);
           for (int i = 0; i < s->sprites; i++) {
             uint8_t behind = s->sprite[i].behind;
-            hv = fnv(&s->sprite[i], offsetof(Hd2dSprite, behind), hv), hv = fnv(&behind, 1, hv);
+            hv = fnv(&s->sprite[i], offsetof(DioramaSprite, behind), hv), hv = fnv(&behind, 1, hv);
           }
           hv = fnv64(s->atlas, sizeof s->atlas, hv);
           for (int i = 0; i < s->flat_sprites; i++) {
-            const Hd2dFlatSprite *q = &s->flat_sprite[i];
+            const DioramaFlatSprite *q = &s->flat_sprite[i];
             hv = fnv(&q->x, 8, hv), hv = fnv(&q->h, 3, hv), hv = fnv(&q->ax, 4, hv);
           }
           if (s->flat) hv = fnv64(s->flat_atlas, sizeof s->flat_atlas, hv);
@@ -889,7 +889,7 @@ int main(int argc, char **argv) {
     fclose(sl);
     printf("statelog machine %016llx sound %016llx samples %llu\n", (unsigned long long)sl_all, (unsigned long long)sl_sound, sl_samples);
   }
-  if (hd2d_every) printf("hd2d: scene built on %ld frames\n", hd2d_built);
+  if (diorama_every) printf("diorama: scene built on %ld frames\n", diorama_built);
   if (profile) {
     profile_stop(&gb);
     FILE *pf = fopen(profile, "w");

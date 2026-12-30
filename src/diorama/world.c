@@ -1,11 +1,11 @@
 // The continuous world's ghost screens (world.h).
-#include "hd2d/world.h"
+#include "diorama/world.h"
 #include "hooks/hooks.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "hd2d/env_once.h"
+#include "diorama/env_once.h"
 
 enum {
   W_FADE_MODE = 0xc850, W_GAME_MODE = 0xc88a, W_MAP_CHANGE = 0xc88f, W_PLAYER_PAUSE = 0xc8a8,
@@ -132,7 +132,7 @@ static uint64_t map_id(GB *gb) {
   return fnv(0xcbf29ce484222325ull, k, (size_t)n);
 }
 
-// MapScreenTables (0b:4b43): $ffff for a screen the map doesn't have (hd2d_scene.c screen_exists)
+// MapScreenTables (0b:4b43): $ffff for a screen the map doesn't have (diorama_scene.c screen_exists)
 static bool screen_exists(GB *gb, int map, int idx) {
   size_t bank = 0x0b * 0x4000 - 0x4000;
   size_t t = bank + 0x4b43 + (size_t)map * 2;
@@ -270,7 +270,7 @@ static uint8_t live_rec[MAP_OBJECTS_SIZE];
 // While a script runs, whoever has been on the player's screen in it is only there. 12-23, round 23
 static bool acted[256];
 static uint64_t acted_id;
-bool world_actors_once;                 // (HD-2D only: hd2d_scene_build sets it)
+bool world_actors_once;                 // (Diorama only: diorama_scene_build sets it)
 static const uint8_t *live_init;        // the player's screen's records as LoadMapObjects made them (or NULL)
 static bool live_script;
 

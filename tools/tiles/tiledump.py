@@ -1,4 +1,4 @@
-# Reads the dumps HEADLESS_TILES writes (hd2d_scene_tiles_dump): the map's record, its 16 cached
+# Reads the dumps HEADLESS_TILES writes (diorama_scene_tiles_dump): the map's record, its 16 cached
 # screens and both video memory banks.
 import struct
 

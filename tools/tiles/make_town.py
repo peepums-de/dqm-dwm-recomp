@@ -10,7 +10,7 @@ import propmesh
 from tiledump import Dump
 
 TX, TY, W, H = 8, 10, 32, 16
-YARD = 3                     # the yard round it is raised so far (hd2d_scene.c LOW_H)
+YARD = 3                     # the yard round it is raised so far (diorama_scene.c LOW_H)
 TALL = 1.4                   # an upright row's height: seen from 56 degrees above, a row 1 high came out short
 # the pieces, front ones first: columns (first, last + 1), rows, the foot's row, how far behind it it starts,
 # how deep (0: a sheet; cubes' black tops filled in the cross and the spires), and how far the roof leans back (rows above this one, half a pixel a row)

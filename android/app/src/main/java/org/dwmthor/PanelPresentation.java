@@ -1123,7 +1123,7 @@ final class PanelPresentation extends Presentation {
     private static final String[][] LOOKS = {
         {"Original Game Boy", "Play it as it was on the Game Boy and Game Boy Color, pixel-perfect, with the Super Game Boy borders if you like."},
         {"HD Enhanced", "Widescreen HD. Continuous map, without loading."},
-        {"HD-2D (experimental)", "A tilted 3D view, the world built from the original sprites. Still in progress: textures and shapes are not finished."},
+        {"Diorama", "The world as a little 3D model, built from the game's own pixels."},
     };
 
     private void showLooks() {
@@ -1189,7 +1189,7 @@ final class PanelPresentation extends Presentation {
             y = settingRow(p, y, ch, now);
         }
         if (!group.isEmpty()) y = closeGroup(p, mark, y);
-        message(p, y, holdHint() + (button("flag").isEmpty() ? "" : " In HD-2D, " + button("flag") + " flags a tile that looks wrong."));
+        message(p, y, holdHint() + (button("flag").isEmpty() ? "" : " In Diorama, " + button("flag") + " flags a tile that looks wrong."));
         views[TAB_MENU].setPage(p);
     }
 
@@ -1204,7 +1204,7 @@ final class PanelPresentation extends Presentation {
     // line where they would run past the window's edge). A choice takes taps from halfway to the rows beside it.
     private int settingRow(Page p, int y, Choice ch, long now) {
         List<String> label = wrap(ch.label, CHOICE_X / TILE - 3);
-        boolean faint = ch.only != 0 && (ch.only == 2) != isOriginal();
+        boolean faint = !does(ch);
         for (int k = 0; k < label.size(); k++)
             if (faint) p.textFaint(TILE, y + k * LINE_H, label.get(k));
             else p.text(TILE, y + k * LINE_H, label.get(k));
@@ -1213,7 +1213,7 @@ final class PanelPresentation extends Presentation {
         Runnable[] act = new Runnable[Math.max(3, names.length)];
         int on = -1;
         switch (ch.key) {
-            case DwmActivity.SET_HD2D:                  // (its own page, the Visual Options)
+            case DwmActivity.SET_DIORAMA:                  // (its own page, the Visual Options)
                 String name = "?";
                 for (int i = 0; i < names.length; i++) if (ch.value == ch.values[i]) name = names[i];
                 p.text(CHOICE_X, y, "▶");
@@ -1342,8 +1342,13 @@ final class PanelPresentation extends Presentation {
     private final List<Choice> choices = new ArrayList<>();
 
     private Choice display() {
-        for (Choice c : choices) if (c.key == DwmActivity.SET_HD2D) return c;
+        for (Choice c : choices) if (c.key == DwmActivity.SET_DIORAMA) return c;
         return null;
+    }
+    // whether a row does something in the display in use (only: 0 any, 1 the HD displays, 2 the original one, 3 Diorama)
+    private boolean does(Choice ch) {
+        Choice c = display();
+        return ch.only == 0 || (ch.only == 3 ? c != null && c.value == 1 : (ch.only == 2) == isOriginal());
     }
     private boolean isOriginal() {
         Choice c = display();
@@ -1399,7 +1404,7 @@ final class PanelPresentation extends Presentation {
         flashKey = ch.key;
         flashOpt = opt;
         flashUntil = System.currentTimeMillis() + 300;
-        String only = ch.only == 1 && isOriginal() ? " HD displays only." : ch.only == 2 && !isOriginal() ? " Original display only." : "";
+        String only = does(ch) ? "" : ch.only == 1 ? " HD displays only." : ch.only == 2 ? " Original display only." : " Diorama only.";
         feedback(ch.label + ": " + ch.names[opt] + ". " + ch.help[opt] + only);
         // (the value moves here at once; the game's thread takes the command at its next frame)
         choices.replaceAll(c -> c.key == ch.key ? c.at(ch.values[opt]) : c);

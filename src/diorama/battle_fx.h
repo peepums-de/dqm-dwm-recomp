@@ -1,8 +1,8 @@
-// HD-2D's battle effects (battle_fx.c): what they draw this frame, for hd2d_gl.c, and where an attack
-// puts the battlers, for hd2d_scene.c.
+// Diorama's battle effects (battle_fx.c): what they draw this frame, for diorama_gl.c, and where an attack
+// puts the battlers, for diorama_scene.c.
 #ifndef DWM_BATTLE_FX_H
 #define DWM_BATTLE_FX_H
-#include "hd2d/hd2d.h"
+#include "diorama/diorama.h"
 
 enum { BATTLE_FX_W = 512, BATTLE_FX_H = 1024, BATTLE_FX_VERTS = 60000 };   // the atlas; the most vertices a list holds
 
@@ -38,11 +38,11 @@ extern bool battle_fx_moved;
 // the effects, blows, numbers and falls keep a slower clock than the game (the app sets it), so each can still be seen
 extern float battle_fx_haste;
 
-// after each game frame while HD-2D is up: keeps the battle's own memory as it is now. In fast forward many frames go by
+// after each game frame while Diorama is up: keeps the battle's own memory as it is now. In fast forward many frames go by
 // between two pictures, and some of what starts an effect or a blow is there for two of them: battle_fx_update reads each
 void battle_fx_frame(GB *gb);
-// after each hd2d_scene_build, before hd2d_gl_draw
-void battle_fx_update(Hd2dScene *v, GB *gb);
+// after each diorama_scene_build, before diorama_gl_draw
+void battle_fx_update(DioramaScene *v, GB *gb);
 // whether battle_fx moves the battlers for this action itself
 bool battle_fx_strikes(int skill);
 // "A critical hit!" is being said: the blow about to land is one
@@ -56,6 +56,6 @@ bool battle_fx_told(int s);
 // whether battle_fx draws an effect of its own for this action
 bool battle_fx_has(int skill);
 // how tall battler s's picture is, in pixels
-int battle_fx_tall(const Hd2dScene *v, int s);
+int battle_fx_tall(const DioramaScene *v, int s);
 
 #endif

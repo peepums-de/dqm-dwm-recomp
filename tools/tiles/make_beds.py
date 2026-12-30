@@ -11,7 +11,7 @@ BEDS = [("bed_31", "26:0f", ["030 031 032 033", "034 035 036 037", "038 039 03a 
         ("bed_1f", "2d:00", ["002 003 004 005", "012 013 014 015", "006 007 008 009", "016 017 018 019"], (16.5, 4.5))]
 # 1f's stands 6 further out and as tall as the wall, which goes on behind it level with the curtains beside it
 FORWARD = {"bed_1f": (18, 16, 22, 13, 21)}
-WALL = 3                       # hd2d.h HD2D_PROP_WALL: lit as a room's upright walls
+WALL = 3                       # diorama.h DIORAMA_PROP_WALL: lit as a room's upright walls
 BED, FOOT = 5, 31              # the bed's height, its foot's z
 HEAD, CAN0, CAN1 = 12, 10, 16   # where its head is, the canopy's depth
 UNDER, TOP = 11, 19            # the canopy's lower and upper edge

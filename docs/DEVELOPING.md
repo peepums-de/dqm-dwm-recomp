@@ -104,7 +104,7 @@ cmake --build build-win
   pc/make_folder.py` puts it in a folder of its own with its licences (`local/pc`).
   Keys: X = A, Z = B, Enter = Start, Backspace = Select, Tab = fast forward (x1.5, x2, x4, off; on / off in a battle), R = auto battle (on / off),
   Q = instant text (hold), S = turbo A (hold), F2/F4 = save/load state, F3 = SGB border,
-  F5 = hook report, F6 = screen filter, F7 = HD-2D, F9 = flag a tile (HD-2D), F11 = fullscreen, Esc = Settings, or back.
+  F5 = hook report, F6 = screen filter, F7 = Diorama, F9 = flag a tile (Diorama), F11 = fullscreen, Esc = Settings, or back.
   Settings, Controls changes them.
 - `build-win/dwm-headless.exe`: the same core without a window, for tests and `verify_hooks.py`.
 
@@ -158,7 +158,7 @@ the game. `dwm-headless --ui-dump PNG` writes those tiles.
   Saving over a slot asks for a second tap.
 - **Awards**: RetroAchievements.
 - **Menu**: the settings, each with all its choices shown and ▶ on the one in use; tap a choice to
-  pick it (HD-2D, fast forward, its speed in battles, screen filter, fill or pixel-perfect, sharp or smooth, SGB
+  pick it (Diorama, fast forward, its speed in battles, screen filter, fill or pixel-perfect, sharp or smooth, SGB
   border, FPS, instant text always or with L1, recording play, original code or converted C). Below
   them, buttons for things that happen once: save the game, files, and reset (files and reset ask
   for a second tap). Every tap answers in a message window at the bottom.
@@ -166,10 +166,10 @@ the game. `dwm-headless --ui-dump PNG` writes those tiles.
 The pages are built in `src/app/panel_data.c` from the game's memory and its ROM tables.
 `dwm-headless --panel party|farm|library|breed:RECORD|map` prints the same text.
 
-## HD-2D (work in progress)
+## Diorama
 
-Menu → HD-2D on dual screen Android, or F7 on Windows (then restart: the desktop app picks its OpenGL renderer
-at launch, or start it with `--hd2d`), draws the field as a small lit 3D diorama under a tilted
+Menu → Diorama on dual screen Android, or F7 on Windows (then restart: the desktop app picks its OpenGL renderer
+at launch, or start it with `--diorama`), draws the field as a small lit 3D diorama under a tilted
 camera that follows you: the map's own pixels raised into walls, trees and sunken water, characters
 standing up as cards, sun shadows, depth of field, bloom and sun glare. The game's windows, menus
 stay flat on top, where the game puts them; the status bar under the field gives way to party
@@ -182,14 +182,14 @@ keep the last 3D picture with the game's fade instead of the flat picture for a 
 
 - The map: DWM holds only the screen you're on. The other screens of the map come from the game's
   own `LoadCurrentMapScreen` run on the machine once per screen (when the map changes), after which
-  the machine is put back exactly; `dwm-headless --hd2d-every` builds the scene after every frame,
+  the machine is put back exactly; `dwm-headless --diorama-every` builds the scene after every frame,
   and a replay ends in the same state with it as without it. A screen the map doesn't have (a gate
   floor's unused screens, a map with a corner missing) is filled with the map's most common solid
   block, so a sea floor is sea all round and a castle wall goes on, instead of a hole to nothing.
 - Materials: the game knows only solid or walkable (a tile number below byte 6 of the map's record
   is solid). Which tiles are water, tree leaves, a bush or a dirt mound comes from a table per
   tileset (the compressed tiles the map's record names, bank:entry), in `tools/tiles/materials.txt`,
-  turned into `src/hd2d/materials.h` by `python tools/tiles/tiles.py header`. It was made from the
+  turned into `src/diorama/materials.h` by `python tools/tiles/tiles.py header`. It was made from the
   tiles every map and every gate floor type really uses (`tools/tiles/harvest.sh`,
   `harvest_floors.py`: dumps in `local/tiles`), a first guess from the colour rules below, then
   checked by eye on sheets (`tiles.py sheets`, `labels`) and corrected (`tiles.py set`). Where the
@@ -225,7 +225,7 @@ keep the last 3D picture with the game's fade instead of the flat picture for a 
   (triangles in picture pixels, each corner with its picture pixel, and the trim as `mask`);
   `tiles.py header` puts every one in `materials.h` (the trim a bit per pixel). Wherever the anchor tile is, the scene
   levels the ground, lays the floor in front over the picture's place (or keeps the picture flat),
-  and `hd2d_gl.c` draws the mesh with the map's own pixels, lit and casting shadows, the
+  and `diorama_gl.c` draws the mesh with the map's own pixels, lit and casting shadows, the
   background cut away as holes. The game's collision is unchanged. The castle's throne is the
   first (`tools/tiles/models/throne.baba.json` is its studio file).
 - Heights: a 16x16 block is solid when its lower-right tile is below the map's lowest walkable tile,
@@ -280,7 +280,7 @@ keep the last 3D picture with the game's fade instead of the flat picture for a 
   battle's pictures (counting pictures, the rise stopped there for a fifth of a second).
 - Screen scrolls are seamless: the whole map is in view, so the game's slide to the next screen
   (a burst of double-speed walking, then a stop while 20 columns come in) would only be a pause.
-  With HD-2D up the player finishes the step across the edge at walking speed, then the slide runs
+  With Diorama up the player finishes the step across the edge at walking speed, then the slide runs
   in that one frame: its steps back to back, each queued strip written straight into VRAM, no status
   bar in the window, and the followers keep walking behind instead of being pulled onto the player
   (`app/assist.h`, the traps in `core/cpu.c`; recordings mark the frames with `REC_GLIDE`, and
@@ -324,18 +324,18 @@ keep the last 3D picture with the game's fade instead of the flat picture for a 
   arrow over it). The d-pad moves it anywhere on the map (the camera follows), A asks "What's wrong
   with it?" (too tall, too short, should be flat, should stand up, wrong kind, wrong colours or
   picture, sprite problem, light or shadow, other), and a reason saves a report and resumes; B
-  steps back. Reports go to `hd2d-reports/` in the data folder (on Android
-  `/data/data/org.dwmthor/files/hd2d-reports`, read with `adb exec-out run-as org.dwmthor cat
-  files/hd2d-reports/NAME`), three files named `YYYYMMDD-HHMMSS-map<NN>-<reason>`: `.txt` (the map,
+  steps back. Reports go to `diorama-reports/` in the data folder (on Android
+  `/data/data/org.dwmthor/files/diorama-reports`, read with `adb exec-out run-as org.dwmthor cat
+  files/diorama-reports/NAME`), three files named `YYYYMMDD-HHMMSS-map<NN>-<reason>`: `.txt` (the map,
   the block's four tiles with their attributes, the collision threshold, the kind and heights it
   became, a map of the kinds around it, the sprite cards near it), `-3d.png` (the 3D picture with
   the block lit, no menu) and `-flat.png` (the game's own frame).
 - While a menu or a message is up the 3D floor keeps its colours: the game loads its font over tile
   pictures the map uses, and draws its windows into the screen buffer the scene reads.
-- `src/hd2d/`: `hd2d_scene.c` builds the scene (no GPU), `hd2d_gl.c` draws it (OpenGL 3.3 / OpenGL ES
-  3.0); the renderer comes from the Oracles port's voxel mode. `dwm-headless --hd2d-dump
+- `src/diorama/`: `diorama_scene.c` builds the scene (no GPU), `diorama_gl.c` draws it (OpenGL 3.3 / OpenGL ES
+  3.0); the renderer comes from the Oracles port's voxel mode. `dwm-headless --diorama-dump
   FRAME:PREFIX` writes the scene's colours, heights and flat parts as pictures, and `dwm-thor --state
-  FILE --hd2d --size WxH --shot N:PNG` saves the 3D picture after N frames (one game frame a
+  FILE --diorama --size WxH --shot N:PNG` saves the 3D picture after N frames (one game frame a
   picture while testing). For tests: `--shot-every N:PREFIX`, `--turbo` (turbo A held) and
   `--flag-test N` (flag mode at frame N, a report at N + 10) on `dwm-thor`; `--stop-when ADDR=VAL`
   and `--mem-dump PATH` on `dwm-headless`.

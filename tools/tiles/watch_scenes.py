@@ -1,4 +1,4 @@
-# Watch the game's scripted scenes in HD-2D (12-23, round 23): each scene of tools/scenes.py played from its
+# Watch the game's scripted scenes in Diorama (12-23, round 23): each scene of tools/scenes.py played from its
 # start to its end in a hidden run of the app, beside the Game Boy's picture.
 #
 #   python tools/tiles/watch_scenes.py run [ID ...] [--again] [--limit N] [--minutes M]   the scenes without a result, in story order
@@ -6,7 +6,7 @@
 #   python tools/tiles/watch_scenes.py sheet ID ...  local/scenes23/ID[_no|_lose]/strip.png again from the kept frames
 #   python tools/tiles/watch_scenes.py board OUT.png NAME ...   several strips on one picture
 #
-# A run (src/app/watch.h, --watch) starts from local/hd2d/throne.state with what the scene needs written in:
+# A run (src/app/watch.h, --watch) starts from local/diorama/throne.state with what the scene needs written in:
 # its flags and variables (from the tests on its way), the screen's version that has the people it moves, and a
 # warp to where a player would start it: beside the person, on the tile, or where the game puts one who arrives.
 # `_no` answers NO, `_lose` loses the battles: only made when the first run left commands of the scene unrun.
@@ -18,7 +18,7 @@ sys.path[:0] = [HERE, os.path.join(ROOT, "tools")]
 import scenes as S  # noqa: E402
 OUT = os.environ.get("DWM_WATCH_OUT", os.path.join(ROOT, "local", "scenes23"))
 EXE = os.environ.get("DWM_THOR_EXE", os.path.join(ROOT, "build-win", "dwm-thor.exe"))
-BASE = os.path.join(ROOT, "local", "hd2d", "throne.state")
+BASE = os.path.join(ROOT, "local", "diorama", "throne.state")
 STATES = [os.path.join(ROOT, "local", "scenes", "states")]
 EVERY = int(os.environ.get("DWM_WATCH_EVERY", "20"))
 SCREENS = S.screens()
@@ -152,7 +152,7 @@ def run(p, how=""):
     os.makedirs(os.path.join(d, "f")); os.makedirs(os.path.join(OUT, "data", name), exist_ok=True)
     st = os.path.join(d, "start.state")
     log = os.path.join(d, "log.txt").replace("\\", "/")
-    a = [EXE, S.ROM, "--no-resume", "--data", os.path.join(OUT, "data", name), "--hd2d", "--size", os.environ.get("DWM_WATCH_SIZE", "640x360"),
+    a = [EXE, S.ROM, "--no-resume", "--data", os.path.join(OUT, "data", name), "--diorama", "--size", os.environ.get("DWM_WATCH_SIZE", "640x360"),
          "--shot-every", "%d:%s" % (EVERY, os.path.join(d, "f", "f"))]
     env = dict(os.environ, DWM_SHOT_GB="1", DWM_UI_CHECK="1", SDL_AUDIO_DRIVER="dummy")
     if p["id"] in MODES:
